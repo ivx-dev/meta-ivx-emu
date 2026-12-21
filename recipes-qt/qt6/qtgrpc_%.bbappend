@@ -6,8 +6,10 @@
 # flag is a hardening option for the host tools (qtprotobufgen, qtgrpcgen); the
 # target build uses the cross GCC 15 and keeps it.
 do_configure:prepend:class-native() {
-    f=${RECIPE_SYSROOT_NATIVE}${libdir}/cmake/Qt6/Qt6Targets.cmake
+    # (in a native recipe ${libdir} already lies inside the native sysroot)
+    f=${libdir}/cmake/Qt6/Qt6Targets.cmake
     if [ -f "$f" ] && ! ${BUILD_CXX} -ftrivial-auto-var-init=pattern -x c++ -c -o /dev/null /dev/null 2>/dev/null; then
         sed -i 's/;-ftrivial-auto-var-init=pattern;/;/' "$f"
+        grep -q -- -ftrivial-auto-var-init "$f" && bbfatal "could not drop -ftrivial-auto-var-init from $f"
     fi
 }
