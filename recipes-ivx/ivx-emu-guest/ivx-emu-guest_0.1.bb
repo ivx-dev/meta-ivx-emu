@@ -1,5 +1,6 @@
 SUMMARY = "IVX emulator: guest-side settings the emulator's control service relies on"
-DESCRIPTION = "Emulator image only (never the car): compositor capture for screenshots."
+DESCRIPTION = "Emulator image only (never the car): compositor capture for screenshots; \
+the development Mender server on the host (QEMU user net 10.0.2.2) as docker.mender.io."
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 SRC_URI = "file://ivx-emu-capture.conf"
@@ -11,3 +12,10 @@ do_install() {
 }
 FILES:${PN} = "${systemd_system_unitdir}/agl-compositor.service.d"
 RDEPENDS:${PN} = "agl-compositor"
+
+# docker.mender.io is the local development Mender server's vhost, on the host.
+pkg_postinst:${PN}() {
+    grep -q 'docker.mender.io' $D${sysconfdir}/hosts || \
+        echo "10.0.2.2 docker.mender.io s3.docker.mender.io" >> $D${sysconfdir}/hosts
+}
+RDEPENDS:${PN} += "netbase"

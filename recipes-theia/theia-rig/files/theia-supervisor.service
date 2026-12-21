@@ -1,0 +1,30 @@
+# The Theia supervisor: starts and keeps the base's function clusters (the
+# executor tree in /opt/theia/current/config/executor.json). Rendered from
+# colony's theia-supervisor.service.j2 for a single head unit (machine master,
+# instance 0, node-scope TIPC).
+#
+# It waits for the device's identity: com serves mutual TLS only, with the
+# fleet certificate in /etc/theia/pki, and a missing certificate would make the
+# supervisor restart com forever. Provisioning writes the certificate and
+# starts this unit; every boot after that starts it here.
+[Unit]
+Description=Theia supervisor (master): the execution manager
+After=network-online.target etcd.service
+Wants=network-online.target etcd.service
+ConditionPathExists=/etc/theia/pki/device.crt
+
+[Service]
+Type=simple
+Environment=THEIA_ROOT_DIR=/opt/theia
+Environment=THEIA_MACHINE=master
+Environment=THEIA_MACHINE_INSTANCE=0
+ExecStart=/opt/theia/bin/theia-run
+User=theia
+Group=theia
+Restart=on-failure
+RestartSec=5
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Install]
+WantedBy=multi-user.target

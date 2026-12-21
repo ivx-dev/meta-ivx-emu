@@ -1,0 +1,16 @@
+[Unit]
+Description=AGL launcher (an IVX side package)
+Requires=applaunchd.service
+After=ivx-shell.service applaunchd.service
+
+[Service]
+Type=simple
+User=agl-driver
+Environment=XDG_RUNTIME_DIR=/run/user/1001/
+Environment=QT_QPA_PLATFORM=wayland
+Environment=QT_WAYLAND_DISABLE_WINDOWDECORATION=1
+ExecStart=/usr/bin/launcher
+Restart=on-failure
+
+[Install]
+WantedBy=graphical.target

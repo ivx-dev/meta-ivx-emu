@@ -1,0 +1,46 @@
+#!/bin/sh
+# rpm: a Mender update module that installs side packages (.rpm) with rpm.
+#
+# Artifact type "rpm" (the same type and payload as Mender's community rpm
+# module): the payload is one or more .rpm files, installed together in one
+# rpm transaction, so they may depend on each other; what they need from the
+# image must already be there. Theia releases and apps go through the theia-*
+# modules and UCM instead (IVX-PLT-003); this module is for packages outside
+# the product release (the AGL launcher, tools).
+#
+# Rollback: the packages a deployment installed fresh are removed again; a
+# package that replaced an older version stays (rpm keeps no old payload), so
+# the module reports SupportsRollback: No and Mender marks such a failure as
+# failed, not rolled back.
+#
+# Mender calls: rpm <STATE> <work dir>; the payload is in <work dir>/files.
+set -eu
+STATE="$1"
+WORK="${2:-.}"
+FILES="$WORK/files"
+NEWLIST="$WORK/tmp/rpm-fresh"
+
+case "$STATE" in
+    NeedsArtifactReboot) echo "No" ;;
+    SupportsRollback)    echo "No" ;;
+    ArtifactInstall)
+        set -- "$FILES"/*.rpm
+        [ -f "$1" ] || { echo "rpm: no .rpm in the payload" >&2; exit 1; }
+        mkdir -p "$WORK/tmp"
+        : > "$NEWLIST"
+        for f in "$@"; do
+            n="$(rpm -qp --qf '%{NAME}' "$f")"
+            rpm -q "$n" >/dev/null 2>&1 || echo "$n" >> "$NEWLIST"
+        done
+        echo "rpm: installing $(for f in "$@"; do basename "$f"; done | tr '\n' ' ')"
+        rpm -U --replacepkgs "$@"
+        ;;
+    ArtifactFailure)
+        # Undo what this deployment added fresh; leave upgrades in place.
+        if [ -s "$NEWLIST" ]; then
+            xargs -r rpm -e --nodeps < "$NEWLIST" || true
+        fi
+        ;;
+    *) : ;;
+esac
+exit 0
