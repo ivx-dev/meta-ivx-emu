@@ -1,11 +1,13 @@
 [Unit]
-Description=IVX emulator: FlexRay gateway stand-in (signals from the emulator onto the mapper's CAN bus)
+Description=IVX emulator: FlexRay gateway stand-in (VSS signals from the emulator into the KUKSA Databroker)
 Documentation=file:///usr/bin/ivx-flexgw-sim
-After=can-dev-helper.service kuksa-can-provider.service
-Wants=can-dev-helper.service
+# The image's own providers claim their actuators first; this one takes the rest.
+After=kuksa-databroker.service can-dev-helper.service kuksa-can-provider.service agl-service-hvac.service agl-service-audiomixer.service agl-vss-helper.service
+Wants=kuksa-databroker.service
 
 [Service]
-ExecStart=/usr/bin/ivx-flexgw-sim
+EnvironmentFile=-/etc/default/ivx-flexgw-sim
+ExecStart=/usr/bin/ivx-flexgw-sim $IVX_FLEXGW_ARGS
 Restart=on-failure
 RestartSec=2
 

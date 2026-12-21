@@ -1,104 +1,414 @@
 #!/usr/bin/env python3
-"""ivx-flexgw-sim: the emulator's stand-in for the vehicle's FlexRay gateway.
+"""ivx-flexgw-sim: the FlexRay gateway's stand-in, feeding the KUKSA ingestion.
 
-In the car the existing FlexRay gateway decodes bus frames and hands them to the KUKSA
-provider/mapper (IVX-VEH: "SITL shall exercise a synthetic gateway feed through the same
-mapper"). In the emulator this daemon takes the gateway's place: it receives signal
-values from the emulator's control service (the extended-controls panel and the tests,
-as the Android Emulator's car-data page reaches the VHAL over its "car" pipe) and puts
-them on the mapper's bus as the frames of the deployed DBC. The mapper (kuksa-can-
-provider), the VSS catalog and the Databroker are the image's own, unchanged.
+In the car the FlexRay gateway hands the vehicle's signals to the signal mapper, and the
+mapper puts them into the KUKSA Databroker as VSS (IVX-VEH). The mapper is the only part
+that changes from one platform to the next; above it every platform speaks VSS. So the
+emulator injects at that seam: this daemon takes signal values addressed by VSS path
+(from the emulator's control service: the extended-controls panel, the console, the
+tests) and publishes them into the Databroker the way a provider does. The whole VSS
+catalog the Databroker serves can be set, not only what one mapper happens to map.
 
-    host control service --virtio-serial org.ivx.flexgw.0--> ivx-flexgw-sim
-        --SocketCAN can0 (DBC frames)--> kuksa-can-provider (mapper) --> Databroker (VSS)
+It is also the vehicle for the actuators nobody else provides: it claims them (KUKSA v2
+provider stream) and watches the targets written through the v1 API (which AGL's apps
+use; read-only, AGL's own v1 services still get them), reports every actuation request
+the HMI makes, and with echo on the vehicle follows the request (the current value
+becomes the requested one), as the Android Emulator's VHAL echoes a property set.
 
-Emulator image only. The link carries JSON lines; every request has a seq and gets one
-reply:
-    {"op":"hello"}                                  -> catalog, feed state, current values
-    {"op":"set","seq":n,"values":{"PT_VehicleSpeed":50}}  -> ack (frames sent, unknown, clamped)
-    {"op":"feed","seq":n,"on":false,"period_ms":100}      -> ack (gateway loss: frames stop)
-    {"op":"raw","seq":n,"id":1001,"data":"00112233"}      -> ack
-The gateway reports {"op":"state", ...} once a second. A message cycles every period once one of its signals was set: a signal nobody set is
-not on the bus, so the mapper never publishes a value nobody measured.
+    control service --virtio-serial org.ivx.flexgw.0 (or TCP, --listen)--> ivx-flexgw-sim
+        --KUKSA v2 PublishValue / OpenProviderStream--> Databroker (VSS)
+        --optional: SocketCAN, the frames of a DBC--> a CAN mapper (kuksa-can-provider)
+
+The CAN route stays for testing a CAN-based mapper (AGL's sample DBC on can0); it is off
+when the platform has no DBC or no CAN interface.
+
+The links carry JSON lines; every request has a seq and gets one reply:
+    {"op":"hello"}                                       -> who, protocol, broker, catalog size
+    {"op":"catalog","kind":"vss"}                        -> every VSS leaf the Databroker serves
+    {"op":"vss","values":{"Vehicle.Speed":50}}           -> ack: accepted, unknown, rejected, clamped
+    {"op":"release","paths":["Vehicle.Speed"]}           -> stop publishing them (all: true for all;
+                                                            can: true also stops the CAN route's frames)
+    {"op":"actuators","provide":true,"echo":true}        -> claim the free actuators; follow requests
+    {"op":"feed","on":false,"period_ms":100}             -> gateway loss (nothing is published) / resume
+    {"op":"catalog","kind":"dbc"} / {"op":"set","values":{"PT_VehicleSpeed":50}} / {"op":"raw","id":1,"data":"00"}
+Unsolicited: {"op":"state",...} once a second, {"op":"actuate","values":{...}} on every
+actuation request, {"op":"hello"} when a link opens. What was set is published again every
+period, as a gateway repeats its frames, until it is released.
 """
 import argparse
 import errno
 import hashlib
 import json
 import os
+import queue
+import re
 import select
+import socket
 import sys
+import threading
 import time
 
-import can
-import cantools
-
 PORT = "/dev/virtio-ports/org.ivx.flexgw.0"
+PROTOCOL = 2
 
 
 def log(*a):
     print("ivx-flexgw-sim:", *a, file=sys.stderr, flush=True)
 
 
-def vss_mapping(path):
-    """DBC signal -> VSS path, from the mapper's own mapping (informational: the mapper decides)."""
-    out = {}
-    try:
-        tree = json.load(open(path))
-    except (OSError, ValueError):
-        return out
+# ---- VSS values: JSON <-> KUKSA v2 Value, checked against the catalog --------------------
 
-    def walk(node, prefix):
-        for k, c in node.items():
-            p = f"{prefix}.{k}" if prefix else k
-            if not isinstance(c, dict):
+INT_RANGE = {"int8": (-2**7, 2**7 - 1), "int16": (-2**15, 2**15 - 1), "int32": (-2**31, 2**31 - 1),
+             "int64": (-2**63, 2**63 - 1), "uint8": (0, 2**8 - 1), "uint16": (0, 2**16 - 1),
+             "uint32": (0, 2**32 - 1), "uint64": (0, 2**64 - 1)}
+FIELD = {"string": "string", "boolean": "bool", "int8": "int32", "int16": "int32", "int32": "int32",
+         "int64": "int64", "uint8": "uint32", "uint16": "uint32", "uint32": "uint32", "uint64": "uint64",
+         "float": "float", "double": "double"}
+ARRAY = {"string[]": "string_array", "boolean[]": "bool_array", "int8[]": "int32_array",
+         "int16[]": "int32_array", "int32[]": "int32_array", "int64[]": "int64_array",
+         "uint8[]": "uint32_array", "uint16[]": "uint32_array", "uint32[]": "uint32_array",
+         "uint64[]": "uint64_array", "float[]": "float_array", "double[]": "double_array"}
+
+
+class Reject(ValueError):
+    pass
+
+
+def coerce_scalar(dt, v):
+    """A JSON value as the datatype wants it; returns (value, clamped?)."""
+    if dt == "boolean":
+        if isinstance(v, bool):
+            return v, False
+        if isinstance(v, (int, float)) and v in (0, 1):
+            return bool(v), False
+        if isinstance(v, str) and v.strip().lower() in ("true", "false", "1", "0", "on", "off"):
+            return v.strip().lower() in ("true", "1", "on"), False
+        raise Reject(f"not a boolean: {v!r}")
+    if dt == "string":
+        if isinstance(v, (dict, list)):
+            raise Reject(f"not a string: {v!r}")
+        return v if isinstance(v, str) else json.dumps(v), False
+    if dt in INT_RANGE:
+        try:
+            f = float(v) if not isinstance(v, bool) else float(int(v))
+        except (TypeError, ValueError):
+            raise Reject(f"not a number: {v!r}")
+        lo, hi = INT_RANGE[dt]
+        n = int(round(f))
+        c = min(max(n, lo), hi)
+        return c, c != f
+    if dt in ("float", "double"):
+        try:
+            return float(v), False
+        except (TypeError, ValueError):
+            raise Reject(f"not a number: {v!r}")
+    raise Reject(f"datatype {dt} cannot be set")
+
+
+def coerce(leaf, v):
+    """(value, clamped?) for a leaf; Reject when the value cannot be that leaf's."""
+    dt = leaf["datatype"]
+    if dt.endswith("[]"):
+        if isinstance(v, str):
+            try:
+                v = json.loads(v)
+            except ValueError:
+                v = [x.strip() for x in v.split(",") if x.strip()]
+        if not isinstance(v, list):
+            raise Reject(f"not an array: {v!r}")
+        out, clamped = [], False
+        for x in v:
+            y, c = coerce_scalar(dt[:-2], x)
+            out.append(y)
+            clamped |= c
+        allowed = leaf.get("allowed")
+        if allowed and any(x not in allowed for x in out):
+            raise Reject(f"not among the allowed values {allowed}")
+        return out, clamped
+    val, clamped = coerce_scalar(dt, v)
+    if dt not in ("boolean", "string"):
+        lo, hi = leaf.get("min"), leaf.get("max")
+        if lo is not None and val < lo:
+            val, clamped = type(val)(lo), True
+        if hi is not None and val > hi:
+            val, clamped = type(val)(hi), True
+    allowed = leaf.get("allowed")
+    if allowed and val not in allowed:
+        raise Reject(f"not among the allowed values {allowed}")
+    return val, clamped
+
+
+def from_value(value):
+    """A KUKSA v2 Value as JSON (None when empty)."""
+    if value is None:
+        return None
+    k = value.WhichOneof("typed_value")
+    if k is None:
+        return None
+    v = getattr(value, k)
+    return list(v.values) if k.endswith("_array") else v
+
+
+# ---- the Databroker -------------------------------------------------------------------
+
+class Broker:
+    """KUKSA Databroker over its v2 API, as a provider (the stand-in's own token)."""
+
+    def __init__(self, addr, ca, server_name, token):
+        import grpc
+        from kuksa.val.v2 import types_pb2, val_pb2, val_pb2_grpc
+        self.grpc, self.t, self.v, self.vg = grpc, types_pb2, val_pb2, val_pb2_grpc
+        self.addr, self.ca, self.server_name = addr, ca, server_name
+        self.token = open(token).read().strip() if token and os.path.exists(token) else ""
+        self.md = [("authorization", f"Bearer {self.token}")] if self.token else []
+        self.channel = self.stub = None
+        self.error = ""
+        self.version = ""
+        self.leaves = {}                 # path -> leaf (the catalog, from the Databroker)
+        self.by_id = {}                  # id -> path
+        self.sha = ""
+        self.last_try = 0.0
+
+    def connect(self):
+        if self.stub:
+            return True
+        if time.monotonic() - self.last_try < 1.0:
+            return False
+        self.last_try = time.monotonic()
+        try:
+            g = self.grpc
+            if self.ca:
+                creds = g.ssl_channel_credentials(open(self.ca, "rb").read())
+                ch = g.secure_channel(self.addr, creds, options=[("grpc.ssl_target_name_override", self.server_name)])
+            else:
+                ch = g.insecure_channel(self.addr)
+            stub = self.vg.VALStub(ch)
+            info = stub.GetServerInfo(self.v.GetServerInfoRequest(), metadata=self.md, timeout=3)
+            self.version = f"{info.name} {info.version}"
+            self.channel, self.stub = ch, stub
+            self.load_catalog()
+            self.error = ""
+            log(f"Databroker {self.addr}: {self.version}, {len(self.leaves)} VSS leaves")
+            return True
+        except Exception as e:              # grpc.RpcError, OSError
+            self.error = self._why(e)
+            self.channel = self.stub = None
+            return False
+
+    def _why(self, e):
+        d = getattr(e, "details", None)
+        return (d() if callable(d) else None) or str(e)
+
+    def drop(self, e):
+        self.error = self._why(e)
+        log("Databroker:", self.error)
+        try:
+            self.channel and self.channel.close()
+        except Exception:
+            pass
+        self.channel = self.stub = None
+
+    def load_catalog(self):
+        r = self.stub.ListMetadata(self.v.ListMetadataRequest(root="Vehicle"), metadata=self.md, timeout=10)
+        dt_name = {v.number: v.name for v in self.t.DataType.DESCRIPTOR.values}
+        et_name = {v.number: v.name for v in self.t.EntryType.DESCRIPTOR.values}
+        leaves, by_id = {}, {}
+        for m in r.metadata:
+            dt = dt_name.get(m.data_type, "").replace("DATA_TYPE_", "").lower()
+            if dt.endswith("_array"):
+                dt = dt[:-6] + "[]"
+            leaf = {"path": m.path, "id": m.id, "type": et_name.get(m.entry_type, "").replace("ENTRY_TYPE_", "").lower(),
+                    "datatype": dt, "unit": m.unit, "description": m.description,
+                    "min": from_value(m.min) if m.HasField("min") else None,
+                    "max": from_value(m.max) if m.HasField("max") else None,
+                    "allowed": from_value(m.allowed_values) if m.HasField("allowed_values") else None}
+            if dt.startswith("boolean"):
+                leaf["min"] = leaf["max"] = None
+            leaves[m.path] = leaf
+            by_id[m.id] = m.path
+        self.leaves, self.by_id = leaves, by_id
+        self.sha = hashlib.sha256("\n".join(f"{p} {l['type']} {l['datatype']}" for p, l in sorted(leaves.items()))
+                                  .encode()).hexdigest()
+
+    def value(self, leaf, v):
+        t = self.t
+        dt = leaf["datatype"]
+        if dt.endswith("[]"):
+            f = ARRAY[dt]
+            arr = getattr(t, {"string_array": "StringArray", "bool_array": "BoolArray", "int32_array": "Int32Array",
+                              "int64_array": "Int64Array", "uint32_array": "Uint32Array", "uint64_array": "Uint64Array",
+                              "float_array": "FloatArray", "double_array": "DoubleArray"}[f])(values=v)
+            return t.Value(**{f: arr})
+        return t.Value(**{FIELD[dt]: v})
+
+    def publish(self, path, v):
+        """Raises grpc.RpcError (the Databroker's own check: type, range, allowed, permission)."""
+        leaf = self.leaves[path]
+        dp = self.t.Datapoint(value=self.value(leaf, v))
+        dp.timestamp.GetCurrentTime()
+        self.stub.PublishValue(self.v.PublishValueRequest(signal_id=self.t.SignalID(path=path), data_point=dp),
+                               metadata=self.md, timeout=2)
+
+
+class Actuation(threading.Thread):
+    """The provider of the actuators nobody else provides: claims them, answers every request."""
+
+    def __init__(self, broker, events):
+        super().__init__(daemon=True, name="actuation")
+        self.broker, self.events = broker, events
+        self.want = True
+        self.claimed = []                # paths claimed by us
+        self.others = set()              # paths another provider claimed first
+        self.conflicts = 0
+        self.error = ""
+        self.call = None
+        self.wake = threading.Event()
+
+    def set_wanted(self, on):
+        self.want = on
+        if not on and self.call:
+            self.call.cancel()           # closing the stream gives the claim back
+        self.wake.set()
+
+    def run(self):
+        while True:
+            if not self.want or not self.broker.stub:
+                self.claimed = []
+                self.wake.wait(1.0)
+                self.wake.clear()
                 continue
-            d = c.get("dbc2vss") or c.get("dbc")
-            if isinstance(d, dict) and d.get("signal"):
-                out.setdefault(d["signal"], p)
-            if isinstance(c.get("children"), dict):
-                walk(c["children"], p)
-    walk(tree, "")
-    return out
+            try:
+                self.serve()
+            except Exception as e:
+                why = self.broker._why(e)
+                ids = re.search(r"already registered: \[([0-9, ]*)\]", why or "")
+                if ids:
+                    # A provider that just went away (this daemon restarted) keeps its claim until the
+                    # Databroker's periodic cleanup: ask again a few times before leaving them to others.
+                    self.conflicts += 1
+                    if self.conflicts <= 3:
+                        time.sleep(2.0)
+                        continue
+                    taken = {self.broker.by_id.get(int(x)) for x in ids.group(1).split(",") if x.strip()}
+                    self.others |= {p for p in taken if p}
+                    log(f"actuators provided by others: {len(self.others)}")
+                    continue
+                if self.want:
+                    self.error = why
+                    log("actuation:", why)
+            self.claimed = []
+            self.call = None
+            self.wake.wait(2.0)
+            self.wake.clear()
+
+    def serve(self):
+        b = self.broker
+        t, v = b.t, b.v
+        paths = sorted(p for p, l in b.leaves.items() if l["type"] == "actuator" and p not in self.others)
+        out = queue.Queue()
+        out.put(v.OpenProviderStreamRequest(provide_actuation_request=v.ProvideActuationRequest(
+            actuator_identifiers=[t.SignalID(path=p) for p in paths])))
+
+        def requests():
+            while True:
+                m = out.get()
+                if m is None:
+                    return
+                yield m
+        self.call = b.stub.OpenProviderStream(requests(), metadata=b.md)
+        try:
+            for resp in self.call:
+                kind = resp.WhichOneof("action")
+                if kind == "provide_actuation_response":
+                    self.claimed, self.error, self.conflicts = paths, "", 0
+                    log(f"providing {len(paths)} actuators ({len(self.others)} provided by others)")
+                elif kind == "batch_actuate_stream_request":
+                    values = {}
+                    for a in resp.batch_actuate_stream_request.actuate_requests:
+                        sid = a.signal_id
+                        path = sid.path if sid.WhichOneof("signal") == "path" else b.by_id.get(sid.id, str(sid.id))
+                        values[path] = from_value(a.value)
+                        out.put(v.OpenProviderStreamRequest(batch_actuate_stream_response=v.BatchActuateStreamResponse(
+                            signal_id=sid, error=t.Error(code=t.ERROR_CODE_OK))))
+                    self.events.put(("actuate", values))
+        finally:
+            out.put(None)
 
 
-class Gateway:
-    def __init__(self, dbc, iface, vss, period_ms):
+class V1Targets(threading.Thread):
+    """Actuator targets written through the KUKSA v1 API (Set of actuator_target, as AGL's Qt apps
+    do). The Databroker stores those and tells v1 subscribers (AGL's own services, this one);
+    they never reach a v2 provider. Read-only: it claims nothing."""
+
+    def __init__(self, broker, events):
+        super().__init__(daemon=True, name="v1-targets")
+        self.broker, self.events = broker, events
+        self.error = ""
+        self.seen = {}
+
+    def run(self):
+        from kuksa.val.v1 import types_pb2 as t1, val_pb2 as v1, val_pb2_grpc as g1
+        while True:
+            b = self.broker
+            if not b.channel or not b.leaves:
+                time.sleep(1.0)
+                continue
+            try:
+                stub = g1.VALStub(b.channel)
+                paths = sorted(p for p, l in b.leaves.items() if l["type"] == "actuator")
+                req = v1.SubscribeRequest(entries=[v1.SubscribeEntry(path=p, view=t1.VIEW_TARGET_VALUE,
+                                                                     fields=[t1.FIELD_ACTUATOR_TARGET]) for p in paths])
+                for resp in stub.Subscribe(req, metadata=b.md):
+                    values = {}
+                    for u in resp.updates:
+                        dp = u.entry.actuator_target
+                        k = dp.WhichOneof("value")
+                        if k is None:
+                            continue
+                        v = getattr(dp, k)
+                        v = list(v.values) if k.endswith("_array") else v
+                        if self.seen.get(u.entry.path, object()) != v:
+                            self.seen[u.entry.path] = v
+                            values[u.entry.path] = v
+                    if values:
+                        self.events.put(("actuate", values))
+                    self.error = ""
+            except Exception as e:
+                self.error = b._why(e)
+                log("v1 targets:", self.error)
+            time.sleep(2.0)
+
+
+# ---- the CAN route (a CAN-based mapper: frames of a DBC) -----------------------------------
+
+class CanRoute:
+    def __init__(self, dbc, iface):
+        import can
+        import cantools
+        self.can = can
         self.dbc_path = dbc
         self.dbc_sha = hashlib.sha256(open(dbc, "rb").read()).hexdigest()
         self.db = cantools.database.load_file(dbc, strict=False)
         self.iface = iface
         self.bus = can.Bus(interface="socketcan", channel=iface)
-        self.vss = vss_mapping(vss)
         self.msg_of = {s.name: m for m in self.db.messages for s in m.signals}
-        self.values = {m.name: {s.name: self._clamp(s, s.initial or 0) for s in m.signals}
-                       for m in self.db.messages}
-        self.active = set()        # messages on the bus (one of their signals was set)
-        self.feed = True
-        self.period = period_ms / 1000.0
+        self.values = {m.name: {s.name: self._clamp(s, s.initial or 0) for s in m.signals} for m in self.db.messages}
+        self.active = set()
         self.frames = 0
         self.errors = 0
 
     @staticmethod
     def _clamp(sig, v):
         v = float(v)
-        lo = sig.minimum if sig.minimum is not None else None
-        hi = sig.maximum if sig.maximum is not None else None
-        if lo is not None and v < lo:
-            v = lo
-        if hi is not None and v > hi:
-            v = hi
+        if sig.minimum is not None and v < sig.minimum:
+            v = sig.minimum
+        if sig.maximum is not None and v > sig.maximum:
+            v = sig.maximum
         return v
 
     def catalog(self):
-        out = []
-        for m in self.db.messages:
-            for s in m.signals:
-                out.append({"name": s.name, "message": m.name, "frame_id": m.frame_id,
-                            "unit": (s.unit or "").strip(), "min": s.minimum, "max": s.maximum,
-                            "scale": s.scale, "offset": s.offset, "bits": s.length,
-                            "vss": self.vss.get(s.name, "")})
-        return out
+        return [{"name": s.name, "message": m.name, "frame_id": m.frame_id, "unit": (s.unit or "").strip(),
+                 "min": s.minimum, "max": s.maximum} for m in self.db.messages for s in m.signals]
 
     def current(self):
         return {s: v for m in self.active for s, v in self.values[m].items()}
@@ -107,51 +417,166 @@ class Gateway:
         m = self.db.get_message_by_name(mname)
         try:
             data = m.encode(self.values[mname], scaling=True, strict=False)
-            self.bus.send(can.Message(arbitration_id=m.frame_id, data=data,
-                                      is_extended_id=m.is_extended_frame))
+            self.bus.send(self.can.Message(arbitration_id=m.frame_id, data=data, is_extended_id=m.is_extended_frame))
             self.frames += 1
-        except (can.CanError, ValueError, OSError) as e:
+        except (self.can.CanError, ValueError, OSError) as e:
             self.errors += 1
             log("send", mname, e)
 
-    def set(self, values):
+    def set(self, values, feed):
         unknown, clamped, touched = [], {}, []
         for name, v in values.items():
             m = self.msg_of.get(name)
             if not m:
                 unknown.append(name)
                 continue
-            sig = m.get_signal_by_name(name)
-            c = self._clamp(sig, v)
+            try:
+                c = self._clamp(m.get_signal_by_name(name), v)
+            except (TypeError, ValueError):
+                unknown.append(name)
+                continue
             if c != float(v):
                 clamped[name] = c
             self.values[m.name][name] = c
             self.active.add(m.name)
             if m.name not in touched:
                 touched.append(m.name)
-        if self.feed:
+        if feed:
             for mname in touched:
                 self.send(mname)
-        return {"sent": touched if self.feed else [], "unknown": unknown, "clamped": clamped}
+        return {"sent": touched if feed else [], "unknown": unknown, "clamped": clamped}
+
+    def raw(self, fid, data):
+        self.bus.send(self.can.Message(arbitration_id=fid, data=data, is_extended_id=fid > 0x7FF))
+        self.frames += 1
+
+    def cycle(self):
+        for mname in sorted(self.active):
+            self.send(mname)
+
+    def state(self):
+        return {"iface": self.iface, "dbc": self.dbc_path, "frames": self.frames, "errors": self.errors,
+                "values": self.current()}
+
+
+# ---- the gateway ----------------------------------------------------------------------
+
+class Gateway:
+    def __init__(self, broker, can_route, period_ms):
+        self.broker, self.can = broker, can_route
+        self.events = queue.Queue()
+        self.actuation = Actuation(broker, self.events)
+        self.v1_targets = V1Targets(broker, self.events)
+        self.echo = True
+        self.active = {}                 # path -> value: published every period until released
+        self.targets = {}                # actuator -> the last requested value
+        self.feed = True
+        self.period = period_ms / 1000.0
+        self.published = 0
+        self.errors = 0
+        self.last_error = ""
+
+    def catalog(self):
+        self.broker.connect()
+        return [{k: l[k] for k in ("path", "type", "datatype", "unit", "min", "max", "allowed", "description")}
+                for l in self.broker.leaves.values()]
+
+    def _publish(self, values):
+        """{path: error} for what the Databroker refused."""
+        bad = {}
+        if not self.broker.connect():
+            return {p: f"Databroker: {self.broker.error}" for p in values}
+        for p, v in values.items():
+            try:
+                self.broker.publish(p, v)
+                self.published += 1
+            except self.broker.grpc.RpcError as e:
+                code = e.code()
+                bad[p] = self.broker._why(e)
+                if code in (self.broker.grpc.StatusCode.UNAVAILABLE, self.broker.grpc.StatusCode.UNAUTHENTICATED):
+                    self.broker.drop(e)
+                    bad.update({q: f"Databroker: {self.broker.error}" for q in values if q not in bad and q != p})
+                    break
+        if bad:
+            self.errors += len(bad)
+            self.last_error = next(iter(bad.values()))
+        return bad
+
+    def vss(self, values):
+        accepted, unknown, rejected, clamped = {}, [], {}, {}
+        if not self.broker.connect():
+            return {"accepted": {}, "unknown": [], "clamped": {},
+                    "rejected": {p: f"Databroker: {self.broker.error}" for p in values}}
+        for p, v in values.items():
+            leaf = self.broker.leaves.get(p)
+            if not leaf:
+                unknown.append(p)
+                continue
+            try:
+                val, c = coerce(leaf, v)
+            except Reject as e:
+                rejected[p] = str(e)
+                continue
+            if c:
+                clamped[p] = val
+            accepted[p] = val
+        if self.feed and accepted:
+            bad = self._publish(accepted)
+            for p, why in bad.items():
+                rejected[p] = why
+                accepted.pop(p, None)
+                clamped.pop(p, None)
+        self.active.update(accepted)
+        return {"accepted": accepted, "unknown": unknown, "rejected": rejected, "clamped": clamped}
+
+    def release(self, paths=None):
+        for p in (list(self.active) if paths is None else paths):
+            self.active.pop(p, None)
+
+    def on_actuate(self, values):
+        self.targets.update(values)
+        echoed = {}
+        if self.echo and self.feed:
+            echoed = {p: v for p, v in values.items() if v is not None}
+            bad = self._publish(echoed)
+            echoed = {p: v for p, v in echoed.items() if p not in bad}
+            self.active.update(echoed)
+        return echoed
 
     def cycle(self):
         if self.feed:
-            for mname in sorted(self.active):
-                self.send(mname)
+            if self.active:
+                self._publish(dict(self.active))
+            if self.can:
+                self.can.cycle()
 
     def state(self):
-        return {"feed": self.feed, "period_ms": int(self.period * 1000), "frames": self.frames,
-                "errors": self.errors, "can": self.iface, "values": self.current()}
+        a = self.actuation
+        return {"feed": self.feed, "period_ms": int(self.period * 1000), "published": self.published,
+                "errors": self.errors, "last_error": self.last_error,
+                "broker": {"addr": self.broker.addr, "connected": self.broker.stub is not None,
+                           "error": self.broker.error, "version": self.broker.version,
+                           "leaves": len(self.broker.leaves), "sha256": self.broker.sha},
+                "vss": self.active, "targets": self.targets,
+                "actuators": {"provide": a.want, "echo": self.echo, "claimed": len(a.claimed),
+                              "others": sorted(a.others), "error": a.error},
+                "can": self.can.state() if self.can else None}
 
+
+# ---- the links ------------------------------------------------------------------------
 
 class Link:
-    """The virtio-serial port to the host; reopened when it goes away."""
+    """One JSON-lines peer: the virtio-serial port (reopened when it goes away) or a TCP client."""
 
-    def __init__(self, path):
-        self.path, self.fd, self.buf = path, None, b""
+    def __init__(self, path=None, sock=None, name=""):
+        self.path, self.sock, self.buf = path, sock, b""
+        self.fd = sock.fileno() if sock else None
+        self.name = name or path
+        self.greeted = False
+        self.idle_until = 0.0            # virtio: the host is not connected; poll again then
 
     def open(self):
-        if self.fd is None and os.path.exists(self.path):
+        if self.fd is None and self.path and os.path.exists(self.path):
             try:
                 self.fd = os.open(self.path, os.O_RDWR | os.O_NONBLOCK)
                 log("link open", self.path)
@@ -160,18 +585,23 @@ class Link:
         return self.fd
 
     def close(self):
-        if self.fd is not None:
+        if self.sock:
+            self.sock.close()
+        elif self.fd is not None:
             os.close(self.fd)
-        self.fd, self.buf = None, b""
+        self.fd, self.buf, self.greeted = None, b"", False
 
     def lines(self):
+        """Lines read, [] for nothing yet, None when the peer is gone (virtio: not connected)."""
         try:
-            chunk = os.read(self.fd, 65536)
+            chunk = self.sock.recv(65536) if self.sock else os.read(self.fd, 65536)
+        except BlockingIOError:
+            return []
         except OSError as e:
             if e.errno == errno.EAGAIN:
                 return []
             raise
-        if not chunk:            # the host side is not connected
+        if not chunk:
             return None
         self.buf += chunk
         *lines, self.buf = self.buf.split(b"\n")
@@ -180,38 +610,71 @@ class Link:
     def write(self, obj):
         if self.fd is None:
             return
-        data = (json.dumps(obj) + "\n").encode()
+        data = (json.dumps(obj, default=str) + "\n").encode()
         try:
-            while data:
-                n = os.write(self.fd, data)
-                data = data[n:]
+            if self.sock:
+                self.sock.setblocking(True)
+                self.sock.sendall(data)
+                self.sock.setblocking(False)
+            else:
+                while data:
+                    n = os.write(self.fd, data)
+                    data = data[n:]
         except OSError as e:
-            if e.errno not in (errno.EAGAIN, errno.ENXIO, errno.EPIPE):
+            if e.errno not in (errno.EAGAIN, errno.ENXIO, errno.EPIPE, errno.ECONNRESET):
                 raise
 
 
 def handle(gw, req):
     op, seq = req.get("op"), req.get("seq", 0)
     if op == "hello":
-        return {"op": "hello", "seq": seq, "gateway": "ivx-flexgw-sim", "protocol": 1,
-                "dbc": gw.dbc_path, "dbc_sha256": gw.dbc_sha, "signals": gw.catalog(), **gw.state()}
-    if op == "set":
-        r = gw.set(req.get("values") or {})
+        gw.broker.connect()
+        return {"op": "hello", "seq": seq, "gateway": "ivx-flexgw-sim", "protocol": PROTOCOL,
+                "catalog": {"vss": len(gw.broker.leaves), "vss_sha256": gw.broker.sha,
+                            "dbc": gw.can.dbc_path if gw.can else "", "dbc_sha256": gw.can.dbc_sha if gw.can else ""},
+                **gw.state()}
+    if op == "catalog":
+        if req.get("kind", "vss") == "dbc":
+            if not gw.can:
+                return {"op": "error", "seq": seq, "error": "no CAN route on this platform"}
+            return {"op": "catalog", "seq": seq, "kind": "dbc", "dbc": gw.can.dbc_path,
+                    "sha256": gw.can.dbc_sha, "signals": gw.can.catalog()}
+        leaves = gw.catalog()
+        if not leaves:
+            return {"op": "error", "seq": seq, "error": f"no catalog: Databroker {gw.broker.error or 'not reached'}"}
+        return {"op": "catalog", "seq": seq, "kind": "vss", "sha256": gw.broker.sha,
+                "broker": gw.broker.version, "leaves": leaves}
+    if op == "vss":
+        r = gw.vss(req.get("values") or {})
         return {"op": "ack", "seq": seq, **r, **gw.state()}
+    if op == "release":
+        gw.release(None if req.get("all") else list(req.get("paths") or []))
+        if req.get("can") and gw.can:
+            gw.can.active.clear()        # the CAN route's frames stop too
+        return {"op": "ack", "seq": seq, **gw.state()}
+    if op == "actuators":
+        if "echo" in req:
+            gw.echo = bool(req["echo"])
+        if "provide" in req:
+            gw.actuation.set_wanted(bool(req["provide"]))
+        return {"op": "ack", "seq": seq, **gw.state()}
     if op == "feed":
-        if "period_ms" in req and int(req["period_ms"]) > 0:
+        if int(req.get("period_ms") or 0) > 0:
             gw.period = int(req["period_ms"]) / 1000.0
         if "on" in req:
             gw.feed = bool(req["on"])
             log("feed", "on" if gw.feed else "OFF (gateway loss)")
         return {"op": "ack", "seq": seq, **gw.state()}
+    if op in ("set", "raw") and not gw.can:
+        return {"op": "error", "seq": seq, "error": "no CAN route on this platform"}
+    if op == "set":
+        r = gw.can.set(req.get("values") or {}, gw.feed)
+        return {"op": "ack", "seq": seq, **r, **gw.state()}
     if op == "raw":
         try:
-            gw.bus.send(can.Message(arbitration_id=int(req["id"]), data=bytes.fromhex(req.get("data", "")),
-                                    is_extended_id=int(req["id"]) > 0x7FF))
-            gw.frames += 1
+            gw.can.raw(int(req["id"]), bytes.fromhex(req.get("data", "")))
             return {"op": "ack", "seq": seq, **gw.state()}
-        except (KeyError, ValueError, can.CanError, OSError) as e:
+        except (KeyError, ValueError, OSError) as e:
             return {"op": "error", "seq": seq, "error": str(e)}
     if op == "get":
         return {"op": "ack", "seq": seq, **gw.state()}
@@ -220,49 +683,107 @@ def handle(gw, req):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--port", default=PORT)
-    ap.add_argument("--dbc", default="/usr/share/dbc/agl-vcar.dbc")
+    ap.add_argument("--port", default=PORT, help="virtio-serial port to the emulator ('' for none)")
+    ap.add_argument("--listen", default="", help="also accept JSON-lines clients on HOST:PORT (tests on a target)")
+    ap.add_argument("--broker", default="127.0.0.1:55555")
+    ap.add_argument("--ca", default="/etc/kuksa-val/CA.pem", help="'' for a Databroker without TLS")
+    ap.add_argument("--server-name", default="localhost")
+    ap.add_argument("--token", default="/etc/ivx-flexgw-sim/ivx-flexgw-sim.token")
+    ap.add_argument("--dbc", default="/usr/share/dbc/agl-vcar.dbc", help="the CAN route's DBC ('' for none)")
     ap.add_argument("--can", default="can0")
-    ap.add_argument("--vss", default="/usr/share/vss/vss.json", help="the mapper's mapping (catalog only)")
     ap.add_argument("--period-ms", type=int, default=100)
+    ap.add_argument("--no-actuators", action="store_true", help="do not provide the free actuators")
     a = ap.parse_args()
 
-    gw = Gateway(a.dbc, a.can, a.vss, a.period_ms)
-    link = Link(a.port)
-    log(f"{len(gw.msg_of)} signals of {a.dbc} onto {a.can}; link {a.port}")
-    greeted = False
+    broker = Broker(a.broker, a.ca, a.server_name, a.token)
+    can_route = None
+    if a.dbc and os.path.exists(a.dbc):
+        try:
+            can_route = CanRoute(a.dbc, a.can)
+        except Exception as e:          # no python-can/cantools, no interface: VSS only
+            log(f"CAN route off: {e}")
+    gw = Gateway(broker, can_route, a.period_ms)
+    gw.actuation.want = not a.no_actuators
+    broker.connect()
+    gw.actuation.start()
+    gw.v1_targets.start()
+
+    links = [Link(path=a.port)] if a.port else []
+    srv = None
+    if a.listen:
+        host, port = a.listen.rsplit(":", 1)
+        srv = socket.create_server((host, int(port)), reuse_port=False)
+        srv.setblocking(False)
+        log("listening on", a.listen)
+    log(f"Databroker {a.broker} ({len(broker.leaves)} VSS leaves); CAN route "
+        f"{'%s on %s' % (a.dbc, a.can) if can_route else 'off'}; links {a.port or '-'} {a.listen or ''}")
+
+    def broadcast(obj):
+        for l in links:
+            if l.fd is not None and l.greeted:
+                l.write(obj)
+
     nxt = time.monotonic()
-    report = nxt + 1.0               # the bus's state to the host once a second
+    report = nxt + 1.0
     while True:
-        fd = link.open()
-        wait = max(0.0, nxt - time.monotonic())
-        if fd is None:
-            time.sleep(min(wait, 0.5) or 0.01)
-        else:
-            if not greeted:          # tell a host that is already listening who we are
-                link.write(handle(gw, {"op": "hello"}))
-                greeted = True
-            r, _, x = select.select([fd], [], [fd], wait)
-            if r or x:
-                try:
-                    lines = link.lines()
-                except OSError as e:
-                    log("link", e)
-                    link.close()
-                    greeted = False
+        now = time.monotonic()
+        for l in links:
+            if l.path and l.fd is None:
+                l.open()
+            if l.fd is not None and not l.greeted:
+                l.write(handle(gw, {"op": "hello"}))
+                l.greeted = True
+        fds = [l.fd for l in links if l.fd is not None and l.idle_until <= now]
+        if srv:
+            fds.append(srv.fileno())
+        wait = max(0.0, min(nxt, report) - time.monotonic())
+        if not gw.events.empty():
+            wait = 0.0
+        r = select.select(fds, [], [], min(wait, 0.2))[0] if fds else (time.sleep(min(wait, 0.2)) or [])
+        if srv and srv.fileno() in r:
+            try:
+                s, peer = srv.accept()
+                s.setblocking(False)
+                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                links.append(Link(sock=s, name=f"{peer[0]}:{peer[1]}"))
+                log("client", peer)
+            except BlockingIOError:
+                pass
+        for l in list(links):
+            if l.fd is None or l.fd not in r:
+                continue
+            try:
+                lines = l.lines()
+            except OSError as e:
+                log("link", l.name, e)
+                lines = None
+                if l.path:
+                    l.close()
                     continue
-                if lines is None:    # host not connected: keep the bus going, poll the link
-                    time.sleep(min(max(0.0, nxt - time.monotonic()), 0.2))
-                else:
-                    for line in lines:
-                        try:
-                            req = json.loads(line)
-                        except ValueError:
-                            link.write({"op": "error", "seq": 0, "error": "not JSON"})
-                            continue
-                        link.write(handle(gw, req))
-        if fd is not None and time.monotonic() >= report:
-            link.write({"op": "state", "seq": 0, **gw.state()})
+            if lines is None:
+                if l.sock:               # a TCP client left
+                    l.close()
+                    links.remove(l)
+                else:                    # virtio: the host is not connected; look again shortly
+                    l.idle_until = time.monotonic() + 0.2
+                continue
+            for line in lines:
+                try:
+                    req = json.loads(line)
+                except ValueError:
+                    l.write({"op": "error", "seq": 0, "error": "not JSON"})
+                    continue
+                l.write(handle(gw, req))
+        while not gw.events.empty():
+            kind, values = gw.events.get()
+            if kind == "actuate":
+                echoed = gw.on_actuate(values)
+                log("actuate", values, "echoed" if echoed else "")
+                broadcast({"op": "actuate", "seq": 0, "values": values, "echoed": echoed})
+        if time.monotonic() >= report:
+            if not broker.stub and broker.connect():
+                gw.actuation.wake.set()
+            broadcast({"op": "state", "seq": 0, **gw.state()})
             report = time.monotonic() + 1.0
         if time.monotonic() >= nxt:
             gw.cycle()

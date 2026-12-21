@@ -1,16 +1,26 @@
 SUMMARY = "IVX emulator: the FlexRay gateway's stand-in"
-DESCRIPTION = "Emulator image only (never the car). Takes signal values from the emulator's \
-control service over the virtio-serial port org.ivx.flexgw.0 and puts them on the KUKSA \
-mapper's CAN bus (can0) as the frames of the deployed DBC, where the image's own \
-kuksa-can-provider maps them to VSS in the Databroker."
+DESCRIPTION = "Emulator image only (never the car). Takes VSS signal values from the \
+emulator's control service (virtio-serial port org.ivx.flexgw.0, or TCP with --listen) and \
+publishes them into the KUKSA Databroker as a provider: the seam where the vehicle's \
+FlexRay gateway and signal mapper hand over, so the whole VSS catalog can be set. Provides \
+the actuators no other provider claims and reports the HMI's requests. Keeps a CAN route \
+(the frames of a DBC on can0) for testing a CAN-based mapper."
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
-SRC_URI = "file://ivx-flexgw-sim file://ivx-flexgw-sim.service"
+# ivx-flexgw-sim.token: a KUKSA JWT (scope "read provide actuate", sub ivx-flexgw-sim) signed
+# with KUKSA's public development key (kuksa-databroker certificates/jwt/jwt.key), the key
+# the AGL image's Databroker trusts. Development images only.
+SRC_URI = "file://ivx-flexgw-sim file://ivx-flexgw-sim.service file://ivx-flexgw-sim.default \
+           file://ivx-flexgw-sim.token"
 S = "${UNPACKDIR}"
 inherit allarch systemd
 SYSTEMD_SERVICE:${PN} = "ivx-flexgw-sim.service"
 do_install() {
     install -D -m0755 ${UNPACKDIR}/ivx-flexgw-sim ${D}${bindir}/ivx-flexgw-sim
     install -D -m0644 ${UNPACKDIR}/ivx-flexgw-sim.service ${D}${systemd_system_unitdir}/ivx-flexgw-sim.service
+    install -D -m0644 ${UNPACKDIR}/ivx-flexgw-sim.default ${D}${sysconfdir}/default/ivx-flexgw-sim
+    install -D -m0600 ${UNPACKDIR}/ivx-flexgw-sim.token ${D}${sysconfdir}/ivx-flexgw-sim/ivx-flexgw-sim.token
 }
-RDEPENDS:${PN} = "python3-core python3-json python3-can python3-cantools kuksa-can-provider can-dev-helper"
+CONFFILES:${PN} = "${sysconfdir}/default/ivx-flexgw-sim"
+RDEPENDS:${PN} = "python3-core python3-json python3-grpcio python3-protobuf kuksa-client \
+                  kuksa-certificates-agl-ca python3-can python3-cantools can-dev-helper"
