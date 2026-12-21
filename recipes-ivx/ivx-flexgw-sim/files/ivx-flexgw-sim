@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""ivx-flexgw-sim: the emulator's stand-in for the vehicle's FlexRay gateway.
+
+In the car the existing FlexRay gateway decodes bus frames and hands them to the KUKSA
+provider/mapper (IVX-VEH: "SITL shall exercise a synthetic gateway feed through the same
+mapper"). In the emulator this daemon takes the gateway's place: it receives signal
+values from the emulator's control service (the extended-controls panel and the tests,
+as the Android Emulator's car-data page reaches the VHAL over its "car" pipe) and puts
+them on the mapper's bus as the frames of the deployed DBC. The mapper (kuksa-can-
+provider), the VSS catalog and the Databroker are the image's own, unchanged.
+
+    host control service --virtio-serial org.ivx.flexgw.0--> ivx-flexgw-sim
+        --SocketCAN can0 (DBC frames)--> kuksa-can-provider (mapper) --> Databroker (VSS)
+
+Emulator image only. The link carries JSON lines; every request has a seq and gets one
+reply:
+    {"op":"hello"}                                  -> catalog, feed state, current values
+    {"op":"set","seq":n,"values":{"PT_VehicleSpeed":50}}  -> ack (frames sent, unknown, clamped)
+    {"op":"feed","seq":n,"on":false,"period_ms":100}      -> ack (gateway loss: frames stop)
+    {"op":"raw","seq":n,"id":1001,"data":"00112233"}      -> ack
+The gateway reports {"op":"state", ...} once a second. A message cycles every period once one of its signals was set: a signal nobody set is
+not on the bus, so the mapper never publishes a value nobody measured.
+"""
+import argparse
+import errno
+import hashlib
+import json
+import os
+import select
+import sys
+import time
+
+import can
+import cantools
+
+PORT = "/dev/virtio-ports/org.ivx.flexgw.0"
+
+
+def log(*a):
+    print("ivx-flexgw-sim:", *a, file=sys.stderr, flush=True)
+
+
+def vss_mapping(path):
+    """DBC signal -> VSS path, from the mapper's own mapping (informational: the mapper decides)."""
+    out = {}
+    try:
+        tree = json.load(open(path))
+    except (OSError, ValueError):
+        return out
+
+    def walk(node, prefix):
+        for k, c in node.items():
+            p = f"{prefix}.{k}" if prefix else k
+            if not isinstance(c, dict):
+                continue
+            d = c.get("dbc2vss") or c.get("dbc")
+            if isinstance(d, dict) and d.get("signal"):
+                out.setdefault(d["signal"], p)
+            if isinstance(c.get("children"), dict):
+                walk(c["children"], p)
+    walk(tree, "")
+    return out
+
+
+class Gateway:
+    def __init__(self, dbc, iface, vss, period_ms):
+        self.dbc_path = dbc
+        self.dbc_sha = hashlib.sha256(open(dbc, "rb").read()).hexdigest()
+        self.db = cantools.database.load_file(dbc, strict=False)
+        self.iface = iface
+        self.bus = can.Bus(interface="socketcan", channel=iface)
+        self.vss = vss_mapping(vss)
+        self.msg_of = {s.name: m for m in self.db.messages for s in m.signals}
+        self.values = {m.name: {s.name: self._clamp(s, s.initial or 0) for s in m.signals}
+                       for m in self.db.messages}
+        self.active = set()        # messages on the bus (one of their signals was set)
+        self.feed = True
+        self.period = period_ms / 1000.0
+        self.frames = 0
+        self.errors = 0
+
+    @staticmethod
+    def _clamp(sig, v):
+        v = float(v)
+        lo = sig.minimum if sig.minimum is not None else None
+        hi = sig.maximum if sig.maximum is not None else None
+        if lo is not None and v < lo:
+            v = lo
+        if hi is not None and v > hi:
+            v = hi
+        return v
+
+    def catalog(self):
+        out = []
+        for m in self.db.messages:
+            for s in m.signals:
+                out.append({"name": s.name, "message": m.name, "frame_id": m.frame_id,
+                            "unit": (s.unit or "").strip(), "min": s.minimum, "max": s.maximum,
+                            "scale": s.scale, "offset": s.offset, "bits": s.length,
+                            "vss": self.vss.get(s.name, "")})
+        return out
+
+    def current(self):
+        return {s: v for m in self.active for s, v in self.values[m].items()}
+
+    def send(self, mname):
+        m = self.db.get_message_by_name(mname)
+        try:
+            data = m.encode(self.values[mname], scaling=True, strict=False)
+            self.bus.send(can.Message(arbitration_id=m.frame_id, data=data,
+                                      is_extended_id=m.is_extended_frame))
+            self.frames += 1
+        except (can.CanError, ValueError, OSError) as e:
+            self.errors += 1
+            log("send", mname, e)
+
+    def set(self, values):
+        unknown, clamped, touched = [], {}, []
+        for name, v in values.items():
+            m = self.msg_of.get(name)
+            if not m:
+                unknown.append(name)
+                continue
+            sig = m.get_signal_by_name(name)
+            c = self._clamp(sig, v)
+            if c != float(v):
+                clamped[name] = c
+            self.values[m.name][name] = c
+            self.active.add(m.name)
+            if m.name not in touched:
+                touched.append(m.name)
+        if self.feed:
+            for mname in touched:
+                self.send(mname)
+        return {"sent": touched if self.feed else [], "unknown": unknown, "clamped": clamped}
+
+    def cycle(self):
+        if self.feed:
+            for mname in sorted(self.active):
+                self.send(mname)
+
+    def state(self):
+        return {"feed": self.feed, "period_ms": int(self.period * 1000), "frames": self.frames,
+                "errors": self.errors, "can": self.iface, "values": self.current()}
+
+
+class Link:
+    """The virtio-serial port to the host; reopened when it goes away."""
+
+    def __init__(self, path):
+        self.path, self.fd, self.buf = path, None, b""
+
+    def open(self):
+        if self.fd is None and os.path.exists(self.path):
+            try:
+                self.fd = os.open(self.path, os.O_RDWR | os.O_NONBLOCK)
+                log("link open", self.path)
+            except OSError as e:
+                log("link", e)
+        return self.fd
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+        self.fd, self.buf = None, b""
+
+    def lines(self):
+        try:
+            chunk = os.read(self.fd, 65536)
+        except OSError as e:
+            if e.errno == errno.EAGAIN:
+                return []
+            raise
+        if not chunk:            # the host side is not connected
+            return None
+        self.buf += chunk
+        *lines, self.buf = self.buf.split(b"\n")
+        return [l for l in lines if l.strip()]
+
+    def write(self, obj):
+        if self.fd is None:
+            return
+        data = (json.dumps(obj) + "\n").encode()
+        try:
+            while data:
+                n = os.write(self.fd, data)
+                data = data[n:]
+        except OSError as e:
+            if e.errno not in (errno.EAGAIN, errno.ENXIO, errno.EPIPE):
+                raise
+
+
+def handle(gw, req):
+    op, seq = req.get("op"), req.get("seq", 0)
+    if op == "hello":
+        return {"op": "hello", "seq": seq, "gateway": "ivx-flexgw-sim", "protocol": 1,
+                "dbc": gw.dbc_path, "dbc_sha256": gw.dbc_sha, "signals": gw.catalog(), **gw.state()}
+    if op == "set":
+        r = gw.set(req.get("values") or {})
+        return {"op": "ack", "seq": seq, **r, **gw.state()}
+    if op == "feed":
+        if "period_ms" in req and int(req["period_ms"]) > 0:
+            gw.period = int(req["period_ms"]) / 1000.0
+        if "on" in req:
+            gw.feed = bool(req["on"])
+            log("feed", "on" if gw.feed else "OFF (gateway loss)")
+        return {"op": "ack", "seq": seq, **gw.state()}
+    if op == "raw":
+        try:
+            gw.bus.send(can.Message(arbitration_id=int(req["id"]), data=bytes.fromhex(req.get("data", "")),
+                                    is_extended_id=int(req["id"]) > 0x7FF))
+            gw.frames += 1
+            return {"op": "ack", "seq": seq, **gw.state()}
+        except (KeyError, ValueError, can.CanError, OSError) as e:
+            return {"op": "error", "seq": seq, "error": str(e)}
+    if op == "get":
+        return {"op": "ack", "seq": seq, **gw.state()}
+    return {"op": "error", "seq": seq, "error": f"unknown op {op!r}"}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--port", default=PORT)
+    ap.add_argument("--dbc", default="/usr/share/dbc/agl-vcar.dbc")
+    ap.add_argument("--can", default="can0")
+    ap.add_argument("--vss", default="/usr/share/vss/vss.json", help="the mapper's mapping (catalog only)")
+    ap.add_argument("--period-ms", type=int, default=100)
+    a = ap.parse_args()
+
+    gw = Gateway(a.dbc, a.can, a.vss, a.period_ms)
+    link = Link(a.port)
+    log(f"{len(gw.msg_of)} signals of {a.dbc} onto {a.can}; link {a.port}")
+    greeted = False
+    nxt = time.monotonic()
+    report = nxt + 1.0               # the bus's state to the host once a second
+    while True:
+        fd = link.open()
+        wait = max(0.0, nxt - time.monotonic())
+        if fd is None:
+            time.sleep(min(wait, 0.5) or 0.01)
+        else:
+            if not greeted:          # tell a host that is already listening who we are
+                link.write(handle(gw, {"op": "hello"}))
+                greeted = True
+            r, _, x = select.select([fd], [], [fd], wait)
+            if r or x:
+                try:
+                    lines = link.lines()
+                except OSError as e:
+                    log("link", e)
+                    link.close()
+                    greeted = False
+                    continue
+                if lines is None:    # host not connected: keep the bus going, poll the link
+                    time.sleep(min(max(0.0, nxt - time.monotonic()), 0.2))
+                else:
+                    for line in lines:
+                        try:
+                            req = json.loads(line)
+                        except ValueError:
+                            link.write({"op": "error", "seq": 0, "error": "not JSON"})
+                            continue
+                        link.write(handle(gw, req))
+        if fd is not None and time.monotonic() >= report:
+            link.write({"op": "state", "seq": 0, **gw.state()})
+            report = time.monotonic() + 1.0
+        if time.monotonic() >= nxt:
+            gw.cycle()
+            nxt += gw.period
+            if nxt < time.monotonic():
+                nxt = time.monotonic() + gw.period
+
+
+if __name__ == "__main__":
+    main()

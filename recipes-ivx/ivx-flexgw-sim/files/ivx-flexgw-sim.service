@@ -1,0 +1,13 @@
+[Unit]
+Description=IVX emulator: FlexRay gateway stand-in (signals from the emulator onto the mapper's CAN bus)
+Documentation=file:///usr/bin/ivx-flexgw-sim
+After=can-dev-helper.service kuksa-can-provider.service
+Wants=can-dev-helper.service
+
+[Service]
+ExecStart=/usr/bin/ivx-flexgw-sim
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

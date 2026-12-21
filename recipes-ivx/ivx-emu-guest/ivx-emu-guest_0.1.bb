@@ -1,16 +1,20 @@
 SUMMARY = "IVX emulator: guest-side settings the emulator's control service relies on"
 DESCRIPTION = "Emulator image only (never the car): compositor capture for screenshots; \
-the development Mender server on the host (QEMU user net 10.0.2.2) as docker.mender.io."
+the development Mender server on the host (QEMU user net 10.0.2.2) as docker.mender.io; \
+the KUKSA Databroker also on the guest's NIC for the emulator's VSS readback (QEMU forward, \
+host 127.0.0.1 only; TLS and JWT unchanged)."
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
-SRC_URI = "file://ivx-emu-capture.conf"
+SRC_URI = "file://ivx-emu-capture.conf file://ivx-emu-databroker.conf"
 S = "${UNPACKDIR}"
 inherit allarch
 do_install() {
     install -D -m0644 ${UNPACKDIR}/ivx-emu-capture.conf \
         ${D}${systemd_system_unitdir}/agl-compositor.service.d/ivx-emu-capture.conf
+    install -D -m0644 ${UNPACKDIR}/ivx-emu-databroker.conf \
+        ${D}${systemd_system_unitdir}/kuksa-databroker.service.d/ivx-emu-databroker.conf
 }
-FILES:${PN} = "${systemd_system_unitdir}/agl-compositor.service.d"
+FILES:${PN} = "${systemd_system_unitdir}/agl-compositor.service.d ${systemd_system_unitdir}/kuksa-databroker.service.d"
 RDEPENDS:${PN} = "agl-compositor"
 
 # docker.mender.io is the local development Mender server's vhost, on the host.
