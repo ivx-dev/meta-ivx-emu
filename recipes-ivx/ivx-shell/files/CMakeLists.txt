@@ -1,0 +1,21 @@
+cmake_minimum_required(VERSION 3.21)
+project(ivx-shell LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_AUTORCC ON)
+find_package(Qt6 REQUIRED COMPONENTS Gui GuiPrivate Quick Qml)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(WL REQUIRED IMPORTED_TARGET wayland-client)
+pkg_check_modules(SD REQUIRED IMPORTED_TARGET libsystemd)
+pkg_check_modules(AGLP REQUIRED agl-compositor-0.0.24-protocols)
+pkg_get_variable(AGL_PROTO_DIR agl-compositor-0.0.24-protocols pkgdatadir)
+find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
+set(XML ${AGL_PROTO_DIR}/agl-shell.xml)
+add_custom_command(OUTPUT agl-shell-client-protocol.h
+    COMMAND ${WAYLAND_SCANNER} client-header ${XML} agl-shell-client-protocol.h DEPENDS ${XML})
+add_custom_command(OUTPUT agl-shell-protocol.c
+    COMMAND ${WAYLAND_SCANNER} private-code ${XML} agl-shell-protocol.c DEPENDS ${XML})
+qt_add_executable(ivx-shell main.cpp ivx-shell.qrc
+    ${CMAKE_CURRENT_BINARY_DIR}/agl-shell-client-protocol.h ${CMAKE_CURRENT_BINARY_DIR}/agl-shell-protocol.c)
+target_include_directories(ivx-shell PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(ivx-shell PRIVATE Qt6::Gui Qt6::GuiPrivate Qt6::Quick Qt6::Qml PkgConfig::WL PkgConfig::SD)
+install(TARGETS ivx-shell RUNTIME DESTINATION bin)
