@@ -3,7 +3,7 @@
 # integration. Theia releases and software packages arrive as Mender artifacts
 # for the theia-* update modules; the root filesystem is never replaced
 # (IVX-PLT-003: the base is image-installed, the product goes through UCM).
-# Include from local.conf:  require conf/ivx-emu-mender.inc
+# Included by conf/ivx-emu.inc.
 MENDER_FEATURES_ENABLE:append = " mender-auth-install mender-update-install mender-systemd"
 MENDER_FEATURES_DISABLE:append = " mender-image mender-image-uefi mender-grub mender-uboot"
 # The development server on the host (QEMU user net: the host is 10.0.2.2,

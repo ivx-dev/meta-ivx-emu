@@ -1,0 +1,5 @@
+{
+  "distro": "agl", "setup": "qemux86-64", "machine": "qemux86-64",
+  "image": "agl-ivi-demo-qt", "features": ["agl-demo", "agl-prhash-public"],
+  "status": "reference", "panel": [1280, 400]
+}
