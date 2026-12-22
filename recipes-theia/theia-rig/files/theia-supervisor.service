@@ -8,18 +8,19 @@
 # supervisor restart com forever. Provisioning writes the certificate and
 # starts this unit; every boot after that starts it here.
 #
-# It also waits until etcd answers. Without etcd, PER aborts at start; that uses
-# up the restart budget, and the supervisor then stops every child and stays
-# "active" with none (s-e6ae0573 step 1). After= alone does not cover an etcd
-# that failed to start. If etcd is not healthy in time, this unit fails and
-# systemd tries again.
+# It also waits until etcd answers; After= alone does not cover an etcd that
+# failed to start. If etcd is not healthy in time, this unit fails and systemd
+# tries again.
+#
+# systemd restarts the supervisor always and never gives up (the owner's
+# decision, s-e6ae0573): its process ends when one group has used up its restart
+# budget. StartLimitIntervalSec=0 works in [Unit] only.
 [Unit]
 Description=Theia supervisor (master): the execution manager
 After=network-online.target etcd.service
 Wants=network-online.target etcd.service
 ConditionPathExists=/etc/theia/pki/device.crt
-StartLimitIntervalSec=60
-StartLimitBurst=5
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -31,7 +32,7 @@ TimeoutStartSec=90
 ExecStart=/opt/theia/bin/theia-run
 User=theia
 Group=theia
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]
