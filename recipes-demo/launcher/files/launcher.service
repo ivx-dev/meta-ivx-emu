@@ -1,7 +1,7 @@
 [Unit]
 Description=AGL launcher (an IVX side package)
 Requires=applaunchd.service
-After=ivx-shell.service applaunchd.service
+After=ivx-system-ui.service applaunchd.service
 
 [Service]
 Type=simple
