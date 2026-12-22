@@ -10,17 +10,19 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda
 # ivx-flexgw-sim.token: a KUKSA JWT (scope "read provide actuate", sub ivx-flexgw-sim) signed
 # with KUKSA's public development key (kuksa-databroker certificates/jwt/jwt.key), the key
 # the AGL image's Databroker trusts. Development images only.
-SRC_URI = "file://ivx-flexgw-sim file://ivx-flexgw-sim.service file://ivx-flexgw-sim.default \
+SRC_URI = "file://src file://ivx-flexgw-sim.service file://ivx-flexgw-sim.default \
            file://ivx-flexgw-sim.token"
-S = "${UNPACKDIR}"
-inherit allarch systemd
+S = "${UNPACKDIR}/src"
+# jsoncpp is linked statically; gRPC, protobuf and libcrypto are in the image already.
+# kuksa-databroker brings the interface files.
+DEPENDS = "grpc grpc-native protobuf protobuf-native openssl jsoncpp kuksa-databroker"
+inherit cmake pkgconfig systemd
+EXTRA_OECMAKE = "-DKUKSA_PROTOS=${STAGING_INCDIR}"
 SYSTEMD_SERVICE:${PN} = "ivx-flexgw-sim.service"
-do_install() {
-    install -D -m0755 ${UNPACKDIR}/ivx-flexgw-sim ${D}${bindir}/ivx-flexgw-sim
+do_install:append() {
     install -D -m0644 ${UNPACKDIR}/ivx-flexgw-sim.service ${D}${systemd_system_unitdir}/ivx-flexgw-sim.service
     install -D -m0644 ${UNPACKDIR}/ivx-flexgw-sim.default ${D}${sysconfdir}/default/ivx-flexgw-sim
     install -D -m0600 ${UNPACKDIR}/ivx-flexgw-sim.token ${D}${sysconfdir}/ivx-flexgw-sim/ivx-flexgw-sim.token
 }
 CONFFILES:${PN} = "${sysconfdir}/default/ivx-flexgw-sim"
-RDEPENDS:${PN} = "python3-core python3-json python3-grpcio python3-protobuf kuksa-client \
-                  kuksa-certificates-agl-ca python3-can python3-cantools can-dev-helper"
+RDEPENDS:${PN} = "kuksa-certificates-agl-ca can-dev-helper"

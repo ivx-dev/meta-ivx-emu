@@ -48,7 +48,8 @@ do_install() {
     install -D -m 0644 ${S}/tipc.conf ${D}${sysconfdir}/modules-load.d/tipc.conf
 
     install -d ${D}${datadir}/mender/modules/v3
-    for m in theia-release theia-app theia-swp; do
+    # Not theia-app: it runs python3 (IVX image composition §1). Apps come as theia-swp.
+    for m in theia-release theia-swp; do
         install -m 0755 ${DIST}/ota/modules/$m ${D}${datadir}/mender/modules/v3/$m
     done
 }
