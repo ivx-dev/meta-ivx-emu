@@ -32,6 +32,9 @@ TimeoutStartSec=90
 ExecStart=/opt/theia/bin/theia-run
 User=theia
 Group=theia
+# The supervisor stops its children itself. If systemd signalled them too, it would restart
+# them in the middle of the stop. What is left after the timeout is killed.
+KillMode=mixed
 Restart=always
 RestartSec=5
 
