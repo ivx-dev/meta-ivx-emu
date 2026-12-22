@@ -9,6 +9,10 @@
 IVX_DISPLAY_OUTPUT = "Virtual-1"
 IVX_DISPLAY_MODE = "1280x400@60"
 
+# A development image: it carries the plugin installer and loads what that installed.
+# The listing's commit comes here with the first one of ivx-dev/ivx-plugins.
+IVX_PLUGIN_INSTALL = "1"
+
 # Room for software packages installed after the factory image (KB).
 IMAGE_ROOTFS_EXTRA_SPACE = "1048576"
 
