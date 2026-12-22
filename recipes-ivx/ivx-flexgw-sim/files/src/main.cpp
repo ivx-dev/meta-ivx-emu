@@ -26,6 +26,7 @@
 //     {"op":"hello"}                                       -> who, protocol, broker, catalog size
 //     {"op":"catalog","kind":"vss"}                        -> every VSS leaf the Databroker serves
 //     {"op":"vss","values":{"Vehicle.Speed":50}}           -> ack: accepted, unknown, rejected, clamped
+//                                                             a null is a lost signal: "no value"
 //     {"op":"release","paths":["Vehicle.Speed"]}           -> stop publishing them (all: true for all;
 //                                                             can: true also stops the CAN route's frames)
 //     {"op":"actuators","provide":true,"echo":true}        -> claim the free actuators; follow requests
@@ -187,7 +188,11 @@ Json::Value Gateway::on_actuate(const Json::Value& values) {
     merge(targets_, values);
     Json::Value echoed(Json::objectValue);
     if (echo_ && feed_) {
-        for (const auto& p : values.getMemberNames()) if (!values[p].isNull()) echoed[p] = values[p];
+        for (const auto& p : values.getMemberNames()) {
+            // A lost signal stays lost: what was asked is no evidence of what the car did.
+            bool lost = active_.isMember(p) && active_[p].isNull();
+            if (!values[p].isNull() && !lost) echoed[p] = values[p];
+        }
         Json::Value bad = publish(echoed);
         for (const auto& p : bad.getMemberNames()) echoed.removeMember(p);
         merge(active_, echoed);

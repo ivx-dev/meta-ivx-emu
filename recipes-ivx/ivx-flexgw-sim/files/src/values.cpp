@@ -89,6 +89,7 @@ std::string dump(const Json::Value& v) {
 
 Json::Value coerce(const Leaf& leaf, const Json::Value& given, bool& clamped) {
     clamped = false;
+    if (given.isNull()) return given;
     const auto& type = leaf.datatype;
     if (type.size() > 2 && type.compare(type.size() - 2, 2, "[]") == 0) {
         Json::Value v = given;

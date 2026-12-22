@@ -214,7 +214,8 @@ grpc::Status Broker::publish(const Connection& c, const std::string& path, const
     deadline(context, 2);
     v2::PublishValueRequest ask;
     ask.mutable_signal_id()->set_path(path);
-    to_value(c.leaves.at(path).datatype, v, ask.mutable_data_point()->mutable_value());
+    // A data point without a value: the signal is lost, and its readers are told so.
+    if (!v.isNull()) to_value(c.leaves.at(path).datatype, v, ask.mutable_data_point()->mutable_value());
     *ask.mutable_data_point()->mutable_timestamp() = google::protobuf::util::TimeUtil::GetCurrentTime();
     v2::PublishValueResponse r;
     return c.stub->PublishValue(&context, ask, &r);

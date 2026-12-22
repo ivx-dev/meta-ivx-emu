@@ -17,5 +17,5 @@ struct Reject : std::runtime_error {
 };
 
 std::string dump(const Json::Value& v);
-// The value as the leaf wants it; clamped is set when it was changed. Reject when it cannot be the leaf's.
+// The value as the leaf wants it (null, "no value", for every leaf); clamped is set when it was changed. Reject when it cannot be the leaf's.
 Json::Value coerce(const Leaf& leaf, const Json::Value& v, bool& clamped);

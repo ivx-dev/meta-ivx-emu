@@ -62,6 +62,8 @@ int main() {
     is("numbers", as("uint8[]", "1,2"), "[1,2]");
     is("json", as("uint8[]", "[1,2]"), "[1,2]");
     is("not a list", as("uint8[]", 5), "rejected");
+    is("no value", as("float", Json::Value(), 1, 50), "null");
+    is("no value, list", as("string[]", Json::Value(), {}, {}, fuels), "null");
     is("timestamp", as("timestamp", 5), "rejected");
 
     auto m = parse_dbc("BO_ 3221225472 VECTOR__INDEPENDENT_SIG_MSG: 0 Vector__XXX\n SG_ None : 0|8@1+ (1,0) [0|0] \"\" X\n"
