@@ -7,24 +7,32 @@
 # fleet certificate in /etc/theia/pki, and a missing certificate would make the
 # supervisor restart com forever. Provisioning writes the certificate and
 # starts this unit; every boot after that starts it here.
+#
+# It also waits until etcd answers. Without etcd, PER aborts at start; that uses
+# up the restart budget, and the supervisor then stops every child and stays
+# "active" with none (s-e6ae0573 step 1). After= alone does not cover an etcd
+# that failed to start. If etcd is not healthy in time, this unit fails and
+# systemd tries again.
 [Unit]
 Description=Theia supervisor (master): the execution manager
 After=network-online.target etcd.service
 Wants=network-online.target etcd.service
 ConditionPathExists=/etc/theia/pki/device.crt
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
 Environment=THEIA_ROOT_DIR=/opt/theia
 Environment=THEIA_MACHINE=master
 Environment=THEIA_MACHINE_INSTANCE=0
+ExecStartPre=/bin/sh -c 'until etcdctl --endpoints=http://127.0.0.1:2379 --command-timeout=2s endpoint health; do sleep 1; done'
+TimeoutStartSec=90
 ExecStart=/opt/theia/bin/theia-run
 User=theia
 Group=theia
 Restart=on-failure
 RestartSec=5
-StartLimitIntervalSec=60
-StartLimitBurst=5
 
 [Install]
 WantedBy=multi-user.target
