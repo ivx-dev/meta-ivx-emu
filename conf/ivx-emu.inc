@@ -10,6 +10,12 @@ TOOLCHAIN_HOST_TASK:remove = "nativesdk-flutter-sdk"
 TOOLCHAIN_HOST_TASK:append = " nativesdk-protobuf-compiler nativesdk-grpc-compiler"
 TOOLCHAIN_TARGET_TASK:append = " grpc-dev protobuf-dev abseil-cpp-dev openssl-dev c-ares-dev re2-dev zlib-dev nftables-dev nanopb-dev"
 
+# The panel's geometry (meta-ivx, weston-ini-conf). The kernel mode (video=Virtual-1:1280x400@60)
+# and the virtio-gpu size are set from the same numbers by the emulator (ivxemu.vm.VmConfig).
+# The slice stays empty: agl-compositor refuses an activation area equal to the output.
+IVX_DISPLAY_OUTPUT = "Virtual-1"
+IVX_DISPLAY_MODE = "1280x400@60"
+
 # Room for software packages installed after the factory image (KB).
 IMAGE_ROOTFS_EXTRA_SPACE = "1048576"
 
