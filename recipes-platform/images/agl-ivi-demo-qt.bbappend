@@ -5,3 +5,7 @@
 # audio graph AUD drives; the emulator's HDA card is the sink (vm.py audio).
 IMAGE_INSTALL:append = " qtgrpc qtgrpc-qmlplugins usbutils qtimageformats-plugins ivx-emu-guest ivx-flexgw-sim \
     pipewire-tools"
+
+# Nina's core with her rules. She has no key and no view of hers yet: without a key she runs and
+# does not talk.
+IMAGE_INSTALL:append = " nina-car-core"
