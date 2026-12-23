@@ -37,6 +37,23 @@
     ]
   },
   {
+    "name": "weather-standin",
+    "strategy": "one_for_one",
+    "max_restarts": 3,
+    "max_seconds": 5,
+    "on_limit": "stop_group",
+    "children": [
+      {
+        "name": "weather_standin",
+        "type": "worker",
+        "restart": "permanent",
+        "shutdown": 1000,
+        "mem_limit_bytes": 1073741824,
+        "start_cmd": ["/usr/libexec/ivx/weather-standin"]
+      }
+    ]
+  },
+  {
     "name": "weather",
     "strategy": "one_for_one",
     "max_restarts": 3,
@@ -51,7 +68,7 @@
         "mem_limit_bytes": 1073741824,
         "start_cmd": ["/usr/libexec/ivx/weather/weather"],
         "nodes": [{"name": "weather_plugin", "reporting": true, "tipc_type": "0xD0495301", "tipc_instance": "5"}],
-        "env": {"THEIA_CONFIG": "/usr/libexec/ivx/weather/weather.json"}
+        "env": {"THEIA_CONFIG": "/usr/libexec/ivx/weather/weather.json", "IVX_WEATHER_FROM": "http://127.0.0.1:18005"}
       }
     ]
   }
