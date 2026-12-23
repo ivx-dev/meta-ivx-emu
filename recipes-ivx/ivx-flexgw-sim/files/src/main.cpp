@@ -405,7 +405,7 @@ int listen_on(const std::string& where) {
 
 struct Options {
     std::string port = PORT, listen, broker = "127.0.0.1:55555", ca = "/etc/kuksa-val/CA.pem", server_name = "localhost",
-                token = "/etc/ivx-flexgw-sim/ivx-flexgw-sim.token", dbc = "/usr/share/dbc/agl-vcar.dbc", can = "can0";
+                token = "/etc/ivx/vehicle/ivx-flexgw-sim.token", dbc = "/usr/share/dbc/agl-vcar.dbc", can = "can0";
     int period_ms = 100;
     bool no_actuators = false, request = false;
 };

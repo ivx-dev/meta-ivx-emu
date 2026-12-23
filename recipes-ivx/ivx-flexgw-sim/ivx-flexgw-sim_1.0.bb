@@ -7,11 +7,9 @@ the actuators no other provider claims and reports the HMI's requests. Keeps a C
 (the frames of a DBC on can0) for testing a CAN-based mapper."
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
-# ivx-flexgw-sim.token: a KUKSA JWT (scope "read provide actuate", sub ivx-flexgw-sim) signed
-# with KUKSA's public development key (kuksa-databroker certificates/jwt/jwt.key), the key
-# the AGL image's Databroker trusts. Development images only.
+# ivx-flexgw-sim.scope: what it may do; the image makes its token (meta-ivx, mint-vehicle-tokens).
 SRC_URI = "file://src file://ivx-flexgw-sim.service file://ivx-flexgw-sim.default \
-           file://ivx-flexgw-sim.token"
+           file://ivx-flexgw-sim.scope file://ivxemu.scope"
 S = "${UNPACKDIR}/src"
 # jsoncpp is linked statically; gRPC, protobuf and libcrypto are in the image already.
 # kuksa-databroker brings the interface files.
@@ -22,7 +20,8 @@ SYSTEMD_SERVICE:${PN} = "ivx-flexgw-sim.service"
 do_install:append() {
     install -D -m0644 ${UNPACKDIR}/ivx-flexgw-sim.service ${D}${systemd_system_unitdir}/ivx-flexgw-sim.service
     install -D -m0644 ${UNPACKDIR}/ivx-flexgw-sim.default ${D}${sysconfdir}/default/ivx-flexgw-sim
-    install -D -m0600 ${UNPACKDIR}/ivx-flexgw-sim.token ${D}${sysconfdir}/ivx-flexgw-sim/ivx-flexgw-sim.token
+    install -D -m0644 ${UNPACKDIR}/ivx-flexgw-sim.scope ${D}${sysconfdir}/ivx/vehicle/ivx-flexgw-sim.scope
+    install -D -m0644 ${UNPACKDIR}/ivxemu.scope ${D}${sysconfdir}/ivx/vehicle/ivxemu.scope
 }
 CONFFILES:${PN} = "${sysconfdir}/default/ivx-flexgw-sim"
 RDEPENDS:${PN} = "kuksa-certificates-agl-ca can-dev-helper"

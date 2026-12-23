@@ -1,0 +1,3 @@
+# The stand-in may publish every signal, and in tests ask as an HMI does (--request).
+# Emulator only.
+read provide actuate
