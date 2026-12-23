@@ -67,4 +67,4 @@ FILES:${PN} = "/opt/theia ${sysconfdir} ${systemd_system_unitdir} ${datadir}/men
 
 RDEPENDS:${PN} = "bash theia-runtime theia-services ivx-etcd etcd-cpp-apiv3 \
     kernel-module-tipc openssl-bin tar zstd ivx-plugin-web-radio \
-    ivx-plugin-weather ivx-vehicle-standin ivx-weather-standin"
+    ivx-plugin-weather ivx-plugin-feeds ivx-vehicle-standin ivx-weather-standin"
