@@ -13,6 +13,7 @@
         "shutdown": 1000,
         "mem_limit_bytes": 1073741824,
         "start_cmd": ["/usr/libexec/ivx/web-radio/web_radio"],
+        "nodes": [{"name": "web_radio_plugin", "reporting": true, "tipc_type": "0xD0495301", "tipc_instance": "1"}],
         "env": {"THEIA_CONFIG": "/usr/libexec/ivx/web-radio/web_radio.json"}
       }
     ]
