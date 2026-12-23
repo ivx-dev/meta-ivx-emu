@@ -66,4 +66,5 @@ EOF
 FILES:${PN} = "/opt/theia ${sysconfdir} ${systemd_system_unitdir} ${datadir}/mender/modules"
 
 RDEPENDS:${PN} = "bash theia-runtime theia-services ivx-etcd etcd-cpp-apiv3 \
-    kernel-module-tipc openssl-bin tar zstd ivx-plugin-web-radio"
+    kernel-module-tipc openssl-bin tar zstd ivx-plugin-web-radio \
+    ivx-plugin-weather ivx-vehicle-standin"

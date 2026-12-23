@@ -17,5 +17,42 @@
         "env": {"THEIA_CONFIG": "/usr/libexec/ivx/web-radio/web_radio.json"}
       }
     ]
+  },
+  {
+    "name": "vehicle-standin",
+    "strategy": "one_for_one",
+    "max_restarts": 3,
+    "max_seconds": 5,
+    "on_limit": "stop_group",
+    "children": [
+      {
+        "name": "vehicle_standin",
+        "type": "worker",
+        "restart": "permanent",
+        "shutdown": 1000,
+        "mem_limit_bytes": 1073741824,
+        "start_cmd": ["/usr/libexec/ivx/vehicle-standin"],
+        "nodes": [{"name": "vehicle_observer", "reporting": true, "tipc_type": "0xD0495201", "tipc_instance": "0"}]
+      }
+    ]
+  },
+  {
+    "name": "weather",
+    "strategy": "one_for_one",
+    "max_restarts": 3,
+    "max_seconds": 5,
+    "on_limit": "stop_group",
+    "children": [
+      {
+        "name": "weather",
+        "type": "worker",
+        "restart": "permanent",
+        "shutdown": 1000,
+        "mem_limit_bytes": 1073741824,
+        "start_cmd": ["/usr/libexec/ivx/weather/weather"],
+        "nodes": [{"name": "weather_plugin", "reporting": true, "tipc_type": "0xD0495301", "tipc_instance": "5"}],
+        "env": {"THEIA_CONFIG": "/usr/libexec/ivx/weather/weather.json"}
+      }
+    ]
   }
 ]
