@@ -6,6 +6,6 @@
 IMAGE_INSTALL:append = " qtgrpc qtgrpc-qmlplugins usbutils qtimageformats-plugins ivx-emu-guest ivx-flexgw-sim \
     pipewire-tools"
 
-# Nina's core with her rules. She has no key and no view of hers yet: without a key she runs and
-# does not talk.
-IMAGE_INSTALL:append = " nina-car-core"
+# Nina: her core with her rules, her view in the System UI, and a question typed on a shell. She
+# has no key: until one is put in she runs and does not talk.
+IMAGE_INSTALL:append = " nina-car-core nina-car nina-car-try"
