@@ -12,6 +12,7 @@ THEIA_DIST ??= "${TOPDIR}/../theia-dist"
 THEIA_RELEASE ??= "runtime-0.3.2"
 
 SRC_URI = "file://theia-supervisor.service \
+           file://plugins.json \
            file://tipc.conf \
            file://${THEIA_DIST}/ota;subdir=dist \
            file://${THEIA_DIST}/manifest;subdir=dist"
@@ -35,6 +36,14 @@ do_install() {
     install -d $t/bin $t/config $t/releases $t/dbbackup
     install -m 0755 ${DIST}/ota/theia-run.sh $t/bin/theia-run
     install -m 0644 ${DIST}/manifest/master/config/*.json $t/config/
+    # IVX's plugins are children of the same supervisor, each in a group of its own that gives
+    # up alone (on_limit, Theia 520ed977 or later: an older one ends as a whole).
+    python3 - ${DIST}/manifest/master/config/executor.json ${S}/plugins.json $t/config/executor.json <<'EOF'
+import json, sys
+tree, plugins = (json.load(open(p)) for p in sys.argv[1:3])
+tree["children"] += plugins
+json.dump(tree, open(sys.argv[3], "w"), indent=2)
+EOF
     install -m 0644 ${DIST}/manifest/machines.json $t/config/machines.json
     # The installed tree is the first release (colony's stage-release).
     ln -s /opt/theia $t/releases/${THEIA_RELEASE}
@@ -57,4 +66,4 @@ do_install() {
 FILES:${PN} = "/opt/theia ${sysconfdir} ${systemd_system_unitdir} ${datadir}/mender/modules"
 
 RDEPENDS:${PN} = "bash theia-runtime theia-services ivx-etcd etcd-cpp-apiv3 \
-    kernel-module-tipc openssl-bin tar zstd"
+    kernel-module-tipc openssl-bin tar zstd ivx-plugin-web-radio"
