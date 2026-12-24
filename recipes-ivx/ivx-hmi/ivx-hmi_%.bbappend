@@ -6,8 +6,9 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 SRC_URI += "file://vehicle-standin file://ivx-vehicle-standin.scope file://ivx-vehicle-gateway.scope file://ivx-dials-standin.service file://70-ivx-fingers.rules file://heard-from-standin.conf file://page.yaml file://pages-address.conf"
 DEPENDS += "grpc grpc-native protobuf protobuf-native"
 EXTRA_OECMAKE += "-DIVX_VEHICLE_STANDIN=ON -DIVX_VEHICLE_BROKER=ON -DIVX_WEATHER_STANDIN=ON -DIVX_DIALS_STANDIN=ON"
-# The left pane under its rules. In the emulator first; this line undoes it.
-PACKAGECONFIG:append = " pane"
+# The left pane under its rules, and Nina's word for the screen. In the emulator first; this line undoes them
+# (and ivx-plugin-screen in theia-rig).
+PACKAGECONFIG:append = " pane screen"
 # The plugins whose panels are pages (ivx-hmi ivi-core/web). Its CMake takes the engine where it finds it and says
 # nothing where it does not: here it must be there.
 DEPENDS += "qtwebengine"
