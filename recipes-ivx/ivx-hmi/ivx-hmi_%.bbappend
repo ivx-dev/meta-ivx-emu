@@ -6,6 +6,13 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 SRC_URI += "file://vehicle-standin file://ivx-vehicle-standin.scope file://ivx-dials-standin.service"
 DEPENDS += "grpc grpc-native protobuf protobuf-native"
 EXTRA_OECMAKE += "-DIVX_VEHICLE_STANDIN=ON -DIVX_VEHICLE_BROKER=ON -DIVX_WEATHER_STANDIN=ON -DIVX_DIALS_STANDIN=ON"
+# The plugins whose panels are pages (ivx-hmi ivi-core/web). Its CMake takes the engine where it finds it and says
+# nothing where it does not: here it must be there.
+DEPENDS += "qtwebengine"
+RDEPENDS:ivx-system-ui += "qtwebengine-prebuilt"
+do_configure:append() {
+    grep -q '^Qt6WebEngineQuick_DIR:PATH=/' ${B}/CMakeCache.txt || bbfatal "Qt WebEngine was not found: no plugin's page would be shown"
+}
 PACKAGES =+ "ivx-vehicle-standin ivx-weather-standin ivx-dials-standin"
 SYSTEMD_PACKAGES += "ivx-dials-standin"
 SUMMARY:ivx-vehicle-standin = "The Vehicle Observer's stand-in, for the emulator"
