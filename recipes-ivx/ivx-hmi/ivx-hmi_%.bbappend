@@ -13,4 +13,6 @@ FILES:ivx-weather-standin = "${libexecdir}/ivx/weather-standin"
 
 do_install:append() {
     install -D -m 0644 ${UNPACKDIR}/vehicle-standin ${D}${sysconfdir}/ivx/vehicle-standin
+    # No dials either: F1 F2 F3 are the left one, F5 F6 F7 the right one (ivx-hmi system-ui/README.md).
+    echo "IVX_DIALS=keys" >> ${D}${sysconfdir}/ivx/system-ui.env
 }
