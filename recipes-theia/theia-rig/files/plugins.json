@@ -32,6 +32,7 @@
         "shutdown": 1000,
         "mem_limit_bytes": 1073741824,
         "start_cmd": ["/usr/libexec/ivx/vehicle-standin"],
+        "env": {"IVX_VEHICLE_STANDIN": "/etc/ivx/vehicle-standin"},
         "nodes": [{"name": "vehicle_observer", "reporting": true, "tipc_type": "0xD0495201", "tipc_instance": "0"}]
       }
     ]
@@ -88,6 +89,25 @@
         "start_cmd": ["/usr/libexec/ivx/feeds/feeds"],
         "nodes": [{"name": "feeds_plugin", "reporting": true, "tipc_type": "0xD0495301", "tipc_instance": "6"}],
         "env": {"THEIA_CONFIG": "/usr/libexec/ivx/feeds/feeds.json"}
+      }
+    ]
+  },
+  {
+    "name": "hvac",
+    "strategy": "one_for_one",
+    "max_restarts": 3,
+    "max_seconds": 5,
+    "on_limit": "stop_group",
+    "children": [
+      {
+        "name": "hvac",
+        "type": "worker",
+        "restart": "permanent",
+        "shutdown": 1000,
+        "mem_limit_bytes": 1073741824,
+        "start_cmd": ["/usr/libexec/ivx/hvac/hvac"],
+        "nodes": [{"name": "hvac_plugin", "reporting": true, "tipc_type": "0xD0495301", "tipc_instance": "3"}],
+        "env": {"THEIA_CONFIG": "/usr/libexec/ivx/hvac/hvac.json"}
       }
     ]
   }
