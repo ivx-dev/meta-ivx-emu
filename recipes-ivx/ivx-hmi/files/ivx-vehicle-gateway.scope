@@ -1,0 +1,5 @@
+# The stand-in of the capability gateway asks for the air that may be set (ivx-hmi vehicle/broker/Readings.h, settable), and nothing else.
+group:theia
+actuate:Vehicle.Cabin.HVAC.Station.Row1.Driver.Temperature
+actuate:Vehicle.Cabin.HVAC.Station.Row1.Passenger.Temperature
+actuate:Vehicle.Cabin.HVAC.Station.Row1.Driver.FanSpeed

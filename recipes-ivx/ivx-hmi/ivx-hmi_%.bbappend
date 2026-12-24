@@ -3,7 +3,7 @@
 # In this layer only, so that no car's image has them.
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 # The cabin's air is the emulator's Databroker's (ivx-flexgw-sim publishes it); its token is made with the image.
-SRC_URI += "file://vehicle-standin file://ivx-vehicle-standin.scope file://ivx-dials-standin.service"
+SRC_URI += "file://vehicle-standin file://ivx-vehicle-standin.scope file://ivx-vehicle-gateway.scope file://ivx-dials-standin.service"
 DEPENDS += "grpc grpc-native protobuf protobuf-native"
 EXTRA_OECMAKE += "-DIVX_VEHICLE_STANDIN=ON -DIVX_VEHICLE_BROKER=ON -DIVX_WEATHER_STANDIN=ON -DIVX_DIALS_STANDIN=ON"
 # The plugins whose panels are pages (ivx-hmi ivi-core/web). Its CMake takes the engine where it finds it and says
@@ -27,5 +27,6 @@ SYSTEMD_SERVICE:ivx-dials-standin = "ivx-dials-standin.service"
 do_install:append() {
     install -D -m 0644 ${UNPACKDIR}/vehicle-standin ${D}${sysconfdir}/ivx/vehicle-standin
     install -D -m 0644 ${UNPACKDIR}/ivx-vehicle-standin.scope ${D}${sysconfdir}/ivx/vehicle/ivx-vehicle-standin.scope
+    install -m 0644 ${UNPACKDIR}/ivx-vehicle-gateway.scope ${D}${sysconfdir}/ivx/vehicle/ivx-vehicle-gateway.scope
     install -D -m 0644 ${UNPACKDIR}/ivx-dials-standin.service ${D}${systemd_system_unitdir}/ivx-dials-standin.service
 }
