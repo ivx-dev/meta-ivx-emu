@@ -9,7 +9,7 @@ LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 # ivx-flexgw-sim.scope: what it may do; the image makes its token (meta-ivx, mint-vehicle-tokens).
 SRC_URI = "file://src file://ivx-flexgw-sim.service file://ivx-flexgw-sim.default \
-           file://ivx-flexgw-sim.scope file://ivxemu.scope"
+           file://ivx-flexgw-sim.scope file://ivxemu.scope file://flexgw-start.json"
 S = "${UNPACKDIR}/src"
 # jsoncpp is linked statically; gRPC, protobuf and libcrypto are in the image already.
 # kuksa-databroker brings the interface files.
@@ -22,6 +22,7 @@ do_install:append() {
     install -D -m0644 ${UNPACKDIR}/ivx-flexgw-sim.default ${D}${sysconfdir}/default/ivx-flexgw-sim
     install -D -m0644 ${UNPACKDIR}/ivx-flexgw-sim.scope ${D}${sysconfdir}/ivx/vehicle/ivx-flexgw-sim.scope
     install -D -m0644 ${UNPACKDIR}/ivxemu.scope ${D}${sysconfdir}/ivx/vehicle/ivxemu.scope
+    install -D -m0644 ${UNPACKDIR}/flexgw-start.json ${D}${sysconfdir}/ivx/flexgw-start.json
 }
-CONFFILES:${PN} = "${sysconfdir}/default/ivx-flexgw-sim"
+CONFFILES:${PN} = "${sysconfdir}/default/ivx-flexgw-sim ${sysconfdir}/ivx/flexgw-start.json"
 RDEPENDS:${PN} = "kuksa-certificates-agl-ca can-dev-helper"

@@ -85,6 +85,7 @@ public:
     Gateway(Broker& broker, std::unique_ptr<CanRoute> can, int period_ms, bool actuators)
         : broker(broker), can(std::move(can)), actuation(broker, events, actuators), period(period_ms) {}
 
+    void start(const Json::Value& values) { start_ = values; }  // set by themselves once the Databroker is there
     Json::Value handle(const Json::Value& req);
     Json::Value on_actuate(const Json::Value& values);
     void cycle();
@@ -101,6 +102,7 @@ private:
     Json::Value vss(const Json::Value& values);
     Json::Value catalog();
     bool echo_ = true, feed_ = true;
+    Json::Value start_{Json::objectValue};
     Json::Value active_{Json::objectValue};   // path -> value: published every period until released
     Json::Value targets_{Json::objectValue};  // actuator -> the last requested value
     Json::UInt64 published_ = 0, errors_ = 0;
@@ -202,6 +204,15 @@ Json::Value Gateway::on_actuate(const Json::Value& values) {
 
 void Gateway::cycle() {
     if (!feed_) return;
+    if (!start_.empty() && broker.now()) {
+        for (const auto& p : active_.getMemberNames()) start_.removeMember(p);  // what somebody has set meanwhile stays
+        Json::Value done = vss(start_);
+        if (broker.now()) {  // and else again when it is back
+            log("start values: " + dump(done["accepted"]) + (done["unknown"].empty() && done["rejected"].empty() ? "" :
+                "; NOT taken: " + dump(done["unknown"]) + " " + dump(done["rejected"])));
+            start_ = Json::Value(Json::objectValue);
+        }
+    }
     if (!active_.empty()) publish(active_);
     if (can) can->cycle();
 }
@@ -405,7 +416,7 @@ int listen_on(const std::string& where) {
 
 struct Options {
     std::string port = PORT, listen, broker = "127.0.0.1:55555", ca = "/etc/kuksa-val/CA.pem", server_name = "localhost",
-                token = "/etc/ivx/vehicle/ivx-flexgw-sim.token", dbc = "/usr/share/dbc/agl-vcar.dbc", can = "can0";
+                token = "/etc/ivx/vehicle/ivx-flexgw-sim.token", dbc = "/usr/share/dbc/agl-vcar.dbc", can = "can0", start;
     int period_ms = 100;
     bool no_actuators = false, request = false;
 };
@@ -422,6 +433,7 @@ void usage(FILE* to) {
           "  --dbc FILE          the CAN route's DBC ('' for none)\n"
           "  --can INTERFACE     the CAN route's interface (can0)\n"
           "  --period-ms N       how often values are published again (100)\n"
+          "  --start FILE        values to publish from the start, {\"PATH\": VALUE}, until others are set or released\n"
           "  --no-actuators      do not provide the free actuators\n", to);
 }
 
@@ -430,7 +442,7 @@ Options options(int argc, char** argv) {
     const option names[] = {{"port", 1, nullptr, 'p'}, {"listen", 1, nullptr, 'l'}, {"broker", 1, nullptr, 'b'},
                             {"ca", 1, nullptr, 'c'}, {"server-name", 1, nullptr, 's'}, {"token", 1, nullptr, 't'},
                             {"dbc", 1, nullptr, 'd'}, {"can", 1, nullptr, 'n'}, {"period-ms", 1, nullptr, 'm'},
-                            {"no-actuators", 0, nullptr, 'x'}, {"request", 0, nullptr, 'r'}, {"help", 0, nullptr, 'h'}, {}};
+                            {"start", 1, nullptr, 'v'}, {"no-actuators", 0, nullptr, 'x'}, {"request", 0, nullptr, 'r'}, {"help", 0, nullptr, 'h'}, {}};
     for (int c; (c = getopt_long(argc, argv, "h", names, nullptr)) != -1;) {
         switch (c) {
             case 'p': o.port = optarg; break;
@@ -442,6 +454,7 @@ Options options(int argc, char** argv) {
             case 'd': o.dbc = optarg; break;
             case 'n': o.can = optarg; break;
             case 'm': o.period_ms = atoi(optarg); break;
+            case 'v': o.start = optarg; break;
             case 'x': o.no_actuators = true; break;
             case 'r': o.request = true; break;
             case 'h': usage(stdout); exit(0);
@@ -466,6 +479,13 @@ int run(const Options& o) {
     int server = o.listen.empty() ? -1 : listen_on(o.listen);
     // The threads below never end; what they use must outlive the process's exit handlers.
     auto& gw = *new Gateway(broker, std::move(can), o.period_ms, !o.no_actuators);
+    if (!o.start.empty()) {
+        std::string text;
+        Json::Value values;
+        if (!read_file(o.start, text) || !parse(text, values) || !values.isObject())
+            throw std::runtime_error(o.start + ": not a file of {\"PATH\": VALUE}");
+        gw.start(values);
+    }
     auto& targets = *new V1Targets(broker, gw.events);
     broker.connect();
     std::thread([&gw] { gw.actuation.run(); }).detach();

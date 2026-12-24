@@ -1,4 +1,5 @@
 # ivx-flexgw-sim options (see ivx-flexgw-sim --help). For tests that drive a target over
 # the network instead of the emulator's virtio-serial port, e.g.:
 #   IVX_FLEXGW_ARGS="--listen 0.0.0.0:4014"
-IVX_FLEXGW_ARGS=""
+# A car that stands parked with its cabin warm: without it nothing is known of the cabin until somebody sets it.
+IVX_FLEXGW_ARGS="--start /etc/ivx/flexgw-start.json"

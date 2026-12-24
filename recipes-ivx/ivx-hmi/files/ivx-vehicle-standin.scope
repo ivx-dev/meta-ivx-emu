@@ -1,0 +1,7 @@
+# The Vehicle Observer's stand-in reads the cabin's air (ivx-hmi vehicle/broker/Readings.h), and nothing else.
+group:theia
+read:Vehicle.Cabin.HVAC.AmbientAirTemperature
+read:Vehicle.Cabin.HVAC.Station.Row1.Driver.Temperature
+read:Vehicle.Cabin.HVAC.Station.Row1.Passenger.Temperature
+read:Vehicle.Cabin.HVAC.Station.Row2.Driver.Temperature
+read:Vehicle.Cabin.HVAC.Station.Row1.Driver.FanSpeed
