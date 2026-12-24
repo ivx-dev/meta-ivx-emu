@@ -35,6 +35,8 @@ Group=theia
 # The supervisor stops its children itself. If systemd signalled them too, it would restart
 # them in the middle of the stop. What is left after the timeout is killed.
 KillMode=mixed
+# It gives each child with memory_max_bytes a control group of its own.
+Delegate=yes
 Restart=always
 RestartSec=5
 

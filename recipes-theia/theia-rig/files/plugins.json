@@ -12,6 +12,7 @@
         "restart": "permanent",
         "shutdown": 1000,
         "mem_limit_bytes": 1073741824,
+        "memory_max_bytes": 67108864,
         "start_cmd": ["/usr/libexec/ivx/web-radio/web_radio"],
         "nodes": [{"name": "web_radio_plugin", "reporting": true, "tipc_type": "0xD0495301", "tipc_instance": "1"}],
         "env": {"THEIA_CONFIG": "/usr/libexec/ivx/web-radio/web_radio.json"}
@@ -31,6 +32,7 @@
         "restart": "permanent",
         "shutdown": 1000,
         "mem_limit_bytes": 1073741824,
+        "memory_max_bytes": 134217728,
         "start_cmd": ["/usr/libexec/ivx/vehicle-standin"],
         "env": {"IVX_VEHICLE_STANDIN": "/etc/ivx/vehicle-standin",
                 "IVX_VEHICLE_BROKER": "127.0.0.1:55555", "IVX_VEHICLE_BROKER_CA": "/etc/kuksa-val/CA.pem",
@@ -52,6 +54,7 @@
         "restart": "permanent",
         "shutdown": 1000,
         "mem_limit_bytes": 1073741824,
+        "memory_max_bytes": 16777216,
         "start_cmd": ["/usr/libexec/ivx/weather-standin"]
       }
     ]
@@ -69,6 +72,7 @@
         "restart": "permanent",
         "shutdown": 1000,
         "mem_limit_bytes": 1073741824,
+        "memory_max_bytes": 67108864,
         "start_cmd": ["/usr/libexec/ivx/weather/weather"],
         "nodes": [{"name": "weather_plugin", "reporting": true, "tipc_type": "0xD0495301", "tipc_instance": "5"}],
         "env": {"THEIA_CONFIG": "/usr/libexec/ivx/weather/weather.json", "IVX_WEATHER_FROM": "http://127.0.0.1:18005"}
@@ -88,6 +92,7 @@
         "restart": "permanent",
         "shutdown": 1000,
         "mem_limit_bytes": 1073741824,
+        "memory_max_bytes": 67108864,
         "start_cmd": ["/usr/libexec/ivx/feeds/feeds"],
         "nodes": [{"name": "feeds_plugin", "reporting": true, "tipc_type": "0xD0495301", "tipc_instance": "6"}],
         "env": {"THEIA_CONFIG": "/usr/libexec/ivx/feeds/feeds.json"}
@@ -107,6 +112,7 @@
         "restart": "permanent",
         "shutdown": 1000,
         "mem_limit_bytes": 1073741824,
+        "memory_max_bytes": 67108864,
         "start_cmd": ["/usr/libexec/ivx/hvac/hvac"],
         "nodes": [{"name": "hvac_plugin", "reporting": true, "tipc_type": "0xD0495301", "tipc_instance": "3"}],
         "env": {"THEIA_CONFIG": "/usr/libexec/ivx/hvac/hvac.json"}

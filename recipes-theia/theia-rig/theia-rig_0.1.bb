@@ -38,6 +38,8 @@ do_install() {
     install -m 0644 ${DIST}/manifest/master/config/*.json $t/config/
     # IVX's plugins are children of the same supervisor, each in a group of its own that gives
     # up alone (on_limit, Theia 520ed977 or later: an older one ends as a whole).
+    # memory_max_bytes, real memory (Theia 18eb9dde or later): 64 MiB for a plugin (ivx-controller, 24 December); after an
+    # hour of radio and news none had used 16. Our stand-ins: about four times what they used.
     python3 - ${DIST}/manifest/master/config/executor.json ${S}/plugins.json $t/config/executor.json <<'EOF'
 import json, sys
 tree, plugins = (json.load(open(p)) for p in sys.argv[1:3])
