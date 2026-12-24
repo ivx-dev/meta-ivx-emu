@@ -33,7 +33,9 @@ case "$STATE" in
             rpm -q "$n" >/dev/null 2>&1 || echo "$n" >> "$NEWLIST"
         done
         echo "rpm: installing $(for f in "$@"; do basename "$f"; done | tr '\n' ' ')"
-        rpm -U --replacepkgs "$@"
+        # An older version too: a deployment is how a package goes back. In the emulator; in a car that is a
+        # question of its own (an old fault put back on purpose).
+        rpm -U --oldpackage --replacepkgs "$@"
         ;;
     ArtifactFailure)
         # Undo what this deployment added fresh; leave upgrades in place.
