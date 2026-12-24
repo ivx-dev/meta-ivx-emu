@@ -1,4 +1,5 @@
-# In the emulator only: F1 F2 F3 are the left dial, F5 F6 F7 the right one (ivx-hmi dials/README.md).
+# In the emulator only: F1 F2 F3 are the left dial, F5 F6 F7 the right one; F8 and F9 are two fingers on the left pane,
+# made with uinput (ivx-hmi dials/README.md).
 # It sees every key that is typed, so it may do nothing else: no user of the image, no other device, no network but TIPC.
 [Unit]
 Description=IVX emulator: six keys in place of the car's dials
@@ -10,6 +11,7 @@ DynamicUser=yes
 SupplementaryGroups=input
 DevicePolicy=closed
 DeviceAllow=char-input r
+DeviceAllow=/dev/uinput w
 RestrictAddressFamilies=AF_TIPC AF_UNIX
 Restart=always
 RestartSec=1

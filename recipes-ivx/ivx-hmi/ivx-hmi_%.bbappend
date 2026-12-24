@@ -3,9 +3,11 @@
 # In this layer only, so that no car's image has them.
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 # The cabin's air is the emulator's Databroker's (ivx-flexgw-sim publishes it); its token is made with the image.
-SRC_URI += "file://vehicle-standin file://ivx-vehicle-standin.scope file://ivx-vehicle-gateway.scope file://ivx-dials-standin.service file://heard-from-standin.conf file://page.yaml file://pages-address.conf"
+SRC_URI += "file://vehicle-standin file://ivx-vehicle-standin.scope file://ivx-vehicle-gateway.scope file://ivx-dials-standin.service file://70-ivx-fingers.rules file://heard-from-standin.conf file://page.yaml file://pages-address.conf"
 DEPENDS += "grpc grpc-native protobuf protobuf-native"
 EXTRA_OECMAKE += "-DIVX_VEHICLE_STANDIN=ON -DIVX_VEHICLE_BROKER=ON -DIVX_WEATHER_STANDIN=ON -DIVX_DIALS_STANDIN=ON"
+# The left pane under its rules. In the emulator first; this line undoes it.
+PACKAGECONFIG:append = " pane"
 # The plugins whose panels are pages (ivx-hmi ivi-core/web). Its CMake takes the engine where it finds it and says
 # nothing where it does not: here it must be there.
 DEPENDS += "qtwebengine"
@@ -22,7 +24,8 @@ CONFFILES:ivx-vehicle-standin = "${sysconfdir}/ivx/vehicle-standin"
 SUMMARY:ivx-weather-standin = "The weather service's stand-in, for the emulator"
 FILES:ivx-weather-standin = "${libexecdir}/ivx/weather-standin"
 SUMMARY:ivx-dials-standin = "Six keys in place of the car's two dials, for the emulator"
-FILES:ivx-dials-standin = "${libexecdir}/ivx/dials-standin ${systemd_system_unitdir}/ivx-dials-standin.service"
+FILES:ivx-dials-standin = "${libexecdir}/ivx/dials-standin ${systemd_system_unitdir}/ivx-dials-standin.service \
+                           ${nonarch_libdir}/udev/rules.d/70-ivx-fingers.rules"
 SYSTEMD_SERVICE:ivx-dials-standin = "ivx-dials-standin.service"
 
 FILES:ivx-audiod += "${systemd_system_unitdir}/ivx-audiod.service.d"
@@ -35,4 +38,5 @@ do_install:append() {
     install -D -m 0644 ${UNPACKDIR}/ivx-vehicle-standin.scope ${D}${sysconfdir}/ivx/vehicle/ivx-vehicle-standin.scope
     install -m 0644 ${UNPACKDIR}/ivx-vehicle-gateway.scope ${D}${sysconfdir}/ivx/vehicle/ivx-vehicle-gateway.scope
     install -D -m 0644 ${UNPACKDIR}/ivx-dials-standin.service ${D}${systemd_system_unitdir}/ivx-dials-standin.service
+    install -D -m 0644 ${UNPACKDIR}/70-ivx-fingers.rules ${D}${nonarch_libdir}/udev/rules.d/70-ivx-fingers.rules
 }

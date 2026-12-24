@@ -1,0 +1,2 @@
+# In the emulator only: ivx-dials-standin makes the touch of two fingers (F8, F9).
+KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"
