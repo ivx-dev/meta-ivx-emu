@@ -1,0 +1,4 @@
+# What a plugin's page plays comes from the web engine's processes, which are the System UI's (ivx-hmi audiod/README.md).
+name: page
+unit: ivx-system-ui.service
+audio: {role: Music}
