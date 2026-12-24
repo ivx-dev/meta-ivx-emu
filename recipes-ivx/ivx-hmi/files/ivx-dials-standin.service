@@ -1,11 +1,13 @@
 # In the emulator only: F1 F2 F3 are the left dial, F5 F6 F7 the right one; F8 and F9 are two fingers on the left pane,
-# made with uinput (ivx-hmi dials/README.md).
+# and Ctrl with a drag of the mouse two fingers anywhere, made with uinput (ivx-hmi dials/README.md).
 # It sees every key that is typed, so it may do nothing else: no user of the image, no other device, no network but TIPC.
 [Unit]
 Description=IVX emulator: six keys in place of the car's dials
 StartLimitIntervalSec=0
 
 [Service]
+# It opens no device that is not named here.
+Environment=IVX_DIALS_STANDIN_FROM=/dev/input IVX_DIALS_STANDIN_FINGERS=/dev/uinput
 ExecStart=/usr/libexec/ivx/dials-standin
 DynamicUser=yes
 SupplementaryGroups=input
