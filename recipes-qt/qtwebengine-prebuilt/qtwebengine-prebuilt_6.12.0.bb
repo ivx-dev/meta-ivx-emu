@@ -6,7 +6,8 @@
 # takes meta-qt6's qtwebengine, which this recipe stands in for by name (conf/layer.conf).
 #
 # Three things are bridged:
-#   - it links X11, which this image does not have: files/no-x11.c has the names, none is ever called;
+#   - it links X11, which this image does not have: files/no-x11.c has the names and answers as where no
+#     X server is (it is asked once, when a video plays: a wrong answer there ended the whole System UI);
 #   - libGL is linked and not used (the image's Qt is OpenGL ES): the entry is taken out;
 #   - its helper process names /lib64's loader: it gets the image's.
 SUMMARY = "Qt WebEngine, Qt's published build for Linux x86-64"

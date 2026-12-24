@@ -1,5 +1,6 @@
-/* The X11 and GLX names Qt WebEngine 6.12.0 links against. This image has no X11 and runs on Wayland:
-   none of these is called. Each says no (0). Made from the undefined symbols of libQt6WebEngineCore. */
+/* The X11 and GLX names Qt WebEngine 6.12.0 links against. This image has no X11 and runs on Wayland. The engine still asks
+   once for a connection (when a video plays, to keep the screen awake), so xcb answers as it does where no X server is:
+   an object that has an error. Everything else says no (0). Made from the undefined symbols of libQt6WebEngineCore. */
 void *XCloseDisplay(void) { return 0; }
 void *XCompositeQueryExtension(void) { return 0; }
 void *XCompositeQueryVersion(void) { return 0; }
@@ -68,8 +69,9 @@ void *Xutf8TextPropertyToTextList(void) { return 0; }
 void *glXChooseFBConfig(void) { return 0; }
 void *glXCreatePixmap(void) { return 0; }
 void *glXDestroyGLXPixmap(void) { return 0; }
-void *xcb_connect(void) { return 0; }
-void *xcb_connection_has_error(void) { return 0; }
+static long nobody[64];
+void *xcb_connect(void) { return nobody; }
+int xcb_connection_has_error(void) { return 1; } /* XCB_CONN_ERROR */
 void *xcb_depth_next(void) { return 0; }
 void *xcb_depth_visuals_iterator(void) { return 0; }
 void *xcb_disconnect(void) { return 0; }
