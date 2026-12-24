@@ -77,7 +77,7 @@
         "memory_max_bytes": 67108864,
         "start_cmd": ["/usr/libexec/ivx/weather/weather"],
         "nodes": [{"name": "weather_plugin", "reporting": true, "tipc_type": "0xD0495301", "tipc_instance": "5"}],
-        "env": {"THEIA_CONFIG": "/usr/libexec/ivx/weather/weather.json", "IVX_WEATHER_FROM": "http://127.0.0.1:18005"}
+        "env": {"THEIA_CONFIG": "/usr/libexec/ivx/weather/weather.json", "IVX_WEATHER_CONTACT": "https://github.com/ivx-dev/ivx-hmi"}
       }
     ]
   },

@@ -1,5 +1,6 @@
-# The emulator has no vehicle, and asks no weather service: two stand-ins answer in their place
-# (ivx-hmi vehicle/README.md, plugins/weather/README.md) and say that they are stand-ins.
+# The emulator has no vehicle: a stand-in answers in its place (ivx-hmi vehicle/README.md) and says that it is one. The
+# weather is MET Norway's, for the place in vehicle-standin; the weather's own stand-in is there for a trial without it
+# (plugins/weather/README.md: IVX_WEATHER_FROM in theia-rig's plugins.json).
 # In this layer only, so that no car's image has them.
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 # The cabin's air is the emulator's Databroker's (ivx-flexgw-sim publishes it); its token is made with the image.
