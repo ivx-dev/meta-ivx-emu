@@ -33,3 +33,17 @@ ivx_nina_provision() {
     done
     chown -R $ids $home
 }
+
+# Theia's own judgement of our plugins' files, with the image's own loader: a file it would refuse in the car, or a program
+# that is not in the image, ends the build here.
+ROOTFS_POSTPROCESS_COMMAND:append = " ivx_theia_tree_check;"
+ivx_theia_tree_check() {
+    # The folder as the car has it; the checker puts the root before it. One that is not there is "good" to it: so count.
+    files=$(ls ${IMAGE_ROOTFS}/usr/lib/theia/tree.d | grep -c '^ivx-.*[.]json$' || true)
+    out=$(PSEUDO_UNLOAD=1 ${IMAGE_ROOTFS}/usr/lib/ld-linux-x86-64.so.2 --library-path ${IMAGE_ROOTFS}/usr/lib \
+        ${IMAGE_ROOTFS}/opt/theia/bin/theia-tree check ${IMAGE_ROOTFS}/opt/theia/config/executor.json \
+        /usr/lib/theia/tree.d ${IMAGE_ROOTFS} 2>&1) || bbfatal "Theia refuses a file of its tree: $out"
+    taken=$(echo "$out" | grep -c '^taken *ivx-' || true)
+    [ "$files" -gt 0 ] && [ "$files" = "$taken" ] || bbfatal "$files plugins' files, $taken taken: $out"
+    bbnote "$out"
+}
