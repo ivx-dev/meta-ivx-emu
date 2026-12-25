@@ -109,10 +109,38 @@ with tempfile.TemporaryDirectory() as t:
         code, said = run(r)
         check(f"refused, nothing changed: {what}", code == 1 and set(tree(r)) == {"etc/hosts", "boot/ivx-unit.tar"} and tree(r)["etc/hosts"][0].decode() == HOSTS, (code, said, list(tree(r))))
 
+    # The board's own Wi-Fi: laid as ConnMan keeps it, and the wireless switched on where nothing was said yet.
+    service = "wifi_020000000001_" + "Invented".encode().hex() + "_managed_psk"
+    (t / "kept" / service).mkdir(parents=True)
+    (t / "kept" / service / "settings").write_text(f"[{service}]\nName=Invented\nPassphrase=not-a-real-one\nConfig.file=x\n")
+    unit.wifi("two", t / "kept", units=t / "units")
+    make("two")
+    wifi = (t / "units/two/ivx-unit.tar").read_bytes()
+    r = root(t, "wifi", wifi)
+    code, said = run(r)
+    air, net, say = tree(r), f"var/lib/connman/{service}/settings", "var/lib/connman/settings"
+    check("the Wi-Fi is laid, 0600 in 0700, and nothing else is different", code == 0 and set(air) == set(want) | {net, say} and
+          air[net] == (f"[{service}]\nName=Invented\nPassphrase=not-a-real-one\n".encode(), 0o600) and air[say][1] == 0o600 and
+          stat.S_IMODE((r / net).parent.stat().st_mode) == 0o700, (code, sorted(air)))
+    check("the wireless is switched on, the cable too", b"[Wired]\nEnable=true\n\n[WiFi]\nEnable=true" in air[say][0])
+    check("no password is said", "not-a-real" not in said and "Invented" not in said, said)
+    r = root(t, "wifi-said", wifi)
+    (r / "var/lib/connman").mkdir()
+    (r / say).write_text("[WiFi]\nEnable=false\n")
+    check("what was said on the unit stays", run(r)[0] == 0 and (r / say).read_text() == "[WiFi]\nEnable=false\n" and (r / net).exists())
+    def away(f): f["wifi/../../x/settings"] = b"x"
+    def odd(f): f["wifi/wifi_0_00_managed_psk/settings"] = b"x"
+    def two(f): f[f"wifi/{service}/more"] = b"x"
+    for what, change in {"a network outside its folder": away, "a network with no address": odd, "more in a network's folder": two}.items():
+        r = root(t, what.replace(" ", "-"), repack(wifi, change))
+        code, said = run(r)
+        check(f"refused, nothing changed: {what}", code == 1 and set(tree(r)) == {"etc/hosts", "boot/ivx-unit.tar"}, (code, said, sorted(tree(r))))
+    whole, pack = air, wifi                                   # the power cuts below are with it
+
     # The power goes at the n-th file put in place (mv) or before the pack is removed (rm of it): the next start ends as the first test did.
     real_mv, real_rm = shutil.which("mv"), shutil.which("rm")
     seen = 0
-    for n in range(1, 30):
+    for n in range(1, 40):
         r, b = root(t, f"cut{n}", pack), t / f"bin{n}"
         b.mkdir()
         for tool, real in (("mv", real_mv), ("rm", real_rm)):

@@ -11,6 +11,8 @@ PACK=$R/boot/ivx-unit.tar
 ID=$R/var/lib/mender/device-id             # what Mender's identity script says of this unit; without it, its MAC
 W=$R/var/lib/ivx/unit.new
 OLD=$R/boot/ivx-unit.old                   # a pack that was taken: only to be removed
+# Beside these a pack may have wifi/SERVICE/settings: networks as ConnMan keeps them, each of one board's own wireless address.
+WIFI='wifi/wifi_[0-9a-f]{12}_([0-9a-f]{2}){1,32}_managed_psk/settings'
 KNOWN="device-id made mender.pem server server.crt theia-ca.crt theia.crt theia.key"
 
 no() { echo "ivx-unit: $*" >&2; exit 1; }
@@ -47,8 +49,11 @@ mkdir -p "$W"
 trap 'rm -rf "$W"' EXIT
 tar -x -f "$PACK" -C "$W" --no-same-owner || no "the pack cannot be read"
 for f in $KNOWN sums; do [ -f "$W/$f" ] && [ ! -L "$W/$f" ] || no "the pack has no $f"; done
-[ "$(ls -A "$W" | wc -l)" = 9 ] || no "the pack has more than it should"
-[ "$(awk '{print $2}' "$W/sums" | sort | tr '\n' ' ')" = "$KNOWN " ] || no "the pack's sums are not of its files"
+[ -z "$(find "$W" ! -type f ! -type d)" ] || no "the pack has what is no file"
+has=$(cd "$W" && find . -type f ! -path ./sums | sed 's,^[.]/,,' | sort)
+nets=$(echo "$has" | grep -xE "$WIFI" || true)
+[ "$(echo "$has" | grep -vxE "$WIFI" | tr '\n' ' ')" = "$KNOWN " ] || no "the pack has more than it should"
+[ "$(sed 's/^[^ ]*  //' "$W/sums" | sort)" = "$has" ] || no "the pack's sums are not of its files"
 (cd "$W" && sha256sum -c sums >/dev/null 2>&1) || no "the pack is not whole"
 id=$(cat "$W/device-id")
 echo "$id" | grep -qxE '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' || no "the pack's device id is none"
@@ -76,9 +81,17 @@ if ! cmp -s "$W/server.crt" "$R$CRT"; then
     lay server.crt "$CRT" 444 root
     [ -n "$R" ] || update-ca-certificates >/dev/null 2>&1 || no "the server's certificate was not taken"
 fi
+# The networks, before ConnMan starts. It uses the wireless only when it is told so, and is told so only where nothing was said yet.
+for f in $nets; do
+    lay "$f" "/var/lib/connman/${f#wifi/}" 600 root
+done
+if [ -n "$nets" ] && [ ! -e "$R/var/lib/connman/settings" ]; then
+    printf '[global]\nOfflineMode=false\n\n[Wired]\nEnable=true\n\n[WiFi]\nEnable=true\n' > "$W/connman"
+    lay connman /var/lib/connman/settings 600 root
+fi
 lay device-id /var/lib/mender/device-id 644 root
 sync
-[ -n "$R" ] || ! command -v restorecon >/dev/null || restorecon -R /etc/theia/pki /var/lib/mender /etc/hosts 2>/dev/null || true
+[ -n "$R" ] || ! command -v restorecon >/dev/null || restorecon -R /etc/theia/pki /var/lib/mender /var/lib/connman /etc/hosts 2>/dev/null || true
 mv -f "$PACK" "$OLD"       # from here on the pack is no pack any more, whatever happens
 sync
 wipe

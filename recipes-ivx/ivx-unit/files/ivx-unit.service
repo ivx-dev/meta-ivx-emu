@@ -4,8 +4,8 @@ Description=IVX: the unit's own identity, from its pack
 ConditionPathExists=|/boot/ivx-unit.tar
 ConditionPathExists=|/boot/ivx-unit.old
 ConditionPathExists=|!/var/lib/mender/device-id
-RequiresMountsFor=/boot /var/lib/mender /var/lib/ivx
-Before=mender-authd.service mender-updated.service theia-supervisor.service
+RequiresMountsFor=/boot /var/lib/mender /var/lib/ivx /var/lib/connman
+Before=connman.service mender-authd.service mender-updated.service theia-supervisor.service
 
 [Service]
 Type=oneshot
