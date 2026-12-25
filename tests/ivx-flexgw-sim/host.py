@@ -1,4 +1,4 @@
-"""The stand-in on the build machine, with the Databroker itself: samples in one message, terms, refusals.
+"""The stand-in on the build machine, with the Databroker itself: samples in one message, terms, refusals, what moves.
 
     python3 host.py IVX-FLEXGW-SIM DATABROKER VSS.json
 
@@ -19,6 +19,7 @@ from kuksa.val.v2 import types_pb2, val_pb2, val_pb2_grpc
 
 GATEWAY, BROKER, VSS = sys.argv[1:]
 AT = "Vehicle.CurrentLocation."
+START = Path(__file__).parents[2] / "recipes-ivx/ivx-flexgw-sim/files/flexgw-start.json"
 
 
 def free():
@@ -148,14 +149,54 @@ def run(link, broker_port):
     print("PASS 'no value', an unknown signal and a word that is not allowed, beside one that is taken")
 
 
-def between(what, guard, token):
+def moves(link, broker_port):
+    """An HMI's requests, as v2 brings them to a provider: a window goes its way, and its switch is back when it is there."""
+    start = json.loads(START.read_text())
+    assert wait(lambda: set(start) <= set(link.ask(op="get")["vss"])), set(start) - set(link.ask(op="get")["vss"])
+    assert wait(lambda: link.ask(op="get")["actuators"]["claimed"] > 0)
+    print(f"PASS all {len(start)} start values are taken by the catalogue")
+    stub = val_pb2_grpc.VALStub(grpc.insecure_channel(f"127.0.0.1:{broker_port}"))
+    window = "Vehicle.Cabin.Door.Row1.DriverSide.Window."
+    paths = [window + n for n in ("Position", "Switch", "IsOpen")]
+
+    def ask(path, **value):
+        stub.Actuate(val_pb2.ActuateRequest(signal_id=types_pb2.SignalID(path=path), value=types_pb2.Value(**value)))
+
+    def now():
+        r = stub.GetValues(val_pb2.GetValuesRequest(signal_ids=[types_pb2.SignalID(path=p) for p in paths]))
+        return r.data_points[0].value.uint32, r.data_points[1].value.string, r.data_points[2].value.bool
+    assert now() == (0, "INACTIVE", False), now()
+    begin = time.monotonic()
+    ask(paths[1], string="ONE_SHOT_OPEN")
+    assert wait(lambda: 10 < now()[0] < 90 and now()[1:] == ("ONE_SHOT_OPEN", True)), now()
+    assert wait(lambda: now() == (100, "INACTIVE", True)), now()
+    assert 3 < time.monotonic() - begin < 6
+    ask(paths[1], string="ONE_SHOT_CLOSE")
+    assert wait(lambda: 20 < now()[0] < 80), now()
+    ask(paths[1], string="INACTIVE")
+    time.sleep(0.5)
+    at = now()
+    time.sleep(1)
+    assert now() == at and 0 < at[0] < 100 and at[1:] == ("INACTIVE", True), (at, now())
+    link.ask(op="vss", values={paths[0]: None})
+    ask(paths[1], string="ONE_SHOT_CLOSE")
+    time.sleep(1)
+    assert now()[1:] == ("INACTIVE", True), now()
+    print("PASS a window moves in its time, stops midway, and does not move when its place is lost")
+    fan = "Vehicle.Cabin.HVAC.Station.Row1.Driver.FanSpeed"
+    ask(fan, uint32=60)
+    assert wait(lambda: link.ask(op="get")["vss"][fan] == 60)
+    print("PASS what does not move is so at once")
+
+
+def between(what, guard, token, *more):
     broker_port, port = free(), free()
     children = []
     try:
         children.append(subprocess.Popen([BROKER, "--address", "127.0.0.1", "--port", str(broker_port), "--vss", VSS, "--insecure", *guard],
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         children.append(subprocess.Popen([GATEWAY, "--port", "", "--listen", f"127.0.0.1:{port}", "--broker", f"127.0.0.1:{broker_port}",
-                                          "--ca", "", "--dbc", "", "--token", token, "--no-actuators"]))
+                                          "--ca", "", "--dbc", "", "--token", token, *(more or ["--no-actuators"])]))
         what(Link(port), broker_port)
     finally:
         for c in children:
@@ -163,6 +204,7 @@ def between(what, guard, token):
 
 
 between(run, ["--disable-authorization"], "/dev/null")
+between(moves, ["--disable-authorization"], "/dev/null", "--start", str(START))
 with tempfile.TemporaryDirectory() as folder:
     token(folder)
     between(refused, ["--jwt-public-key", f"{folder}/key.pub"], f"{folder}/token")

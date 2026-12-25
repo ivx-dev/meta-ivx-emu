@@ -13,7 +13,8 @@
 // provider stream) and watches the targets written through the v1 API (which AGL's apps
 // use; read-only, AGL's own v1 services still get them), reports every actuation request
 // the HMI makes, and with echo on the vehicle follows the request (the current value
-// becomes the requested one), as the Android Emulator's VHAL echoes a property set.
+// becomes the requested one), as the Android Emulator's VHAL echoes a property set. What moves
+// in a car (windows, roof, shades, doors, trunk, hood, seats) takes its time (moving.h).
 //
 //     control service --virtio-serial org.ivx.flexgw.0 (or TCP, --listen)--> ivx-flexgw-sim
 //         --KUKSA v2 PublishValue / OpenProviderStream--> Databroker (VSS)
@@ -57,9 +58,11 @@
 #include <list>
 #include <optional>
 #include <thread>
+#include <utility>
 
 #include "broker.h"
 #include "can_route.h"
+#include "moving.h"
 
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
@@ -93,6 +96,7 @@ public:
     void start(const Json::Value& values) { start_ = values; }  // set by themselves once the Databroker is there
     Json::Value handle(const Json::Value& req);
     Json::Value on_actuate(const Json::Value& values);
+    void move();
     void cycle();
     Json::Value state() const;
 
@@ -107,7 +111,10 @@ private:
     Json::Value vss(const Json::Value& values, int term_ms = 0);
     void expire();
     Json::Value catalog();
+    void follow(const Json::Value& moved);   // the car's own word for it from now on
     bool echo_ = true, feed_ = true;
+    Moving moving_;
+    Clock::time_point moved_ = Clock::now();
     Json::Value start_{Json::objectValue};
     Json::Value active_{Json::objectValue};   // path -> value: published every period until released
     std::map<std::string, Clock::time_point> terms_;  // of those that are released by themselves
@@ -185,6 +192,7 @@ Json::Value Gateway::vss(const Json::Value& values, int term_ms) {
     }
     merge(active_, accepted);
     for (const auto& p : accepted.getMemberNames()) {
+        moving_.said(p);
         if (term_ms > 0) terms_[p] = Clock::now() + std::chrono::milliseconds(term_ms);
         else terms_.erase(p);
     }
@@ -203,14 +211,31 @@ Json::Value Gateway::on_actuate(const Json::Value& values) {
         for (const auto& p : values.getMemberNames()) {
             // A lost signal stays lost: what was asked is no evidence of what the car did.
             bool lost = active_.isMember(p) && active_[p].isNull();
-            if (!values[p].isNull() && !lost) echoed[p] = values[p];
+            if (values[p].isNull() || lost) continue;
+            if (!moving_.asked(broker.last()->leaves, active_, p, values[p])) echoed[p] = values[p];
         }
+        move();
         Json::Value bad = publish(echoed);
         for (const auto& p : bad.getMemberNames()) echoed.removeMember(p);
-        merge(active_, echoed);
-        for (const auto& p : echoed.getMemberNames()) terms_.erase(p);  // the car's own now
+        follow(echoed);
     }
     return echoed;
+}
+
+void Gateway::follow(const Json::Value& moved) {
+    merge(active_, moved);
+    for (const auto& p : moved.getMemberNames()) terms_.erase(p);
+}
+
+void Gateway::move() {
+    const auto now = Clock::now();
+    const Json::Value moved = moving_.go(std::chrono::duration<double>(now - std::exchange(moved_, now)).count());
+    if (moved.empty()) return;
+    Json::Value said(Json::objectValue);
+    for (const auto& p : moved.getMemberNames())
+        if (!active_.isMember(p) || (!active_[p].isNull() && active_[p] != moved[p])) said[p] = moved[p];
+    publish(said);
+    follow(said);
 }
 
 void Gateway::expire() {
@@ -229,7 +254,11 @@ void Gateway::expire() {
 
 void Gateway::cycle() {
     expire();
-    if (!feed_) return;
+    if (!feed_) {
+        moved_ = Clock::now();
+        return;
+    }
+    move();
     if (!start_.empty() && broker.now()) {
         for (const auto& p : active_.getMemberNames()) start_.removeMember(p);  // what somebody has set meanwhile stays
         Json::Value done = vss(start_);
@@ -348,8 +377,8 @@ Json::Value Gateway::handle(const Json::Value& req) {
             out["heard"] = Json::Value(Json::arrayValue);
             for (const auto& p : broker.heard(*c, paths, std::clamp(req["ms"].asInt(), 100, 3000))) out["heard"].append(p);
         } else if (op == "release") {
-            if (req["all"].asBool()) active_ = Json::Value(Json::objectValue), terms_.clear();
-            else for (const auto& p : req["paths"]) active_.removeMember(p.asString()), terms_.erase(p.asString());
+            if (req["all"].asBool()) active_ = Json::Value(Json::objectValue), terms_.clear(), moving_.stop();
+            else for (const auto& p : req["paths"]) active_.removeMember(p.asString()), terms_.erase(p.asString()), moving_.said(p.asString());
             if (req["can"].asBool() && can) can->clear();  // the CAN route's frames stop too
         } else if (op == "actuators") {
             if (req.isMember("echo")) echo_ = req["echo"].asBool();

@@ -30,7 +30,7 @@ add_library(kuksa STATIC ${sources})
 target_include_directories(kuksa PUBLIC "${generated}")
 target_link_libraries(kuksa PUBLIC PkgConfig::GRPC)
 
-add_library(parts STATIC values.cpp can_route.cpp)
+add_library(parts STATIC values.cpp can_route.cpp moving.cpp)
 target_compile_options(parts PRIVATE -Wall -Wextra)
 target_link_libraries(parts PUBLIC "${JSONCPP}")
 

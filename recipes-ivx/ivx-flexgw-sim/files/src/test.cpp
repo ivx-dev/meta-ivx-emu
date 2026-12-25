@@ -4,6 +4,7 @@
 #include <cstdlib>
 
 #include "can_route.h"
+#include "moving.h"
 #include "values.h"
 
 static int failures = 0;
@@ -36,7 +37,50 @@ static std::string bytes(const DbcMessage& m, const std::map<std::string, double
     return out;
 }
 
+// A window, a roof that can tilt, and a seat.
+static void moving() {
+    Moving::Leaves car;
+    const auto leaf = [&](const std::string& path, const std::string& unit = "", const char* last = nullptr) {
+        car[path].unit = unit;
+        if (!last) return;
+        for (const char* w : {"INACTIVE", "CLOSE", "OPEN", "ONE_SHOT_CLOSE", "ONE_SHOT_OPEN", last}) car[path].allowed.append(w);
+    };
+    const std::string w = "Vehicle.W.", r = "Vehicle.R.", s = "Vehicle.Cabin.Seat.Row1.DriverSide.Position";
+    leaf(w + "Switch", "", "OPEN"), leaf(w + "Position", "percent"), leaf(w + "IsOpen"), leaf(w + "IsLocked");
+    leaf(r + "Switch", "", "TILT_UP"), leaf(r + "Position", "percent"), leaf(s, "mm"), leaf("Vehicle.Lamp.Switch"), leaf("Vehicle.Lamp.Position");
+    Json::Value now(Json::objectValue);
+    now[w + "Position"] = 0;
+    now[s] = 100;
+    Moving m;
+    is("not one that moves", m.asked(car, now, w + "IsLocked", true) || m.asked(car, now, "Vehicle.Lamp.Switch", "ON") || m.asked(car, now, "Vehicle.No", 1) ? "asked" : "", "");
+    is("nothing moves", dump(m.go(1)), "{}");
+    is("asked", m.asked(car, now, w + "Switch", "ONE_SHOT_OPEN") ? "yes" : "no", "yes");
+    is("at once the switch", dump(m.go(0)), R"({"Vehicle.W.IsOpen":false,"Vehicle.W.Position":0,"Vehicle.W.Switch":"ONE_SHOT_OPEN"})");
+    is("on its way", dump(m.go(1)), R"({"Vehicle.W.IsOpen":true,"Vehicle.W.Position":25,"Vehicle.W.Switch":"ONE_SHOT_OPEN"})");
+    m.asked(car, now, w + "Switch", "INACTIVE");
+    is("stopped", dump(m.go(9)), R"({"Vehicle.W.IsOpen":true,"Vehicle.W.Position":25,"Vehicle.W.Switch":"INACTIVE"})");
+    is("and stays", dump(m.go(9)), "{}");
+    now[w + "Position"] = 25;
+    m.asked(car, now, w + "Switch", "ONE_SHOT_CLOSE");
+    is("shut, and the switch is back", dump(m.go(9)), R"({"Vehicle.W.IsOpen":false,"Vehicle.W.Position":0,"Vehicle.W.Switch":"INACTIVE"})");
+    m.asked(car, now, w + "Switch", "OPEN");
+    is("held to the end", m.go(9)[w + "Switch"].asString(), "OPEN");
+    m.asked(car, now, w + "Position", 50);
+    is("to a place", dump(m.go(9)), R"({"Vehicle.W.IsOpen":true,"Vehicle.W.Position":50,"Vehicle.W.Switch":"INACTIVE"})");
+    m.asked(car, now, r + "Switch", "TILT_UP");
+    is("tilted", dump(m.go(2)), R"({"Vehicle.R.Position":-50,"Vehicle.R.Switch":"TILT_UP"})");
+    m.said(r + "Position");
+    is("somebody else says where it is", dump(m.go(2)), "{}");
+    m.asked(car, now, s, 200);
+    for (const char* at : {"150", "200"}) is("a seat", dump(m.go(1)), "{\"" + s + "\":" + at + "}");
+    is("a seat there", dump(m.go(1)), "{}");
+    now[w + "Position"] = Json::Value(), now.removeMember(s);
+    is("lost: it does not move", (m.asked(car, now, w + "Switch", "ONE_SHOT_OPEN") ? "asked " : "") + dump(m.go(1)), "asked {}");
+    is("a seat that nobody has placed", m.asked(car, now, s, 5) ? "moves" : "echo", "echo");
+}
+
 int main() {
+    moving();
     Json::Value fuels(Json::arrayValue);
     fuels.append("E85");
     fuels.append("GASOLINE");
