@@ -78,3 +78,15 @@ ivx_own_bundle() {
     chown -R root:root ${IMAGE_ROOTFS}${localstatedir}/lib/ivx/bundles
     bbnote "$(grep -c '^package ' $to/$name/bundle) packages in $name: $(du -sk $to/$name | cut -f1) KiB"
 }
+
+# The name that Mender's client says to its server: the image's own, as its bundle is called. The client takes it from this file at
+# its first start; meta-mender makes it only for its own partitions, and without it the server reads "unknown".
+do_rootfs[depends] += "mender-artifact-native:do_populate_sysroot"
+ROOTFS_POSTPROCESS_COMMAND:append = " ivx_mender_name;"
+ivx_mender_name() {
+    name=$(sed -n 's/^current //p' ${IMAGE_ROOTFS}${localstatedir}/lib/ivx/bundles/state)
+    mender-artifact write bootstrap-artifact --artifact-name $name --provides "rootfs-image.version:$name" --clears-provides "rootfs-image.*" \
+        --compatible-types ${MENDER_DEVICE_TYPE} --version 3 --output-path ${IMAGE_ROOTFS}${localstatedir}/lib/mender/bootstrap.mender ||
+        bbfatal "no bootstrap artifact"
+    chmod 0400 ${IMAGE_ROOTFS}${localstatedir}/lib/mender/bootstrap.mender
+}
