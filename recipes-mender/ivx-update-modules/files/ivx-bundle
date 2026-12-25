@@ -8,9 +8,10 @@
 #   qt 6.12.0
 #   package NAME VERSION-RELEASE SHA256 FILE
 #
-# A plugin is native code of one build with the shell, so nothing here keeps an old one alive: a bundle that lacks a plugin which is on
-# the car is refused, and so is one for another Theia or Qt. All packages go in by one rpm transaction, then the units and the
-# plugins' groups start anew, and it is good only when all of them run.
+# A plugin is native code of one build with the shell, so nothing here keeps an old one alive: one that the bundle does not have is
+# switched off, and its name written into `off` for the shell to say so. What is for another Theia or Qt is refused. It begins only
+# while the car is known to be parked (theia-state), and waits for that. All packages go in by one rpm transaction, then the units and
+# the plugins' groups start anew, and it is good only when all of them run.
 #
 # The way back is the former bundle, kept whole on the car: laid again when the new one is not good, and, since an rpm transaction
 # that is cut is neither, before anything starts after a power cut (ivx-bundle-resume.service calls `ivx-bundle resume`).
@@ -19,17 +20,22 @@
 #   /var/lib/ivx/bundles/NAME/     a bundle
 #   /var/lib/ivx/bundles/state     current NAME, former NAME (or -)
 #   /var/lib/ivx/bundles/mark      FORMER NEW: begun and not committed
+#   /var/lib/ivx/bundles/off       a line for each plugin that is switched off: its folder's name
+#   /var/lib/ivx/plugins/.off/     those of them that a person installed; the shell and the installer do not look there
 #
 # Mender calls: ivx-bundle STATE [WORK]; the payload is in WORK/files, WORK/tmp stays between the states.
 set -eu
 STATE="$1"
 WORK="${2:-.}"
+PATH="$PATH:/opt/theia/bin"            # Mender does not have it
 AT="${IVX_BUNDLES:-/var/lib/ivx/bundles}"
 PLUGINS=/usr/share/ivx/plugins
 ADDED=/var/lib/ivx/plugins
 KEPT=/var/lib/ivx-plugin-state
 WAIT="${IVX_BUNDLE_WAIT_S:-60}"      # until all runs
 STABLE="${IVX_BUNDLE_STABLE_S:-10}"  # and then stays
+
+PARKED="${IVX_BUNDLE_PARKED_S:-10800}"  # how long it waits for the car to be parked; Mender ends a module after 4 h
 
 say() { echo "ivx-bundle: $*"; }
 no() { say "$*" >&2; exit 1; }
@@ -59,6 +65,12 @@ whole() {
     done
 }
 
+# The folders' names of the plugins that package $2 of the bundle in $1 brings.
+plugins_of() {
+    file=$(sed -n "s/^package $2 [^ ]* [^ ]* //p" "$1/bundle")
+    rpm -qpl "$1/$file" 2>/dev/null | sed -n "s,^$PLUGINS/\([^/]*\)\$,\1,p"
+}
+
 # What starts of the bundle in $1: systemd's units, and the groups of Theia's tree.
 units() { (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^.*/systemd/system/\([^/@]*[.]service\)$,\1,p' | sort -u; }
 groups() { (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^/usr/lib/theia/tree[.]d/\([^/]*\)[.]json$,\1,p' | sort -u; }
@@ -67,8 +79,8 @@ groups() { (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^/usr/lib/theia
 lay() {
     rpm -qa >/dev/null 2>&1 || rpm --rebuilddb || return 1
     if [ -n "${2:-}" ] && [ -f "$2/bundle" ]; then
-        for name in $(names "$2"); do
-            names "$1" | grep -q -x -F -e "$name" || ! rpm -q "$name" >/dev/null 2>&1 || rpm -e --nodeps "$name" || return 1
+        for former_only in $(names "$2"); do             # a shell function has no names of its own: not `name`
+            names "$1" | grep -q -x -F -e "$former_only" || ! rpm -q "$former_only" >/dev/null 2>&1 || rpm -e --nodeps "$former_only" || return 1
         done
     fi
     (cd "$1" && rpm -U --oldpackage --replacepkgs --replacefiles ./*.rpm) || return 1
@@ -114,10 +126,46 @@ write() { printf '%b' "$2" > "$AT/$1.new" && sync && mv "$AT/$1.new" "$AT/$1" &&
 keep() { rm -rf "$AT/.kept"; [ ! -d "$KEPT" ] || { cp -a "$KEPT" "$AT/.kept.new" && sync && mv "$AT/.kept.new" "$AT/.kept"; }; }
 give_back() { [ ! -d "$AT/.kept" ] || { find "$KEPT" -mindepth 1 -delete; cp -a "$AT/.kept/." "$KEPT/"; }; }
 
+# Switches off the plugins of $1 (folders' names) and those that a person installed. What is moved is written down first.
+switch_off() {
+    : > "$AT/.moved"
+    if [ -f "$AT/off" ]; then cp "$AT/off" "$AT/.off.former"; else : > "$AT/.off.former"; fi
+    gone="$1"
+    for d in "$ADDED"/*/; do
+        [ ! -d "$d" ] || { basename "$d" >> "$AT/.moved"; gone="$gone $(basename "$d")"; }
+    done
+    sync
+    while read -r p; do
+        mkdir -p "$ADDED/.off"
+        rm -rf "$ADDED/.off/$p"
+        mv "$ADDED/$p" "$ADDED/.off/$p"
+    done < "$AT/.moved"
+    for p in $gone $(cat "$AT/.off.former"); do
+        [ -d "$PLUGINS/$p" ] || echo "$p"           # the bundle has one of this name: that one is on
+    done | sort -u > "$AT/off.new"
+    mv "$AT/off.new" "$AT/off"
+    [ ! -s "$AT/off" ] || say "switched off: $(tr '\n' ' ' < "$AT/off")"
+}
+switch_on() {
+    [ ! -f "$AT/.moved" ] || while read -r p; do
+        [ ! -d "$ADDED/.off/$p" ] || [ -d "$ADDED/$p" ] || mv "$ADDED/.off/$p" "$ADDED/$p"
+    done < "$AT/.moved"
+    [ ! -f "$AT/.off.former" ] || cp "$AT/.off.former" "$AT/off"
+}
+
+# Until the car is known to be parked. Ready, driving, no answer: not now.
+parked() {
+    end=$(($(date +%s) + PARKED))
+    until theia-state --is PARKED >/dev/null 2>&1; do
+        [ "$(date +%s)" -lt "$end" ] || return 1
+        sleep 5
+    done
+}
+
 # The former bundle in place of the new one. Can be cut and done again at any place.
 back() {
     say "laying $1 again"
-    whole "$AT/$1" && lay "$AT/$1" "$AT/$2" && give_back && write state "current $1\nformer -\n" && rm -f "$AT/mark" && sync
+    whole "$AT/$1" && lay "$AT/$1" "$AT/$2" && give_back && switch_on && write state "current $1\nformer -\n" && rm -f "$AT/mark" && sync
 }
 
 case "$STATE" in
@@ -136,21 +184,34 @@ ArtifactInstall)
         has=$(rpm -q --qf '%{VERSION}' "${one#* }" 2>/dev/null) || has=none
         [ "$(field "$NEW" "${one% *}")" = "$has" ] || no "refused: it is built for ${one% *} $(field "$NEW" "${one% *}"), this car has $has"
     done
-    # Everything that the car has of this kind gets its new version: a plugin that would stay old is named.
-    old=$(names "$AT/$now")
+    # Everything of the car's own bundle gets its new version, or was a plugin and goes. A plugin that came in another way than by a
+    # bundle or the installer could not be laid again by the way back.
+    lacks= goes=
+    for p in $(names "$AT/$now"); do
+        names "$NEW" | grep -q -x -F -e "$p" && continue
+        was=$(plugins_of "$AT/$now" "$p")
+        if [ -n "$was" ]; then goes="$goes $was"; else lacks="$lacks $p"; fi
+    done
     for d in "$PLUGINS"/*/; do
         [ -d "$d" ] || continue
         p=$(rpm -qf --qf '%{NAME}\n' "${d%/}" 2>/dev/null) || p="$(basename "$d"),-of-no-package"
-        old="$old $p"
+        names "$NEW" | grep -q -x -F -e "$p" || names "$AT/$now" | grep -q -x -F -e "$p" || lacks="$lacks $p"
     done
-    lacks=
-    for p in $old; do names "$NEW" | grep -q -x -F -e "$p" || lacks="$lacks $p"; done
-    for d in "$ADDED"/*/; do [ ! -d "$d" ] || lacks="$lacks $(basename "$d")-(installed-by-a-person)"; done
     [ -z "$lacks" ] || no "refused: no new version of$(echo "$lacks" | tr ' ' '\n' | sort -u | tr '\n' ' ')"
     need=$(du -sk "$NEW" | cut -f1)
     free=$(df -Pk "$AT" | awk 'NR == 2 { print $4 }')
     [ "$free" -gt $((need * 2 + 10240)) ] || no "refused: $free KiB are free, twice $need and ten thousand are wanted"
-    (cd "$NEW" && rpm -U --test --oldpackage --replacepkgs --replacefiles ./*.rpm) || no "refused: the packages do not go together"
+    # Those that go ask for the former build of the others, so rpm is asked without them.
+    (cd "$NEW" && rpm -U --test --oldpackage --replacepkgs --replacefiles ./*.rpm 2>&1) > "$WORK/said" || {
+        for p in $(names "$AT/$now"); do
+            names "$NEW" | grep -q -x -F -e "$p" || sed -i "/ is needed by (installed) $p-[0-9]/d" "$WORK/said"
+        done
+        if grep -q ' is needed by \| conflicts \|^error: [^F]' "$WORK/said"; then
+            cat "$WORK/said" >&2
+            no "refused: the packages do not go together"
+        fi
+    }
+    parked || no "not now: the car was not parked"
 
     rm -rf "$AT/$name" "$AT/.new"
     cp -r "$NEW" "$AT/.new" && sync && mv "$AT/.new" "$AT/$name"
@@ -158,7 +219,8 @@ ArtifactInstall)
     mkdir -p "$WORK/tmp"
     : > "$WORK/tmp/begun"
     write mark "$now $name\n"
-    lay "$AT/$name" || no "$name: rpm did not get to its end"
+    lay "$AT/$name" "$AT/$now" || no "$name: rpm did not get to its end"
+    switch_off "$goes"
     runs "$AT/$name" || no "$name is not good"
     say "$name runs"
     ;;
@@ -166,7 +228,7 @@ ArtifactInstall)
 ArtifactCommit)
     read -r former name < "$AT/mark" || no "nothing was begun"
     write state "current $name\nformer $former\n"
-    rm -f "$AT/mark"
+    rm -f "$AT/mark" "$AT/.moved" "$AT/.off.former"
     sync
     ;;
 
@@ -191,7 +253,7 @@ ArtifactRollback)
 Cleanup)
     [ ! -f "$AT/mark" ] || exit 0
     [ -d "$AT" ] || exit 0
-    rm -rf "$AT/.new" "$AT/.kept" "$AT/.kept.new"
+    rm -rf "$AT/.new" "$AT/.kept" "$AT/.kept.new" "$AT/.moved" "$AT/.off.former" "$AT/off.new"
     for d in "$AT"/*/; do
         d=$(basename "$d")
         [ "$d" = "$(in_state current)" ] || [ "$d" = "$(in_state former)" ] || [ "$d" = '*' ] || rm -rf "${AT:?}/$d"

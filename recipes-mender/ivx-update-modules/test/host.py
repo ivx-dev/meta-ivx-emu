@@ -39,6 +39,13 @@ echo "$*" >> /var/play/tree
 [ -e /usr/lib/theia/tree.d/$3.json ] && ! grep -q bad /usr/libexec/ivx/$3
 """,
 }
+PLAYED["theia-state"] = """#!/bin/sh
+echo x >> /var/play/asked
+s=$(cat /var/play/car)
+[ "$s" != later ] || { [ $(wc -l < /var/play/asked) -gt 2 ] && s=PARKED; }
+[ "$s" = "$2" ]
+"""
+PLAYED["sleep"] = "#!/bin/sh\nexec /usr/bin/sleep 0.2\n"
 CUT = "if [ -e /var/play/%s ]; then rm /var/play/%s; kill -9 -1; fi"
 
 
@@ -98,6 +105,7 @@ class Shop:
         self.bundle("more", "ui2", "core2", "radio2", "news2", "maps2")
         self.bundle("morebad", "ui3", "core3", "radio3", "news3", "maps3")
         self.bundle("less", "ui2", "core2", "news2")
+        self.bundle("lessbad", "ui4", "core4", "news4")
         self.bundle("alone", "ui2")
         self.bundle("mixed", "ui2", "core2", "radio1", "news2")
         self.bundle("othertheia", "ui2", "core2", "radio2", "news2", theia="0.4.0")
@@ -123,6 +131,7 @@ class Car:
             (at / "bin" / name).write_text(text)
             (at / "bin" / name).chmod(0o755)
         (at / "var/lib/ivx-plugin-state/radio/station").write_text("one\n")
+        (at / "var/play/car").write_text("PARKED\n")
         self.sh("rpm -U /shop/rpms/noarch/theia-runtime-0.3.3-r0.noarch.rpm /shop/rpms/noarch/qtbase-6.12.0-r0.noarch.rpm /shop/bundles/1/*.rpm")
         self.sh("systemctl restart ivx-system-ui.service nina-car-core.service")
         assert self.has() == all_of("1"), "the played car was not made: " + self.said
@@ -140,7 +149,7 @@ class Car:
                             "--bind", f"{a}/libexec", "/usr/libexec", "--bind", f"{a}/share-ivx", "/usr/share/ivx", "--bind", f"{a}/theia", "/usr/lib/theia",
                             "--bind", f"{a}/system", "/usr/lib/systemd/system", "--bind", f"{a}/var", "/var", "--ro-bind", str(self.shop.out), "/shop",
                             "--ro-bind", f"{a}/bin", "/car", "--clearenv", "--setenv", "PATH", "/car:/usr/bin:/usr/sbin", "--setenv", "HOME", "/var/root",
-                            "--setenv", "IVX_BUNDLE_WAIT_S", "2", "--setenv", "IVX_BUNDLE_STABLE_S", "0", "sh", "-c", command],
+                            "--setenv", "IVX_BUNDLE_WAIT_S", "2", "--setenv", "IVX_BUNDLE_STABLE_S", "0", "--setenv", "IVX_BUNDLE_PARKED_S", "3", "sh", "-c", command],
                            capture_output=True, text=True, timeout=60)
         self.said += f"$ {command}\n{r.stdout}{''.join(x + chr(10) for x in r.stderr.splitlines() if 'Alien' not in x and 'you know what' not in x)}-> {r.returncode}\n"
         return r
@@ -225,23 +234,63 @@ def older(car):
     assert car.mender("2") and car.mender("1") and car.has() == all_of("1") and car.state()[0] == ["b1", "b2"]
 
 
+def off(car):
+    d = car.at / "var/lib/ivx/bundles/off"
+    return d.read_text().split() if d.exists() else []
+
+
 def lacks(car):
-    """a plugin of the car that the bundle does not have: refused, by its name"""
-    assert not car.mender("less") and "no new version of ivx-plugin-radio" in car.said
-    untouched(car)
+    """a plugin of the car that the bundle does not have: switched off, by its name, and on again when one has it"""
+    assert car.mender("less") and off(car) == ["radio"], off(car)
+    has = all_of("2")
+    del has["radio"]
+    assert car.has() == has and car.state() == (["bless", "b1"], False, ["b1", "bless"]), car.has()
+    assert car.mender("2") and car.has() == all_of("2") and off(car) == []
+
+
+def lacks_back(car):
+    """back from a bundle that lacks one: it is there again"""
+    assert not car.mender("lessbad") and car.rolled == 0 and car.has() == all_of("1") and off(car) == [] and car.state() == ONE
+
+
+def not_parked(car):
+    """ready, driving, no answer: nothing is touched"""
+    for how in ("READY", "DRIVING", "nobody answers"):
+        (car.at / "var/play/car").write_text(how + "\n")
+        assert not car.mender("2") and "not now" in car.said, how
+        untouched(car)
+
+
+def parked_later(car):
+    """it waits until the car is parked"""
+    (car.at / "var/play/car").write_text("later\n")
+    assert car.mender("2") and car.has() == all_of("2")
 
 
 def alone(car):
-    """the shell alone"""
-    assert not car.mender("alone") and "refused" in car.said
+    """the shell without her core: that is no plugin"""
+    assert not car.mender("alone") and "no new version of nina-car-core" in car.said
     untouched(car)
 
 
 def persons(car):
-    """a plugin that a person installed"""
-    (car.at / "var/lib/ivx/plugins/chess").mkdir()
-    assert not car.mender("2") and "chess-(installed-by-a-person)" in car.said
-    untouched(car)
+    """a plugin that a person installed: put aside whole, said, and back with the former bundle"""
+    d = car.at / "var/lib/ivx/plugins"
+    (d / "chess").mkdir()
+    (d / "chess/plugin.yaml").write_text("chess\n")
+    assert not car.mender("3") and car.rolled == 0 and (d / "chess/plugin.yaml").exists() and off(car) == [], car.said
+    assert car.mender("2") and off(car) == ["chess"] and not (d / "chess").exists() and (d / ".off/chess/plugin.yaml").read_text() == "chess\n"
+    assert car.mender("more") and off(car) == ["chess"]
+
+
+def persons_cut(car):
+    """the power goes after a person's plugin was put aside: it is back"""
+    d = car.at / "var/lib/ivx/plugins"
+    (d / "chess").mkdir()
+    car.mender("2", cut="start")
+    assert not (d / "chess").exists()
+    car.starts()
+    assert (d / "chess").exists() and off(car) == [] and car.has() == all_of("1")
 
 
 def stray(car):
@@ -357,14 +406,17 @@ def cut_in_commit(car):
     assert car.module("resume") == 0 and car.has() == all_of("2") and car.state()[:2] == (["b2", "b1"], False)
 
 
-CASES = {f.__name__: f for f in (good, older, lacks, alone, persons, stray, mixed, theia, qt, damaged, no_way_back, spoiled_way_back, does_not_run, new_plugin_back,
+CASES = {f.__name__: f for f in (good, older, lacks, lacks_back, not_parked, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, damaged, no_way_back, spoiled_way_back, does_not_run, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
-    ('names "$NEW" | grep -q -x -F -e "$p" || lacks="$lacks $p"', ":", "lacks"),
-    ('[ ! -d "$d" ] || lacks="$lacks $(basename "$d")-(installed-by-a-person)"', ":", "persons"),
+    ('else lacks="$lacks $p"; fi', "fi", "alone"),
+    ('goes="$goes $was"', ":", "lacks"),
+    ('mv "$ADDED/$p" "$ADDED/.off/$p"', ":", "persons"),
+    ("&& switch_on &&", "&&", "persons_cut"),
+    ('parked || no "not', 'parked || say "not', "not_parked"),
     ('|| p="$(basename "$d"),-of-no-package"', '|| p=""', "stray"),
     ('[ "$(field "$NEW" "${one% *}")" = "$has" ] ||', "true ||", "theia"),
     ("sha256sum -c --quiet - >/dev/null 2>&1", "cat >/dev/null", "damaged"),
@@ -372,7 +424,7 @@ CONTROLS = [
     ('theia-tree reload --check "$g" || bad="$bad $g"', "theia-tree reload --check \"$g\" || true", "does_not_run"),
     ("grep -q 'home shown'", "true", "does_not_run"),
     ('[ "$was" = "$(pids $list)" ] ||', "true ||", "does_not_run"),
-    ('|| rpm -e --nodeps "$name" || return 1', "|| true", "new_plugin_back"),
+    ('|| rpm -e --nodeps "$former_only" || return 1', "|| true", "new_plugin_back"),
     ("&& give_back &&", "&&", "kept"),
     ('write mark "$now $name\\n"', ":", "cut_nina_car_core_2"),
     ('&& rm -f "$AT/mark" && sync', "&& sync", "does_not_run"),
