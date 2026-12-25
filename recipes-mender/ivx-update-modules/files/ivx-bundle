@@ -76,6 +76,20 @@ plugins_of() {
     rpm -qpl "$1/$file" 2>/dev/null | sed -n "s,^$PLUGINS/\([^/]*\)\$,\1,p"
 }
 
+# What of the bundle in $1 asks the vehicle's broker for more than this car's tokens allow. The image's build made them with a key that
+# it threw away (meta-ivx, mint-vehicle-tokens), so a bundle cannot bring one: the program would run and be refused each time.
+asks_more() {
+    (cd "$1" && ls ./*.rpm) | while read -r f; do
+        rpm -qpl "$1/$f" 2>/dev/null | grep '^/etc/ivx/vehicle/[^/]*[.]scope$' | while read -r scope; do
+            wants=$(rpm2cpio "$1/$f" | cpio -i --quiet --to-stdout ".$scope" 2>/dev/null | sed 's/#.*//' | tr -s ' \t' '\n\n' | grep -v -e '^group:' -e '^$')
+            claims=$(cut -d. -f2 "${scope%.scope}.token" 2>/dev/null | tr '_-' '/+')
+            while [ $((${#claims} % 4)) != 0 ]; do claims="$claims="; done
+            has=$(printf %s "$claims" | base64 -d 2>/dev/null | sed -n 's/.*"scope": *"\([^"]*\)".*/\1/p' | tr ' ' '\n')
+            [ -n "$wants" ] && [ -n "$has" ] && ! echo "$wants" | grep -q -v -x -F -e "$has" || basename "$scope" .scope
+        done
+    done
+}
+
 # What starts of the bundle in $1: systemd's units, and the groups of Theia's tree.
 units() { (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^.*/systemd/system/\([^/@]*[.]service\)$,\1,p' | sort -u; }
 groups() { (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^/usr/lib/theia/tree[.]d/\([^/]*\)[.]json$,\1,p' | sort -u; }
@@ -217,6 +231,8 @@ ArtifactInstall)
         names "$NEW" | grep -q -x -F -e "$p" || names "$AT/$now" | grep -q -x -F -e "$p" || lacks="$lacks $p"
     done
     [ -z "$lacks" ] || no "refused: no new version of$(echo "$lacks" | tr ' ' '\n' | sort -u | tr '\n' ' ')"
+    more=$(asks_more "$NEW" | tr '\n' ' ')
+    [ -z "$more" ] || no "refused: it asks for more of the vehicle than this car's image allows ($more): that comes with a whole image"
     need=$(du -sk "$NEW" | cut -f1)
     free=$(df -Pk "$AT" | awk 'NR == 2 { print $4 }')
     [ "$free" -gt $((need * 2 + 10240)) ] || no "refused: $free KiB are free, twice $need and ten thousand are wanted"

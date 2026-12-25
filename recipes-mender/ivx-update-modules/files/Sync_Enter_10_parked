@@ -1,0 +1,8 @@
+#!/bin/sh
+# Mender runs this before it asks its server for an update (/etc/mender/scripts). While the car is known not to be parked it does
+# not ask: no update is begun that would have to wait for the car, and none is reported failed because the car was switched off
+# meanwhile. State Management's no answer is no reason: a car whose Theia does not run could never be mended. An update that is not
+# allowed then looks for itself (ivx-bundle does).
+PATH=$PATH:/opt/theia/bin
+theia-state --is PARKED >/dev/null 2>&1
+[ $? != 1 ] || exit 21      # 21: ask me again (StateScriptRetryIntervalSeconds)

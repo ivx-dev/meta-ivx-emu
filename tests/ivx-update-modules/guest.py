@@ -11,6 +11,8 @@ Needs docker with the image that has mender-artifact (TOOL), rpmbuild, qemu.
 """
 import argparse
 import concurrent.futures
+import http.server
+import json
 import os
 import pathlib
 import shutil
@@ -18,6 +20,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -119,6 +122,59 @@ class Guest:
         self.must(f"cat > {path} && chmod {mode} {path}", data=data)
 
 
+class Server:
+    """What Mender's client asks of its server, played: one deployment at a time, and what the car says of it."""
+
+    def __init__(self, folder, device):
+        self.folder, self.device, self.offer, self.asked, self.said = folder, device, None, 0, []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def answer(self, code, body=b""):
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def any(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if self.path.endswith("/auth_requests"):
+                    return self.answer(200, b"a-played-token")
+                if "/deployments/next" in self.path:
+                    outer.asked += 1
+                    if not outer.offer:
+                        return self.answer(204)
+                    return self.answer(200, json.dumps({"id": outer.offer + "-1", "artifact": {
+                        "artifact_name": outer.offer, "device_types_compatible": [outer.device],
+                        "source": {"uri": f"http://10.0.2.2:{outer.port}/{outer.offer}.mender", "expire": "2030-01-01T00:00:00Z"}}}).encode())
+                if self.path.endswith("/status"):
+                    outer.said.append(json.loads(body)["status"])
+                    if outer.said[-1] in ("success", "failure", "already-installed"):
+                        outer.offer = None
+                    return self.answer(204)
+                if self.path.endswith("/log"):          # any other answer than 204, and the client says it all again a minute later
+                    return self.answer(204)
+                if self.path.endswith(".mender"):
+                    return self.answer(200, (outer.folder / self.path.lstrip("/")).read_bytes())
+                self.answer(200)
+            do_GET = do_POST = do_PUT = do_PATCH = any
+
+            def log_message(self, *a):
+                pass
+
+        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.http.server_address[1]
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def wait(self, status, seconds):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            if status in self.said:
+                return
+            time.sleep(0.5)
+        raise AssertionError(f"the car did not say {status} within {seconds} s: {self.said}, asked {self.asked} times")
+
+
 class Proof:
     def __init__(self, guest, bundles):
         self.g, self.b, self.now = guest, bundles, "image"
@@ -134,6 +190,7 @@ class Proof:
         b.make("dies", "r2", replace={"ivx-plugin-feeds": {"/usr/libexec/ivx/feeds/feeds": DIES}})
         b.make("less", "r3", without=["ivx-plugin-videos"])
         b.make("next", "r4")
+        b.make("wider", "r5", replace={"ivx-plugin-hvac": {"/etc/ivx/vehicle/ivx-hvac.scope": b"group:theia\nread:Vehicle.Speed\nactuate:Vehicle.Body\n"}})
         others = g.must("for d in /usr/share/ivx/plugins/*/; do rpm -qf --qf '%{NAME}\\n' ${d%/}; done | sort -u").split()
         others = [p for p in others if p not in b.old]
         if others:
@@ -148,9 +205,10 @@ class Proof:
         tar = subprocess.run(["tar", "-C", str(b.out / "image"), "-c", "."], capture_output=True, check=True).stdout
         g.must(f"tar -x -C {AT}/image && printf 'current image\\nformer -\\n' > {AT}/state && sync", data=tar)
         device = g.must("cat /var/lib/mender/device_type /etc/mender/device_type /data/mender/device_type 2>/dev/null | sed -n 's/^device_type=//p' | head -1")
-        for name in ("good", "dies", "less", "next"):
+        for name in ("good", "dies", "less", "next", "wider"):
             g.put(b.artifact(name, device), f"/var/lib/bundle-test/{name}.mender")
         self.car("parked")
+        self.server = Server(b.out, device)
 
     def car(self, state):
         self.g.must(f"sed -i 's/^car .*/car {state}/' /etc/ivx/vehicle-standin")
@@ -171,7 +229,8 @@ class Proof:
         """The guest has bundle `name` and no other, on the disk as rpm knows it, and all of it runs."""
         has = self.has()
         assert has == self.b.made[name], f"not {name}: " + str({k: v for k, v in has.items() if self.b.made[name].get(k) != v})
-        wrong = self.g.ssh("rpm -V --nomtime --noconfig " + " ".join(sorted(has)))[1].strip()
+        # An image has made its tokens of the .scope files and has them no more.
+        wrong = self.g.ssh("rpm -V --nomtime --noconfig " + " ".join(sorted(has)) + " | grep -v '^missing .*/etc/ivx/vehicle/[^/]*[.]scope$'")[1].strip()
         assert not wrong, f"the disk is not what rpm says: {wrong[:600]}"
         self.g.wait("Home", "journalctl -b -u ivx-system-ui -o cat --no-pager | grep -q 'home shown' && systemctl is-active -q ivx-system-ui nina-car-core ivx-audiod")
         pids = self.g.must("systemctl show -p MainPID ivx-system-ui nina-car-core ivx-audiod | sort")
@@ -203,6 +262,12 @@ class Proof:
         assert "does not run: ivx-feeds" in out and f"{self.now} runs again" in out, (code, out[-1500:])
         self.is_whole(self.now)
         assert self.state()[:2] == ["current", self.now] and len(self.state()) == 4, self.state()
+
+    def wider(self):
+        """a plugin that asks for more of the vehicle than the image allows: refused before anything is touched"""
+        code, out = self.mender("wider")
+        assert code and "allows (ivx-hvac )" in out and len(self.state()) == 4, (code, out[-1500:])
+        self.is_whole(self.now)
 
     def waits(self):
         """ready: nothing begins; parked: it does. The plugin that this one lacks is switched off"""
@@ -247,6 +312,60 @@ class Proof:
         """the power goes while the new one is looked at"""
         self.cut("[ $(rpm -qa --qf '%{RELEASE}\\n' | grep -c '^r4$') -ge 15 ] && ! pgrep -x rpm", 3)
 
+    def client(self, script):
+        """Mender's client runs from the next start on, with the played server."""
+        conf = {"ServerURL": f"http://10.0.2.2:{self.server.port}", "TenantToken": "x", "UpdatePollIntervalSeconds": 5, "RetryPollIntervalSeconds": 5,
+                "InventoryPollIntervalSeconds": 60, "StateScriptRetryIntervalSeconds": 5}
+        self.g.must("cat > /etc/mender/mender.conf", data=json.dumps(conf).encode())
+        self.g.must("rm -rf /etc/mender/scripts")
+        if script:
+            self.g.put(FILES / "Sync_Enter_10_parked", "/etc/mender/scripts/Sync_Enter_10_parked", "755")
+            self.g.must("printf 3 > /etc/mender/scripts/version")
+        self.g.vm.cfg.append = " ".join(w for w in self.g.vm.cfg.append.split() if not w.startswith("systemd.mask=mender-"))
+        self.g.must("sync")
+        self.g.cut()
+        self.g.on()
+        self.g.wait("the car is up", "systemctl is-system-running | grep -q -e running -e degraded", 90)
+
+    def server_off(self):
+        """from the server, without the script: the car is switched off while the update waits for it to be parked"""
+        s = self.server
+        self.car("ready")
+        self.client(script=False)
+        self.car("ready")
+        s.said, s.offer = [], "good"
+        s.wait("installing", 90)
+        time.sleep(5)
+        self.g.cut()
+        self.g.on()
+        try:
+            s.wait("failure", 120)
+        finally:
+            print(f"      the car said: {s.said}")
+        self.is_whole(self.now)
+
+    def server_script(self):
+        """from the server, with the script: a car that is not parked does not ask; parked it installs and says success"""
+        s = self.server
+        self.client(script=True)
+        self.car("ready")
+        time.sleep(8)
+        s.said, s.offer, before = [], "good", s.asked
+        time.sleep(20)
+        assert s.asked == before and s.said == [], f"it asked: {s.asked - before} times, {s.said}"
+        self.g.cut()
+        self.g.on()
+        self.car("parked")
+        try:
+            s.wait("success", 200)
+        except AssertionError:
+            print(self.g.ssh("journalctl -b -u mender-updated -o cat --no-pager | sed 's/^record_id=[0-9]* //; s/time=[^ ]* [^ ]* //' | tail -25")[1])
+            raise
+        finally:
+            print(f"      the car said: {s.said}")
+        self.is_whole("good")
+        self.now = "good"
+
     def after(self):
         """and the next one goes in; the plugin that was switched off is on again"""
         code, out = self.mender("next")
@@ -254,9 +373,10 @@ class Proof:
         self.g.must("mender-update commit")
         self.is_whole("next")
         assert self.g.must(f"cat {AT}/off") == ""
+        self.now = "next"
 
 
-CASES = ["good", "dies", "waits", "cut_begun", "cut_middle", "cut_after", "after"]
+CASES = ["good", "dies", "wider", "waits", "cut_begun", "cut_middle", "cut_after", "after", "server_off", "server_script"]
 
 
 def main():

@@ -6,7 +6,9 @@
 Needs bwrap, rpm and rpmbuild. A power cut is kill -9 of all that runs there, out of a package's own scriptlet: what the disk had not
 written yet is not lost by that, as it would be in a car.
 """
+import base64
 import concurrent.futures
+import json
 import pathlib
 import shutil
 import subprocess
@@ -53,7 +55,9 @@ CUT = "if [ -e /var/play/%s ]; then rm /var/play/%s; kill -9 -1; fi"
 def package(out, name, version, how="good", needs="", files=()):
     """An .rpm with one program, which says how it does, and what a package of its kind has."""
     root = out / f"src-{name}-{version}"
-    files = {f"/usr/libexec/ivx/{f}": f"{version} {how}" for f in [name]} | {f: version + ("\ntitle: The " + name.removeprefix("ivx-plugin-") if f.endswith("yaml") else "") for f in files}
+    texts = dict(f for f in files if isinstance(f, tuple))
+    files = [f for f in files if not isinstance(f, tuple)]
+    files = {f"/usr/libexec/ivx/{f}": f"{version} {how}" for f in [name]} | texts | {f: version + ("\ntitle: The " + name.removeprefix("ivx-plugin-") if f.endswith("yaml") else "") for f in files}
     for f, text in files.items():
         (root / f[1:]).parent.mkdir(parents=True, exist_ok=True)
         (root / f[1:]).write_text(text + "\n")
@@ -75,9 +79,9 @@ def unit(name):
     return f"/usr/lib/systemd/system/{name}.service"
 
 
-def plugin(out, name, version, how="good"):
+def plugin(out, name, version, how="good", *more):
     return package(out, f"ivx-plugin-{name}", version, how, f"ivx-system-ui = {version}",
-                   [f"/usr/share/ivx/plugins/{name}/plugin.yaml", f"/usr/lib/theia/tree.d/ivx-plugin-{name}.json"])
+                   [f"/usr/share/ivx/plugins/{name}/plugin.yaml", f"/usr/lib/theia/tree.d/ivx-plugin-{name}.json", *more])
 
 
 class Shop:
@@ -85,7 +89,8 @@ class Shop:
 
     def __init__(self, out):
         self.out = out
-        (out / "rpms/noarch").mkdir(parents=True)      # or two rpmbuilds make it at once, and one fails
+        for d in (out, out / "same", out / "wider"):
+            (d / "rpms/noarch").mkdir(parents=True)      # or two rpmbuilds make it at once, and one fails
         jobs = {}
         with concurrent.futures.ThreadPoolExecutor(6) as pool:
             for v, ui, core, radio in (
@@ -97,6 +102,8 @@ class Shop:
                 jobs["news" + v] = pool.submit(plugin, out, "news", v)
             jobs["maps3"] = pool.submit(plugin, out, "maps", "3")
             jobs["maps2"] = pool.submit(plugin, out, "maps", "2")
+            for k, scope in (("same", "# as ever\ngroup:theia\nread:Vehicle.Speed\nactuate:Vehicle.Cabin.A # and\n"), ("wider", "read:Vehicle.Speed read:Vehicle.Cabin.B\n")):
+                jobs["news" + k] = pool.submit(plugin, out / k, "news", "2", "good", ("/etc/ivx/vehicle/news.scope", scope))
             jobs["theia"] = pool.submit(package, out, "theia-runtime", "0.3.3")
             jobs["qt"] = pool.submit(package, out, "qtbase", "6.12.0")
             self.rpm = {k: j.result() for k, j in jobs.items()}
@@ -109,6 +116,8 @@ class Shop:
         self.bundle("lessbad", "ui4", "core4", "news4")
         self.bundle("alone", "ui2")
         self.bundle("mixed", "ui2", "core2", "radio1", "news2")
+        self.bundle("same", "ui2", "core2", "radio2", "newssame")
+        self.bundle("wider", "ui2", "core2", "radio2", "newswider")
         self.bundle("othertheia", "ui2", "core2", "radio2", "news2", theia="0.4.0")
         self.bundle("otherqt", "ui2", "core2", "radio2", "news2", qt="6.13.0")
 
@@ -126,7 +135,7 @@ class Car:
     def __init__(self, shop, module, at, own_bundle=True):
         self.shop, self.at, self.said = shop, at, ""
         for d in ("libexec/ivx", "share-ivx/plugins", "theia/tree.d", "system", "var/play", "var/lib/ivx/bundles", "var/lib/ivx/plugins",
-                  "var/lib/ivx-plugin-state/radio", "var/root", "bin"):
+                  "var/lib/ivx-plugin-state/radio", "var/root", "bin", "etc/vehicle"):
             (at / d).mkdir(parents=True)
         for name, text in {**PLAYED, "ivx-bundle": module}.items():
             (at / "bin" / name).write_text(text)
@@ -148,7 +157,7 @@ class Car:
                             "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
                             "--symlink", "usr/sbin", "/sbin", "--ro-bind", "/etc/alternatives", "/etc/alternatives",
                             "--bind", f"{a}/libexec", "/usr/libexec", "--bind", f"{a}/share-ivx", "/usr/share/ivx", "--bind", f"{a}/theia", "/usr/lib/theia",
-                            "--bind", f"{a}/system", "/usr/lib/systemd/system", "--bind", f"{a}/var", "/var", "--ro-bind", str(self.shop.out), "/shop",
+                            "--bind", f"{a}/system", "/usr/lib/systemd/system", "--bind", f"{a}/var", "/var", "--bind", f"{a}/etc", "/etc/ivx", "--ro-bind", str(self.shop.out), "/shop",
                             "--ro-bind", f"{a}/bin", "/car", "--clearenv", "--setenv", "PATH", "/car:/usr/bin:/usr/sbin", "--setenv", "HOME", "/var/root",
                             "--setenv", "IVX_BUNDLE_WAIT_S", "2", "--setenv", "IVX_BUNDLE_STABLE_S", "0", "--setenv", "IVX_BUNDLE_PARKED_S", "3", "sh", "-c", command],
                            capture_output=True, text=True, timeout=60)
@@ -329,6 +338,25 @@ def damaged(car):
         car.said = ""
 
 
+def token(car, scopes):
+    claims = base64.urlsafe_b64encode(json.dumps({"sub": "news", "scope": scopes, "?": "~~~"}, separators=(",", ":")).encode()).rstrip(b"=")
+    (car.at / "etc/vehicle/news.token").write_bytes(b"x." + claims + b".x")
+
+
+def asks_more(car):
+    """a plugin that asks for more of the vehicle than its token allows, or has no token: refused. For as much, or for less: in"""
+    for scopes in ("read:Vehicle.Speed actuate:Vehicle.Cabin.A", "read:Vehicle.Cabin", None):
+        if scopes:
+            token(car, scopes)
+        else:
+            (car.at / "etc/vehicle/news.token").unlink()
+        assert not car.mender("wider") and "allows (news )" in car.said, scopes
+        untouched(car)
+        car.said = ""
+    token(car, "actuate:Vehicle.Cabin.A read:Vehicle.Other read:Vehicle.Speed")
+    assert car.mender("same") and car.has() == all_of("2")
+
+
 def no_way_back(car):
     """an image that laid no bundle of its own"""
     car.sh("rm -rf /var/lib/ivx/bundles/*")
@@ -408,12 +436,14 @@ def cut_in_commit(car):
     assert car.module("resume") == 0 and car.has() == all_of("2") and car.state()[:2] == (["b2", "b1"], False)
 
 
-CASES = {f.__name__: f for f in (good, older, lacks, lacks_back, not_parked, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, damaged, no_way_back, spoiled_way_back, does_not_run, new_plugin_back,
+CASES = {f.__name__: f for f in (good, older, lacks, lacks_back, not_parked, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, asks_more, damaged, no_way_back, spoiled_way_back, does_not_run, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
+    ('! echo "$wants" | grep -q -v -x -F -e "$has" ||', "true ||", "asks_more"),
+    ('[ -n "$wants" ] && [ -n "$has" ] &&', '[ -n "$wants" ] && [ -z "$has" ] ||', "asks_more"),
     ('else lacks="$lacks $p"; fi', "fi", "alone"),
     ('goes="$goes$(for w in $was; do titled "$PLUGINS/$w"; done)$LF"', ":", "lacks"),
     ('mv "$ADDED/$p" "$ADDED/.off/$p"', ":", "persons"),

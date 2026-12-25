@@ -26,8 +26,10 @@ def make(rpm, out, release, requires=(), replace=()):
         for path, data in replace.items():
             f = t / "root" / path.lstrip("/")
             assert f.is_file(), f"{name} has no {path}"
+            mode = f.stat().st_mode
             f.chmod(0o755)
             f.write_bytes(data)
+            f.chmod(mode)
         files = []
         for line in ask(rpm, "[%{FILEMODES:octal}|%{FILEUSERNAME}|%{FILEGROUPNAME}|%{FILEFLAGS:fflags}|%{FILENAMES}\\n]").splitlines():
             mode, user, group, flags, path = line.split("|", 4)
