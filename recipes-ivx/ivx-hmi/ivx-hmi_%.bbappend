@@ -3,10 +3,20 @@
 # (plugins/weather/README.md: IVX_WEATHER_FROM in /usr/lib/theia/tree.d/ivx-weather.json).
 # In this layer only, so that no car's image has them.
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
-# The cabin's air is the emulator's Databroker's (ivx-flexgw-sim publishes it); its token is made with the image.
-SRC_URI += "file://vehicle-standin file://ivx-vehicle-standin.scope file://ivx-vehicle-gateway.scope file://ivx-dials-standin.service file://70-ivx-fingers.rules file://heard-from-standin.conf file://page.yaml file://pages-address.conf"
+# The seats and the cabin's air are the emulator's Databroker's (ivx-flexgw-sim publishes them); the stand-in reads the seats, the
+# climate plugin the air, each with tokens of its own, made with the image.
+SRC_URI += "file://vehicle-standin file://ivx-vehicle-standin.scope file://ivx-hvac.scope file://ivx-hvac-set.scope file://ivx-dials-standin.service file://70-ivx-fingers.rules file://heard-from-standin.conf file://page.yaml file://pages-address.conf"
 DEPENDS += "grpc grpc-native protobuf protobuf-native"
 EXTRA_OECMAKE += "-DIVX_VEHICLE_STANDIN=ON -DIVX_VEHICLE_BROKER=ON -DIVX_WEATHER_STANDIN=ON -DIVX_DIALS_STANDIN=ON"
+IVX_HVAC_VEHICLE = "IVX_VEHICLE_BROKER=127.0.0.1:55555;IVX_VEHICLE_BROKER_CA=/etc/kuksa-val/CA.pem;IVX_VEHICLE_BROKER_NAME=localhost;\
+IVX_VEHICLE_BROKER_TOKEN=/etc/ivx/vehicle/ivx-hvac.token;IVX_VEHICLE_BROKER_ACTUATE=/etc/ivx/vehicle/ivx-hvac-set.token"
+EXTRA_OECMAKE += "'-DIVX_HVAC_VEHICLE=${IVX_HVAC_VEHICLE}'"
+do_install[postfuncs] += "ivx_hvac_vehicle"
+ivx_hvac_vehicle() {
+    for name in BROKER BROKER_CA BROKER_NAME BROKER_TOKEN BROKER_ACTUATE; do
+        grep -q "\"IVX_VEHICLE_$name\": \"[^\"]" ${D}${nonarch_libdir}/theia/tree.d/ivx-hvac.json || bbfatal "the climate is not told IVX_VEHICLE_$name: it would know nothing of the vehicle"
+    done
+}
 # Whom MET Norway can reach about this image's questions: without it the weather asks nobody, and CMake only warns.
 EXTRA_OECMAKE += "-DIVX_WEATHER_CONTACT=https://github.com/ivx-dev/ivx-hmi"
 do_install[postfuncs] += "ivx_weather_contact"
@@ -27,7 +37,8 @@ do_configure:append() {
 PACKAGES =+ "ivx-vehicle-standin ivx-weather-standin ivx-dials-standin"
 SYSTEMD_PACKAGES += "ivx-dials-standin"
 SUMMARY:ivx-vehicle-standin = "The Vehicle Observer's stand-in, for the emulator"
-FILES:ivx-vehicle-standin = "${libexecdir}/ivx/vehicle-standin ${sysconfdir}/ivx/vehicle-standin ${sysconfdir}/ivx/vehicle"
+FILES:ivx-vehicle-standin = "${libexecdir}/ivx/vehicle-standin ${sysconfdir}/ivx/vehicle-standin ${sysconfdir}/ivx/vehicle/ivx-vehicle-standin.scope"
+FILES:ivx-plugin-hvac += "${sysconfdir}/ivx/vehicle/ivx-hvac.scope ${sysconfdir}/ivx/vehicle/ivx-hvac-set.scope"
 CONFFILES:ivx-vehicle-standin = "${sysconfdir}/ivx/vehicle-standin"
 SUMMARY:ivx-weather-standin = "The weather service's stand-in, for the emulator"
 FILES:ivx-weather-standin = "${libexecdir}/ivx/weather-standin"
@@ -44,7 +55,7 @@ do_install:append() {
     install -D -m 0644 ${UNPACKDIR}/heard-from-standin.conf ${D}${systemd_system_unitdir}/ivx-audiod.service.d/heard-from-standin.conf
     install -D -m 0644 ${UNPACKDIR}/vehicle-standin ${D}${sysconfdir}/ivx/vehicle-standin
     install -D -m 0644 ${UNPACKDIR}/ivx-vehicle-standin.scope ${D}${sysconfdir}/ivx/vehicle/ivx-vehicle-standin.scope
-    install -m 0644 ${UNPACKDIR}/ivx-vehicle-gateway.scope ${D}${sysconfdir}/ivx/vehicle/ivx-vehicle-gateway.scope
+    install -m 0644 ${UNPACKDIR}/ivx-hvac.scope ${UNPACKDIR}/ivx-hvac-set.scope ${D}${sysconfdir}/ivx/vehicle/
     install -D -m 0644 ${UNPACKDIR}/ivx-dials-standin.service ${D}${systemd_system_unitdir}/ivx-dials-standin.service
     install -D -m 0644 ${UNPACKDIR}/70-ivx-fingers.rules ${D}${nonarch_libdir}/udev/rules.d/70-ivx-fingers.rules
 }

@@ -1,0 +1,6 @@
+# The climate plugin asks for those of its signals that may be set (Signals.h, settable), and it alone (ivx
+# manifests/addresses.yaml, vehicle). In this layer only: an image for a real vehicle has no such token until its gate.
+group:theia
+actuate:Vehicle.Cabin.HVAC.Station.Row1.Driver.Temperature
+actuate:Vehicle.Cabin.HVAC.Station.Row1.Passenger.Temperature
+actuate:Vehicle.Cabin.HVAC.Station.Row1.Driver.FanSpeed

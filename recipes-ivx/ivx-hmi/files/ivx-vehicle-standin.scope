@@ -1,10 +1,5 @@
-# The Vehicle Observer's stand-in reads the cabin's air and who sits where (ivx-hmi vehicle/Cabin.h), and nothing else.
+# The Vehicle Observer's stand-in reads who sits where (ivx-hmi vehicle/Seats.h), and nothing else.
 group:theia
-read:Vehicle.Cabin.HVAC.AmbientAirTemperature
-read:Vehicle.Cabin.HVAC.Station.Row1.Driver.Temperature
-read:Vehicle.Cabin.HVAC.Station.Row1.Passenger.Temperature
-read:Vehicle.Cabin.HVAC.Station.Row2.Driver.Temperature
-read:Vehicle.Cabin.HVAC.Station.Row1.Driver.FanSpeed
 read:Vehicle.Cabin.Seat.Row1.DriverSide.OccupancyStatus
 read:Vehicle.Cabin.Seat.Row1.PassengerSide.OccupancyStatus
 read:Vehicle.Cabin.Seat.Row2.DriverSide.OccupancyStatus
