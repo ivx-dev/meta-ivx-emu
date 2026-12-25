@@ -107,3 +107,14 @@ void *xcb_send_request(void) { return 0; }
 void *xcb_setup_roots_iterator(void) { return 0; }
 void *xcb_visualtype_next(void) { return 0; }
 void *xcb_wait_for_reply(void) { return 0; }
+/* arm64's build has libXNVCtrl in it, which uses the insides of libXext and libX11: without a display there is no extension. */
+void *XMissingExtension(void) { return 0; }
+void *XextAddDisplay(void) { return 0; }
+void *XextCreateExtension(void) { return 0; }
+void *XextFindDisplay(void) { return 0; }
+void *XextRemoveDisplay(void) { return 0; }
+void *_XEatData(void) { return 0; }
+void *_XGetRequest(void) { return 0; }
+void *_XRead(void) { return 0; }
+void *_XReply(void) { return 0; }
+void *_XSetLastRequestRead(void) { return 0; }

@@ -9,13 +9,15 @@ LICENSE = "Apache-2.0"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
 
 # bitbake unpacks an .rpm itself (rpm2cpio.sh | cpio) into ${UNPACKDIR}/rpm.
-SRC_URI = "file://${THEIA_DIST}/rpm/${BPN}-${PV}-${THEIA_RPM_RELEASE}.x86_64.rpm;subdir=rpm"
+SRC_URI = "file://${THEIA_DIST}/rpm/${BPN}-${PV}-${THEIA_RPM_RELEASE}.${THEIA_ARCH}.rpm;subdir=rpm"
 S = "${UNPACKDIR}/rpm"
 
-# theia's RPMs are x86_64; the same arch here so a later `rpm -U` of theia's own
-# package upgrades this one in place.
-PACKAGE_ARCH = "x86_64"
-COMPATIBLE_HOST = "x86_64.*-linux"
+# The architecture as theia's RPMs have it, x86_64 or aarch64, so that a later `rpm -U` of theia's own
+# package upgrades this one in place. Each has its own THEIA_DIST.
+THEIA_ARCH = "x86_64"
+THEIA_ARCH:aarch64 = "aarch64"
+PACKAGE_ARCH = "${THEIA_ARCH}"
+COMPATIBLE_HOST = "(x86_64|aarch64).*-linux"
 
 do_configure[noexec] = "1"
 do_compile[noexec] = "1"
