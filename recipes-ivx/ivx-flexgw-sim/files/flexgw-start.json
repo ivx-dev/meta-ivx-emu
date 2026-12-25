@@ -1,4 +1,5 @@
 {
+    "Vehicle.Cabin.DriverPosition": "LEFT",
     "Vehicle.Cabin.HVAC.AmbientAirTemperature": 22.5,
     "Vehicle.Cabin.HVAC.Station.Row1.Driver.Temperature": 21.0,
     "Vehicle.Cabin.HVAC.Station.Row1.Driver.FanSpeed": 40,
