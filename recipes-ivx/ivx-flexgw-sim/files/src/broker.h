@@ -41,6 +41,8 @@ public:
     void authorize(grpc::ClientContext& context) const;
     // All of them in one call: a reader of several gets them in one message. In `bad` the reason of each that was refused.
     grpc::Status publish(const Connection& c, const Json::Value& values, std::map<std::string, std::string>& bad) const;
+    // Those of the paths that are published while it listens so long; whoever asks says nothing himself meanwhile.
+    std::set<std::string> heard(const Connection& c, const std::vector<std::string>& paths, int ms) const;
     const std::string addr;
 
 private:
@@ -99,6 +101,9 @@ private:
     Events& events_;
     std::map<std::string, Json::Value> seen_;
 };
+
+// What the Databroker tells a reader, for tests: a line of JSON {PATH: VALUE or null} for every update, until it ends.
+grpc::Status watch(Broker& broker, const std::vector<std::string>& paths);
 
 // An HMI's request, for tests: api v1 sets an actuator's target, v2 actuates it at its provider.
 grpc::Status request(Broker& broker, const std::string& api, const std::string& path, const Json::Value& value);

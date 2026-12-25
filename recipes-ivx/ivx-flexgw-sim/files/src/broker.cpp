@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <iostream>
 #include <regex>
 #include <sstream>
 #include <thread>
@@ -231,6 +232,23 @@ grpc::Status Broker::publish(const Connection& c, const Json::Value& values, std
     return s;
 }
 
+std::set<std::string> Broker::heard(const Connection& c, const std::vector<std::string>& paths, int ms) const {
+    grpc::ClientContext context;
+    authorize(context);
+    context.set_deadline(std::chrono::system_clock::now() + std::chrono::milliseconds(ms));
+    v2::SubscribeRequest ask;
+    for (const auto& path : paths) ask.add_signal_paths(path);
+    ask.set_buffer_size(100);
+    auto stream = c.stub->Subscribe(&context, ask);
+    v2::SubscribeResponse r;
+    std::set<std::string> out;
+    for (bool first = true; stream->Read(&r); first = false)  // the first is what the Databroker has, from whenever
+        if (!first) for (const auto& [path, point] : r.entries()) out.insert(path);
+    auto s = stream->Finish();
+    if (s.error_code() != grpc::StatusCode::DEADLINE_EXCEEDED) throw std::runtime_error("Databroker: " + why(s));
+    return out;
+}
+
 // ---- Events
 
 void Events::put(Json::Value values) { std::lock_guard l(mutex_); queue_.push_back(std::move(values)); }
@@ -397,7 +415,25 @@ void V1Targets::run() {
     }
 }
 
-// ---- a request, for tests
+// ---- a reader and a request, for tests
+
+grpc::Status watch(Broker& broker, const std::vector<std::string>& paths) {
+    if (!broker.connect()) return grpc::Status(grpc::StatusCode::UNAVAILABLE, broker.error());
+    auto c = broker.now();
+    grpc::ClientContext context;
+    broker.authorize(context);
+    v2::SubscribeRequest ask;
+    for (const auto& path : paths) ask.add_signal_paths(path);
+    ask.set_buffer_size(1000);
+    auto stream = c->stub->Subscribe(&context, ask);
+    v2::SubscribeResponse r;
+    while (stream->Read(&r)) {
+        Json::Value line(Json::objectValue);
+        for (const auto& [path, point] : r.entries()) line[path] = point.has_value() ? from_value(point.value()) : Json::Value();
+        std::cout << dump(line) << std::endl;
+    }
+    return stream->Finish();
+}
 
 grpc::Status request(Broker& broker, const std::string& api, const std::string& path, const Json::Value& given) {
     using grpc::Status;

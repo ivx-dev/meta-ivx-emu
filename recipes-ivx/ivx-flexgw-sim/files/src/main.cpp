@@ -30,6 +30,8 @@
 //     {"op":"vss","values":{...},"term_ms":2000}           -> the same, and released by itself when it is not set
 //                                                             again within that time: whoever sends it may die
 //     The values of one message reach the Databroker, and its readers, in one.
+//     {"op":"heard","paths":["Vehicle.Speed"],"ms":1000}   -> heard: those that somebody else publishes. It listens so
+//                                                             long and says nothing itself meanwhile
 //     {"op":"release","paths":["Vehicle.Speed"]}           -> stop publishing them (all: true for all;
 //                                                             can: true also stops the CAN route's frames)
 //     {"op":"actuators","provide":true,"echo":true}        -> claim the free actuators; follow requests
@@ -335,6 +337,16 @@ Json::Value Gateway::handle(const Json::Value& req) {
             return out;
         } else if (op == "vss") {
             merge(out, vss(values, req.get("term_ms", 0).asInt()));
+        } else if (op == "heard") {
+            if (!broker.connect()) return fail("Databroker: " + broker.error());
+            auto c = broker.now();
+            std::vector<std::string> paths;
+            for (const auto& p : req["paths"]) {
+                if (!c->leaves.count(p.asString())) return fail("no signal " + p.asString());
+                paths.push_back(p.asString());
+            }
+            out["heard"] = Json::Value(Json::arrayValue);
+            for (const auto& p : broker.heard(*c, paths, std::clamp(req["ms"].asInt(), 100, 3000))) out["heard"].append(p);
         } else if (op == "release") {
             if (req["all"].asBool()) active_ = Json::Value(Json::objectValue), terms_.clear();
             else for (const auto& p : req["paths"]) active_.removeMember(p.asString()), terms_.erase(p.asString());
@@ -442,12 +454,13 @@ struct Options {
     std::string port = PORT, listen, broker = "127.0.0.1:55555", ca = "/etc/kuksa-val/CA.pem", server_name = "localhost",
                 token = "/etc/ivx/vehicle/ivx-flexgw-sim.token", dbc = "/usr/share/dbc/agl-vcar.dbc", can = "can0", start;
     int period_ms = 100;
-    bool no_actuators = false, request = false;
+    bool no_actuators = false, request = false, watch = false;
 };
 
 void usage(FILE* to) {
     fputs("ivx-flexgw-sim [options]            the FlexRay gateway's stand-in, feeding the KUKSA ingestion\n"
           "ivx-flexgw-sim [options] --request v1|v2 PATH JSON   one request as an HMI makes it, for tests\n"
+          "ivx-flexgw-sim [options] --watch PATH...   a line of JSON for every update that a reader gets, for tests\n"
           "  --port PATH         virtio-serial port to the emulator ('' for none)\n"
           "  --listen HOST:PORT  also accept JSON-lines clients (tests on a target)\n"
           "  --broker HOST:PORT  the Databroker (127.0.0.1:55555)\n"
@@ -466,7 +479,7 @@ Options options(int argc, char** argv) {
     const option names[] = {{"port", 1, nullptr, 'p'}, {"listen", 1, nullptr, 'l'}, {"broker", 1, nullptr, 'b'},
                             {"ca", 1, nullptr, 'c'}, {"server-name", 1, nullptr, 's'}, {"token", 1, nullptr, 't'},
                             {"dbc", 1, nullptr, 'd'}, {"can", 1, nullptr, 'n'}, {"period-ms", 1, nullptr, 'm'},
-                            {"start", 1, nullptr, 'v'}, {"no-actuators", 0, nullptr, 'x'}, {"request", 0, nullptr, 'r'}, {"help", 0, nullptr, 'h'}, {}};
+                            {"start", 1, nullptr, 'v'}, {"no-actuators", 0, nullptr, 'x'}, {"request", 0, nullptr, 'r'}, {"watch", 0, nullptr, 'w'}, {"help", 0, nullptr, 'h'}, {}};
     for (int c; (c = getopt_long(argc, argv, "h", names, nullptr)) != -1;) {
         switch (c) {
             case 'p': o.port = optarg; break;
@@ -481,11 +494,12 @@ Options options(int argc, char** argv) {
             case 'v': o.start = optarg; break;
             case 'x': o.no_actuators = true; break;
             case 'r': o.request = true; break;
+            case 'w': o.watch = true; break;
             case 'h': usage(stdout); exit(0);
             default: usage(stderr); exit(2);
         }
     }
-    if (o.period_ms <= 0 || argc - optind != (o.request ? 3 : 0)) usage(stderr), exit(2);
+    if (o.period_ms <= 0 || (o.watch ? argc == optind : argc - optind != (o.request ? 3 : 0))) usage(stderr), exit(2);
     return o;
 }
 
@@ -615,7 +629,12 @@ int main(int argc, char** argv) {
     Options o = options(argc, argv);
     signal(SIGPIPE, SIG_IGN);
     try {
-        if (!o.request) return run(o);
+        if (!o.request && !o.watch) return run(o);
+        if (o.watch) {
+            Broker broker(o.broker, o.ca, o.server_name, o.token);
+            auto s = watch(broker, {argv + optind, argv + argc});
+            throw std::runtime_error("the Databroker ended it: " + s.error_message());
+        }
         Json::Value value;
         if (!parse(argv[optind + 2], value)) throw std::runtime_error("the value is not JSON");
         std::string api = argv[optind];
