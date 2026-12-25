@@ -1,12 +1,19 @@
 #!/bin/sh
 # ivx-bundle-list NAME THEIA QT FOLDER: writes FOLDER/bundle, the list of the .rpm files in it (see ivx-bundle).
+# The files are renamed to PACKAGE.rpm: Mender takes only letters, digits and .,_- in a payload's file names, and our versions have a +.
 set -eu
 [ $# = 4 ] || { echo "ivx-bundle-list NAME THEIA QT FOLDER" >&2; exit 2; }
 cd "$4"
 {
     printf 'name %s\ntheia %s\nqt %s\n' "$1" "$2" "$3"
     for f in *.rpm; do
-        printf 'package %s %s %s\n' "$(rpm -qp --qf '%{NAME} %{VERSION}-%{RELEASE}' "$f")" "$(sha256sum "$f" | cut -d' ' -f1)" "$f"
+        package=$(rpm -qp --qf '%{NAME}' "$f")
+        file=$(printf %s "$package" | tr -c 'A-Za-z0-9.,_-' _).rpm
+        if [ "$f" != "$file" ]; then
+            [ ! -e "$file" ] || { echo "ivx-bundle-list: $package is there twice" >&2; exit 1; }
+            mv "$f" "$file"
+        fi
+        printf 'package %s %s %s\n' "$(rpm -qp --qf '%{NAME} %{VERSION}-%{RELEASE}' "$file")" "$(sha256sum "$file" | cut -d' ' -f1)" "$file"
     done
 } > .bundle
 mv .bundle bundle

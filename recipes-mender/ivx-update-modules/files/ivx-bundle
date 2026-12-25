@@ -105,8 +105,13 @@ runs() {
     [ -z "$list" ] || systemctl restart $list || true           # each is looked at below, by its name
     bad=
     theia-tree reload || bad="$bad Theia's-tree"
+    rm -f "$AT"/.fails.*
+    for g in $(groups "$1"); do                      # each is watched for ten seconds: all at the same time
+        { theia-tree reload --check "$g" || : > "$AT/.fails.$g"; } &
+    done
+    wait
     for g in $(groups "$1"); do
-        theia-tree reload --check "$g" || bad="$bad $g"
+        [ ! -e "$AT/.fails.$g" ] || { bad="$bad $g"; rm -f "$AT/.fails.$g"; }
     done
     until=$((since + WAIT))
     for u in $list; do

@@ -14,8 +14,9 @@ import sys
 import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
-MODULE = (HERE.parent / "files/ivx-bundle").read_text()
-LIST = HERE.parent / "files/ivx-bundle-list"
+FILES = HERE.parents[1] / "recipes-mender/ivx-update-modules/files"
+MODULE = (FILES / "ivx-bundle").read_text()
+LIST = FILES / "ivx-bundle-list"
 
 PLAYED = {
     # A program says in its own file how it does: good, bad (does not run), flaps (starts again and again), dark (no Home).
@@ -321,7 +322,7 @@ def qt(car):
 
 def damaged(car):
     """a package that is damaged; one that rpm takes and that is not the listed one; a file more; a list with a path in it"""
-    for how in ("sed -i -E '/plugin-news/s/[0-9a-f]{64}/'$(printf %064d 0)/ files/bundle", "printf x >> files/ivx-plugin-news*", "touch files/more.rpm", "sed -i 's,ivx-plugin-news-2,../ivx-plugin-news-2,' files/bundle"):
+    for how in ("sed -i -E '/plugin-news/s/[0-9a-f]{64}/'$(printf %064d 0)/ files/bundle", "printf x >> files/ivx-plugin-news*", "touch files/more.rpm", "sed -i 's, ivx-plugin-news.rpm, ../ivx-plugin-news.rpm,' files/bundle"):
         car.sh("rm -rf /var/work; mkdir -p /var/work; cp -r /shop/bundles/2 /var/work/files; cd /var/work; " + how)
         assert not car.go_on() and "not whole" in car.said, how
         untouched(car)
@@ -422,7 +423,8 @@ CONTROLS = [
     ('[ "$(field "$NEW" "${one% *}")" = "$has" ] ||', "true ||", "theia"),
     ("sha256sum -c --quiet - >/dev/null 2>&1", "cat >/dev/null", "damaged"),
     ('[ -n "$now" ] && whole "$AT/$now" ||', '[ -n "$now" ] ||', "spoiled_way_back"),
-    ('theia-tree reload --check "$g" || bad="$bad $g"', "theia-tree reload --check \"$g\" || true", "does_not_run"),
+    ('theia-tree reload --check "$g" || : > "$AT/.fails.$g"', 'theia-tree reload --check "$g" || true', "does_not_run"),
+    ('[ ! -e "$AT/.fails.$g" ] || {', 'true || {', "does_not_run"),
     ("grep -q 'home shown'", "true", "does_not_run"),
     ('[ "$was" = "$(pids $list)" ] ||', "true ||", "does_not_run"),
     ('|| rpm -e --nodeps "$former_only" || return 1', "|| true", "new_plugin_back"),

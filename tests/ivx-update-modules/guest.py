@@ -1,0 +1,298 @@
+"""ivx-bundle in a guest of one's own: Mender's client, the image's rpm, systemd, Theia and the real packages; a power cut is one.
+
+    python3 guest.py IVX IMAGE.wic.vmdk PACKAGES RUN PORT --theia-state FILE [CASE...]
+
+IVX: a checkout of ivx (its emulator's library starts the guest). PACKAGES: the .rpm files of the bundle's packages as IMAGE has them.
+RUN, PORT: the guest's own folder and ssh port. The other bundles are made of the same packages (repack.py): new releases that ask for
+each other's exact build, one with a process that dies, one without a plugin.
+Until an image has them, the module, its unit, theia-state and the image's own bundle are laid into the guest here. A plugin of the
+image that is not among PACKAGES is taken out of the guest first. The guest asks no server for updates and has no key of Nina's.
+Needs docker with the image that has mender-artifact (TOOL), rpmbuild, qemu.
+"""
+import argparse
+import concurrent.futures
+import os
+import pathlib
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import repack  # noqa: E402
+
+FILES = HERE.parents[1] / "recipes-mender/ivx-update-modules/files"
+TOOL = "mendersoftware/create-artifact-worker:v4.1.5"
+AT = "/var/lib/ivx/bundles"
+DIES = b"#!/bin/sh\necho planted: this plugin dies\nexit 1\n"
+
+
+class Bundles:
+    def __init__(self, packages, out):
+        self.out, self.made = out, {}
+        self.old = {repack.ask(p, "%{NAME}"): p for p in packages.glob("*.rpm")}
+        self.theia = self.qt = None
+
+    def evr(self, name, release):
+        return f"{repack.ask(self.old[name], '%{VERSION}')}-{release}"
+
+    def make(self, name, release=None, without=(), replace=None):
+        """release None: the packages as they are."""
+        d = self.out / name
+        d.mkdir(parents=True)
+        parts = {n: p for n, p in self.old.items() if n not in without}
+        if release:
+            exact = {n: self.evr(n, release) for n in self.old}
+            with concurrent.futures.ThreadPoolExecutor(4) as pool:
+                list(pool.map(lambda n: repack.make(parts[n], d, release, exact, (replace or {}).get(n, {})), parts))
+        else:
+            for p in parts.values():
+                shutil.copy(p, d)
+        subprocess.run([str(FILES / "ivx-bundle-list"), name, self.theia, self.qt, str(d)], check=True, stderr=subprocess.DEVNULL)
+        self.made[name] = {n: self.evr(n, release) if release else repack.ask(p, "%{VERSION}-%{RELEASE}") for n, p in parts.items()}
+
+    def artifact(self, name, device):
+        d = self.out / name
+        args = ["write", "module-image", "-T", "ivx-bundle", "-n", name, "-t", device, "-o", f"/out/{name}.mender"]
+        for f in sorted(d.iterdir()):
+            args += ["-f", f"/out/{name}/{f.name}"]
+        subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{self.out}:/out", "--entrypoint",
+                        "mender-artifact", TOOL, *args], check=True, capture_output=True)
+        return self.out / f"{name}.mender"
+
+
+class Guest:
+    def __init__(self, ivx, image, run, port):
+        sys.path.insert(0, str(ivx / "integration/emu"))
+        from ivxemu import pki, vm
+        self.pki, self.run, self.port = pki, run, port
+        run.mkdir(parents=True, exist_ok=True)
+        mask = "".join(f" systemd.mask={u}" for u in ("mender-authd.service", "mender-updated.service"))
+        cfg = vm.VmConfig(image=str(image), kernel=str(image.parent / "bzImage-qemux86-64.bin"), run_dir=str(run), ssh_port=port, forwards={}, dial_ports={},
+                          flexgw_path=str(run / "gw.sock"), display="none", gpu="virtio-vga", audio="silent", name=f"ivx-bundle-{port}")
+        cfg.append += mask
+        self.vm = vm.Vm(cfg, lambda *event: None)
+
+    def ssh(self, command, timeout=300, data=None):
+        r = subprocess.run(["ssh", "-q", "-p", str(self.port), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "BatchMode=yes",
+                            "-o", "ConnectTimeout=5", "root@127.0.0.1", command], input=data, capture_output=True, timeout=timeout)
+        return r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace")
+
+    def must(self, command, **k):
+        code, out = self.ssh(command, **k)
+        assert code == 0, f"{command[:120]}: {code}: {out[-800:]}"
+        return out.strip()
+
+    def put(self, local, to, mode="644"):
+        self.must(f"mkdir -p $(dirname {to}) && cat > {to} && chmod {mode} {to}", data=pathlib.Path(local).read_bytes())
+
+    def wait(self, what, command, seconds=90):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            try:
+                if self.ssh(command, timeout=20)[0] == 0:
+                    return
+            except subprocess.TimeoutExpired:
+                pass
+            time.sleep(0.5)
+        raise AssertionError(f"not within {seconds} s: {what}")
+
+    def on(self, fresh=False):
+        self.vm.start(fresh=fresh)
+        self.wait("ssh", "true")
+
+    def cut(self):
+        """The power goes: what the guest had not written yet is lost."""
+        os.killpg(self.vm.proc.pid, signal.SIGKILL)
+        self.vm.proc.wait()
+
+    # What ivxemu.pki needs of a guest
+    def exec(self, command, check=False):
+        r = self.ssh(command)
+        assert not check or r[0] == 0, r[1]
+        return type("R", (), {"returncode": r[0], "stdout": r[1], "stderr": r[1]})
+
+    def put_file(self, path, data, mode="644"):
+        self.must(f"cat > {path} && chmod {mode} {path}", data=data)
+
+
+class Proof:
+    def __init__(self, guest, bundles):
+        self.g, self.b, self.now = guest, bundles, "image"
+
+    def prepare(self, theia_state):
+        g, b = self.g, self.b
+        g.on(fresh=True)
+        g.must("rm -f /var/lib/nina/.config/fsttm/gemini.key; systemctl restart nina-car-core")
+        g.pki.provision(g, pki_dir=g.run / "pki")
+        b.theia, b.qt = g.must("rpm -q --qf '%{VERSION}' theia-runtime"), g.must("rpm -q --qf '%{VERSION}' qtbase")
+        b.make("image")
+        b.make("good", "r1")
+        b.make("dies", "r2", replace={"ivx-plugin-feeds": {"/usr/libexec/ivx/feeds/feeds": DIES}})
+        b.make("less", "r3", without=["ivx-plugin-videos"])
+        b.make("next", "r4")
+        others = g.must("for d in /usr/share/ivx/plugins/*/; do rpm -qf --qf '%{NAME}\\n' ${d%/}; done | sort -u").split()
+        others = [p for p in others if p not in b.old]
+        if others:
+            g.must("rpm -e --nodeps " + " ".join(others))
+            print(f"      taken out of the guest: {len(others)} plugins of the image that are not among the packages")
+        has = self.has()
+        assert has == b.made["image"], f"the packages are not the image's: {has}"
+        g.put(FILES / "ivx-bundle", "/usr/share/mender/modules/v3/ivx-bundle", "755")
+        g.put(FILES / "ivx-bundle-resume.service", "/usr/lib/systemd/system/ivx-bundle-resume.service")
+        g.put(theia_state, "/opt/theia/bin/theia-state", "755")
+        g.must(f"mkdir -p {AT}/image && systemctl daemon-reload && systemctl enable ivx-bundle-resume")
+        tar = subprocess.run(["tar", "-C", str(b.out / "image"), "-c", "."], capture_output=True, check=True).stdout
+        g.must(f"tar -x -C {AT}/image && printf 'current image\\nformer -\\n' > {AT}/state && sync", data=tar)
+        device = g.must("cat /var/lib/mender/device_type /etc/mender/device_type /data/mender/device_type 2>/dev/null | sed -n 's/^device_type=//p' | head -1")
+        for name in ("good", "dies", "less", "next"):
+            g.put(b.artifact(name, device), f"/var/lib/bundle-test/{name}.mender")
+        self.car("parked")
+
+    def car(self, state):
+        self.g.must(f"sed -i 's/^car .*/car {state}/' /etc/ivx/vehicle-standin")
+        self.g.wait(f"State Management says {state}", f"[ \"$(/opt/theia/bin/theia-state)\" = {state.upper()} ]", 30)
+
+    def has(self):
+        out = self.g.must("rpm -q --qf '%{NAME} %{VERSION}-%{RELEASE}\\n' " + " ".join(sorted(self.b.old)) + " | grep -v 'is not installed'; true")
+        return dict(line.split() for line in out.splitlines())
+
+    def mender(self, name):
+        """mender-update install, as a person or the server's order does: the last lines and its exit code."""
+        t = time.monotonic()
+        code, out = self.g.ssh(f"mender-update install /var/lib/bundle-test/{name}.mender 2>&1", timeout=400)
+        print(f"      mender-update install {name}: {code}, {time.monotonic() - t:.0f} s")
+        return code, out
+
+    def is_whole(self, name):
+        """The guest has bundle `name` and no other, on the disk as rpm knows it, and all of it runs."""
+        has = self.has()
+        assert has == self.b.made[name], f"not {name}: " + str({k: v for k, v in has.items() if self.b.made[name].get(k) != v})
+        wrong = self.g.ssh("rpm -V --nomtime --noconfig " + " ".join(sorted(has)))[1].strip()
+        assert not wrong, f"the disk is not what rpm says: {wrong[:600]}"
+        self.g.wait("Home", "journalctl -b -u ivx-system-ui -o cat --no-pager | grep -q 'home shown' && systemctl is-active -q ivx-system-ui nina-car-core ivx-audiod")
+        pids = self.g.must("systemctl show -p MainPID ivx-system-ui nina-car-core ivx-audiod | sort")
+        for f in self.g.must("ls /usr/lib/theia/tree.d | grep '^ivx-'").split():
+            if any(f"/usr/lib/theia/tree.d/{f}" in repack.ask(self.b.old[p], "[%{FILENAMES}\\n]").splitlines() for p in has):
+                self.g.must(f"PATH=$PATH:/opt/theia/bin; theia-tree list | grep -q -w {f.removesuffix('.json')}")
+        time.sleep(6)
+        assert pids == self.g.must("systemctl show -p MainPID ivx-system-ui nina-car-core ivx-audiod | sort"), "a unit started again"
+
+    def state(self):
+        return self.g.must(f"cat {AT}/state; ls {AT}/mark 2>/dev/null; true").split()
+
+    # ---- the cases, one after the other in one guest
+
+    def good(self):
+        """a good bundle goes in, all of it runs, and the shell alone cannot go in after it"""
+        code, out = self.mender("good")
+        assert code == 0 and "good runs" in out, out[-1500:]
+        self.is_whole("good")
+        self.g.must("mender-update commit")
+        assert self.state() == ["current", "good", "former", "image"], self.state()
+        code, out = self.g.ssh(f"cd {AT}/image && rpm -U --test --oldpackage ivx-system-ui.rpm")
+        assert code and "is needed by (installed) ivx-plugin-" in out, out
+        self.now = "good"
+
+    def dies(self):
+        """a plugin that dies: Mender takes it back by itself, and the former one runs"""
+        code, out = self.mender("dies")
+        assert "does not run: ivx-feeds" in out and f"{self.now} runs again" in out, (code, out[-1500:])
+        self.is_whole(self.now)
+        assert self.state()[:2] == ["current", self.now] and len(self.state()) == 4, self.state()
+
+    def waits(self):
+        """ready: nothing begins; parked: it does. The plugin that this one lacks is switched off"""
+        self.car("ready")
+        self.g.must("systemd-run -q --unit e-install -p StandardOutput=file:/var/lib/bundle-test/said -p StandardError=inherit mender-update install /var/lib/bundle-test/less.mender")
+        time.sleep(15)
+        assert self.has() == self.b.made[self.now] and len(self.state()) == 4, "it began while the car was not parked"
+        self.g.must("systemctl is-active e-install")
+        self.car("parked")
+        self.g.wait("installed", "grep -q 'less runs' /var/lib/bundle-test/said", 200)
+        self.g.wait("Mender is done", "! systemctl is-active -q e-install", 60)
+        self.g.must("mender-update commit")
+        self.is_whole("less")
+        assert self.g.must(f"cat {AT}/off") == "videos Videos" and "ivx-videos" not in self.g.must("PATH=$PATH:/opt/theia/bin; theia-tree list")
+        self.now = "less"
+
+    def cut(self, when, seconds=0.0):
+        self.g.must("rm -f /var/lib/bundle-test/said; systemctl reset-failed e-cut 2>/dev/null; "
+                    "systemd-run -q --unit e-cut -p StandardOutput=file:/var/lib/bundle-test/said -p StandardError=inherit mender-update install /var/lib/bundle-test/next.mender")
+        self.g.must(f"for i in $(seq 3000); do {{ {when}; }} && exit 0; sleep 0.02; done; exit 1", timeout=200)     # watched in the guest: it is short
+        time.sleep(seconds)
+        half = self.g.ssh("rpm -qa --qf '%{NAME} %{RELEASE}\\n' 2>/dev/null | grep -c ' r4$'")[1].strip()
+        self.g.cut()
+        self.g.on()
+        self.g.wait("the car is up", "systemctl is-system-running | grep -q -e running -e degraded", 90)
+        print(f"      cut with {half} new packages in rpm's list; after the start: " + self.g.must("journalctl -b -u ivx-bundle-resume -o cat --no-pager | grep ivx-bundle: ; true"))
+        assert "mark" not in " ".join(self.state()), self.state()
+        self.is_whole(self.now)
+        code, out = self.g.ssh("mender-update rollback 2>&1")      # what Mender itself has of it, ended as it wants
+        print(f"      mender-update rollback: {code} {out.strip().splitlines()[-1:]}")
+        self.is_whole(self.now)
+
+    def cut_begun(self):
+        """the power goes when rpm begins"""
+        self.cut(f"[ -f {AT}/mark ]")
+
+    def cut_middle(self):
+        """the power goes in the middle of rpm's transaction"""
+        self.cut("n=$(rpm -qa --qf '%{RELEASE}\\n' 2>/dev/null | grep -c '^r4$'); [ $n -ge 4 ] && [ $n -le 11 ]")
+
+    def cut_after(self):
+        """the power goes while the new one is looked at"""
+        self.cut("[ $(rpm -qa --qf '%{RELEASE}\\n' | grep -c '^r4$') -ge 15 ] && ! pgrep -x rpm", 3)
+
+    def after(self):
+        """and the next one goes in; the plugin that was switched off is on again"""
+        code, out = self.mender("next")
+        assert code == 0 and "next runs" in out, out[-1500:]
+        self.g.must("mender-update commit")
+        self.is_whole("next")
+        assert self.g.must(f"cat {AT}/off") == ""
+
+
+CASES = ["good", "dies", "waits", "cut_begun", "cut_middle", "cut_after", "after"]
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("ivx", type=pathlib.Path)
+    p.add_argument("image", type=pathlib.Path)
+    p.add_argument("packages", type=pathlib.Path)
+    p.add_argument("run", type=pathlib.Path)
+    p.add_argument("port", type=int)
+    p.add_argument("--theia-state", required=True)
+    p.add_argument("--keep", action="store_true", help="the guest stays for a look")
+    p.add_argument("cases", nargs="*", default=CASES)
+    a = p.parse_intermixed_args()
+    assert a.port != 2272, "that is the owner's guest"
+    bad = 0
+    with tempfile.TemporaryDirectory(dir=a.run.parent) as t:
+        g = Guest(a.ivx, a.image, a.run, a.port)
+        proof = Proof(g, Bundles(a.packages, pathlib.Path(t)))
+        try:
+            begin = time.monotonic()
+            proof.prepare(a.theia_state)
+            print(f"ready after {time.monotonic() - begin:.0f} s", flush=True)
+            for c in a.cases or CASES:
+                try:
+                    getattr(proof, c)()
+                    print("PASS", c, "-", getattr(proof, c).__doc__, flush=True)
+                except (AssertionError, subprocess.TimeoutExpired) as e:
+                    bad += 1
+                    print("FAIL", c, "-", getattr(proof, c).__doc__, "\n     ", str(e)[:1800], flush=True)
+                    break
+        finally:
+            if not a.keep:
+                g.vm.stop()
+                (a.run / "disk.qcow2").unlink(missing_ok=True)
+    return bad
+
+
+if __name__ == "__main__":
+    sys.exit(main())
