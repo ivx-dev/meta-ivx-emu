@@ -13,6 +13,10 @@ IVX_DISPLAY_MODE = "1280x400@60"
 # The listing's commit comes here with the first one of ivx-dev/ivx-plugins.
 IVX_PLUGIN_INSTALL = "1"
 
+# The key of the vehicle's tokens stays in the image (root alone reads it), so that a bundle can bring a plugin with a new right
+# on the vehicle (ivx-bundle). Without it such a plugin needs a new image.
+IVX_VEHICLE_KEY_ON_UNIT = "1"
+
 # Room for software packages installed after the factory image (KB).
 IMAGE_ROOTFS_EXTRA_SPACE = "1048576"
 

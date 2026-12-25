@@ -51,3 +51,30 @@ ivx_theia_tree_check() {
     done
     bbnote "$out"
 }
+
+# The image's own bundle, which ivx-bundle goes back to when a later one is not good; without it nothing is installed in the car.
+# It is the very package files this image is made of: the shell, the audio service, her core and every plugin, which ask for each
+# other's exact build; and the played car and whose each of its domains is, for a plugin may bring a new signal.
+IVX_BUNDLE_LIST := "${@os.path.normpath(d.getVar('THISDIR') + '/../../recipes-mender/ivx-update-modules/files/ivx-bundle-list')}"
+do_rootfs[file-checksums] += "${IVX_BUNDLE_LIST}:True"
+ROOTFS_POSTPROCESS_COMMAND:append = " ivx_own_bundle;"
+ivx_own_bundle() {
+    ask="rpm --root ${IMAGE_ROOTFS} --dbpath ${localstatedir}/lib/rpm -q --qf"
+    to=${IMAGE_ROOTFS}${localstatedir}/lib/ivx/bundles
+    name=image-$(echo ${IMAGE_NAME} | sed 's/.*[^0-9]\([0-9]\{14\}\).*/\1/')
+    install -d $to/$name
+    for one in $($ask '%{NAME}/%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm\n' -a | grep -E '^(ivx-(audiod|system-ui|nina-view|vehicle-domains|vehicle-standin|plugin-[a-z-]*)|nina-car-[a-z]*)/' | grep -v '^ivx-plugin-tool/'); do
+        file=$(find ${WORKDIR}/oe-rootfs-repo/ -name "${one#*/}" | head -n 1)
+        [ -n "$file" ] || bbfatal "the image has $one and the build no file of it"
+        cp $file $to/$name/
+        chmod 0644 $to/$name/${one#*/}
+    done
+    sh ${IVX_BUNDLE_LIST} $name "$($ask '%{VERSION}' theia-runtime)" "$($ask '%{VERSION}' qtbase)" $to/$name || bbfatal "the image's own bundle has no list"
+    for d in ${IMAGE_ROOTFS}${datadir}/ivx/plugins/*/; do        # one that is not in it could not be laid again
+        p=$($ask '%{NAME}' -f ${datadir}/ivx/plugins/$(basename $d))
+        grep -q "^package $p " $to/$name/bundle || bbfatal "the plugin $(basename $d) ($p) is not in the image's own bundle"
+    done
+    printf 'current %s\nformer -\n' $name > $to/state
+    chown -R root:root ${IMAGE_ROOTFS}${localstatedir}/lib/ivx/bundles
+    bbnote "$(grep -c '^package ' $to/$name/bundle) packages in $name: $(du -sk $to/$name | cut -f1) KiB"
+}
