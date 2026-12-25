@@ -52,7 +52,7 @@ CUT = "if [ -e /var/play/%s ]; then rm /var/play/%s; kill -9 -1; fi"
 def package(out, name, version, how="good", needs="", files=()):
     """An .rpm with one program, which says how it does, and what a package of its kind has."""
     root = out / f"src-{name}-{version}"
-    files = {f"/usr/libexec/ivx/{f}": f"{version} {how}" for f in [name]} | {f: f"{version}" for f in files}
+    files = {f"/usr/libexec/ivx/{f}": f"{version} {how}" for f in [name]} | {f: version + ("\ntitle: The " + name.removeprefix("ivx-plugin-") if f.endswith("yaml") else "") for f in files}
     for f, text in files.items():
         (root / f[1:]).parent.mkdir(parents=True, exist_ok=True)
         (root / f[1:]).write_text(text + "\n")
@@ -236,12 +236,12 @@ def older(car):
 
 def off(car):
     d = car.at / "var/lib/ivx/bundles/off"
-    return d.read_text().split() if d.exists() else []
+    return d.read_text().splitlines() if d.exists() else []
 
 
 def lacks(car):
     """a plugin of the car that the bundle does not have: switched off, by its name, and on again when one has it"""
-    assert car.mender("less") and off(car) == ["radio"], off(car)
+    assert car.mender("less") and off(car) == ["radio The radio"], off(car)
     has = all_of("2")
     del has["radio"]
     assert car.has() == has and car.state() == (["bless", "b1"], False, ["b1", "bless"]), car.has()
@@ -277,10 +277,11 @@ def persons(car):
     """a plugin that a person installed: put aside whole, said, and back with the former bundle"""
     d = car.at / "var/lib/ivx/plugins"
     (d / "chess").mkdir()
-    (d / "chess/plugin.yaml").write_text("chess\n")
+    (d / "chess/plugin.yaml").write_text('name: chess\nview:\n  title: "Chess for two"  # a remark\n')
     assert not car.mender("3") and car.rolled == 0 and (d / "chess/plugin.yaml").exists() and off(car) == [], car.said
-    assert car.mender("2") and off(car) == ["chess"] and not (d / "chess").exists() and (d / ".off/chess/plugin.yaml").read_text() == "chess\n"
-    assert car.mender("more") and off(car) == ["chess"]
+    assert car.mender("2") and off(car) == ["chess Chess for two"] and not (d / "chess").exists() and "for two" in (d / ".off/chess/plugin.yaml").read_text()
+    assert car.mender("more") and off(car) == ["chess Chess for two"]
+    assert car.mender("less") and off(car) == ["chess Chess for two", "maps The maps", "radio The radio"], off(car)
 
 
 def persons_cut(car):
@@ -413,7 +414,7 @@ CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nin
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
     ('else lacks="$lacks $p"; fi', "fi", "alone"),
-    ('goes="$goes $was"', ":", "lacks"),
+    ('goes="$goes$(for w in $was; do titled "$PLUGINS/$w"; done)$LF"', ":", "lacks"),
     ('mv "$ADDED/$p" "$ADDED/.off/$p"', ":", "persons"),
     ("&& switch_on &&", "&&", "persons_cut"),
     ('parked || no "not', 'parked || say "not', "not_parked"),

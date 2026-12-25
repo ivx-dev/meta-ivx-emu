@@ -20,7 +20,8 @@
 #   /var/lib/ivx/bundles/NAME/     a bundle
 #   /var/lib/ivx/bundles/state     current NAME, former NAME (or -)
 #   /var/lib/ivx/bundles/mark      FORMER NEW: begun and not committed
-#   /var/lib/ivx/bundles/off       a line for each plugin that is switched off: its folder's name
+#   /var/lib/ivx/bundles/off       a line for each plugin that is switched off: NAME TITLE, its folder's
+#                                  name and the title of its plugin.yaml, or its name again
 #   /var/lib/ivx/plugins/.off/     those of them that a person installed; the shell and the installer do not look there
 #
 # Mender calls: ivx-bundle STATE [WORK]; the payload is in WORK/files, WORK/tmp stays between the states.
@@ -36,6 +37,10 @@ WAIT="${IVX_BUNDLE_WAIT_S:-60}"      # until all runs
 STABLE="${IVX_BUNDLE_STABLE_S:-10}"  # and then stays
 
 PARKED="${IVX_BUNDLE_PARKED_S:-10800}"  # how long it waits for the car to be parked; Mender ends a module after 4 h
+
+LF="
+"
+title=
 
 say() { echo "ivx-bundle: $*"; }
 no() { say "$*" >&2; exit 1; }
@@ -126,13 +131,20 @@ write() { printf '%b' "$2" > "$AT/$1.new" && sync && mv "$AT/$1.new" "$AT/$1" &&
 keep() { rm -rf "$AT/.kept"; [ ! -d "$KEPT" ] || { cp -a "$KEPT" "$AT/.kept.new" && sync && mv "$AT/.kept.new" "$AT/.kept"; }; }
 give_back() { [ ! -d "$AT/.kept" ] || { find "$KEPT" -mindepth 1 -delete; cp -a "$AT/.kept/." "$KEPT/"; }; }
 
-# Switches off the plugins of $1 (folders' names) and those that a person installed. What is moved is written down first.
+# NAME TITLE of the plugin whose folder is $1.
+titled() {
+    [ ! -f "$1/plugin.yaml" ] || title=$(sed -n 's/^ *title: *//p' "$1/plugin.yaml" | sed 's/ *#.*//; s/^"\(.*\)"$/\1/; q')
+    echo "$(basename "$1") ${title:-$(basename "$1")}"
+    title=
+}
+
+# Switches off the plugins of $1 (lines NAME TITLE) and those that a person installed. What is moved is written down first.
 switch_off() {
     : > "$AT/.moved"
     if [ -f "$AT/off" ]; then cp "$AT/off" "$AT/.off.former"; else : > "$AT/.off.former"; fi
-    gone="$1"
+    printf '%s' "$1" > "$AT/.off.gone"
     for d in "$ADDED"/*/; do
-        [ ! -d "$d" ] || { basename "$d" >> "$AT/.moved"; gone="$gone $(basename "$d")"; }
+        [ ! -d "$d" ] || { basename "$d" >> "$AT/.moved"; titled "${d%/}" >> "$AT/.off.gone"; }
     done
     sync
     while read -r p; do
@@ -140,11 +152,13 @@ switch_off() {
         rm -rf "$ADDED/.off/$p"
         mv "$ADDED/$p" "$ADDED/.off/$p"
     done < "$AT/.moved"
-    for p in $gone $(cat "$AT/.off.former"); do
-        [ -d "$PLUGINS/$p" ] || echo "$p"           # the bundle has one of this name: that one is on
-    done | sort -u > "$AT/off.new"
+    cat "$AT/.off.gone" "$AT/.off.former" | sort -u -k1,1 | while read -r p title; do
+        [ -d "$PLUGINS/$p" ] || echo "$p $title"    # the bundle has one of this name: that one is on
+    done > "$AT/off.new"
+    rm -f "$AT/.off.gone"
+    title=
     mv "$AT/off.new" "$AT/off"
-    [ ! -s "$AT/off" ] || say "switched off: $(tr '\n' ' ' < "$AT/off")"
+    [ ! -s "$AT/off" ] || say "switched off: $(cut -d' ' -f1 "$AT/off" | tr '\n' ' ')"
 }
 switch_on() {
     [ ! -f "$AT/.moved" ] || while read -r p; do
@@ -190,7 +204,7 @@ ArtifactInstall)
     for p in $(names "$AT/$now"); do
         names "$NEW" | grep -q -x -F -e "$p" && continue
         was=$(plugins_of "$AT/$now" "$p")
-        if [ -n "$was" ]; then goes="$goes $was"; else lacks="$lacks $p"; fi
+        if [ -n "$was" ]; then goes="$goes$(for w in $was; do titled "$PLUGINS/$w"; done)$LF"; else lacks="$lacks $p"; fi
     done
     for d in "$PLUGINS"/*/; do
         [ -d "$d" ] || continue
@@ -253,7 +267,7 @@ ArtifactRollback)
 Cleanup)
     [ ! -f "$AT/mark" ] || exit 0
     [ -d "$AT" ] || exit 0
-    rm -rf "$AT/.new" "$AT/.kept" "$AT/.kept.new" "$AT/.moved" "$AT/.off.former" "$AT/off.new"
+    rm -rf "$AT/.new" "$AT/.kept" "$AT/.kept.new" "$AT/.moved" "$AT/.off.former" "$AT/.off.gone" "$AT/off.new"
     for d in "$AT"/*/; do
         d=$(basename "$d")
         [ "$d" = "$(in_state current)" ] || [ "$d" = "$(in_state former)" ] || [ "$d" = '*' ] || rm -rf "${AT:?}/$d"
