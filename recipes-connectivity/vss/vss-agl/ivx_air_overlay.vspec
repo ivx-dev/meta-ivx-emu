@@ -1,0 +1,7 @@
+# The air of a place may come from two or three outlets at once: the standard's three words and what they make together.
+# The guest's car only: what a real vehicle says is its gateway's to define.
+Vehicle.Cabin.HVAC.Station.AirDistribution:
+  datatype: string
+  type: actuator
+  allowed: ['MIDDLE', 'DOWN', 'MIDDLE_DOWN', 'UP', 'UP_MIDDLE', 'UP_DOWN', 'UP_MIDDLE_DOWN']
+  description: Direction of airstream, one outlet or several together.
