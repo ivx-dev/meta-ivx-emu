@@ -1,0 +1,168 @@
+"""The stand-in on the build machine, with the Databroker itself: samples in one message, terms, refusals.
+
+    python3 host.py IVX-FLEXGW-SIM DATABROKER VSS.json
+
+The Python is one with grpcio and kuksa-client, as the emulator has.
+"""
+import base64
+import json
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import grpc
+from kuksa.val.v2 import types_pb2, val_pb2, val_pb2_grpc
+
+GATEWAY, BROKER, VSS = sys.argv[1:]
+AT = "Vehicle.CurrentLocation."
+
+
+def free():
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        return s.getsockname()[1]
+
+
+def wait(what, seconds=8):
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        if what():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+class Link:
+    def __init__(self, port):
+        assert wait(lambda: self._open(port)), "the stand-in does not listen"
+        self.lines = self.sock.makefile("r")
+        self.seq = 0
+
+    def _open(self, port):
+        try:
+            self.sock = socket.create_connection(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+
+    def ask(self, **message):
+        self.seq += 1
+        self.sock.sendall((json.dumps({**message, "seq": self.seq}) + "\n").encode())
+        for line in self.lines:
+            answer = json.loads(line)
+            if answer.get("seq") == self.seq:
+                assert answer["op"] != "error", answer
+                return answer
+
+
+def refused(link, _):
+    assert wait(lambda: link.ask(op="hello")["catalog"]["vss"] > 0)
+    air = "Vehicle.Cabin.HVAC.AmbientAirTemperature"
+    r = link.ask(op="vss", values={air: 21.5, "Vehicle.Speed": 50}, term_ms=1000)
+    assert list(r["accepted"]) == [air] and list(r["rejected"]) == ["Vehicle.Speed"] and list(r["vss"]) == [air], r
+    print("PASS one signal that is refused costs no other, and is not kept:", r["rejected"]["Vehicle.Speed"])
+
+
+def token(folder):
+    """A key of this run alone, and a token that may provide one signal."""
+    def ssl(*a, data=None):
+        return subprocess.run(["openssl", *a], input=data, check=True, capture_output=True).stdout
+
+    def text(b):
+        return base64.urlsafe_b64encode(b).rstrip(b"=")
+
+    ssl("genrsa", "-out", f"{folder}/key", "2048")
+    ssl("rsa", "-in", f"{folder}/key", "-pubout", "-out", f"{folder}/key.pub")
+    claims = {"sub": "test", "iss": "test", "aud": ["kuksa.val"], "iat": 1700000000, "exp": 4000000000,
+              "scope": "read provide:Vehicle.Cabin.HVAC.AmbientAirTemperature"}
+    body = text(b'{"typ":"JWT","alg":"RS256"}') + b"." + text(json.dumps(claims).encode())
+    Path(folder, "token").write_bytes(body + b"." + text(ssl("dgst", "-sha256", "-sign", f"{folder}/key", data=body)))
+
+
+def run(link, broker_port):
+    assert wait(lambda: link.ask(op="hello")["catalog"]["vss"] > 0)
+    stub = val_pb2_grpc.VALStub(grpc.insecure_channel(f"127.0.0.1:{broker_port}"))
+    paths = [AT + "Latitude", AT + "Longitude", "Vehicle.Speed"]
+    met, torn = [], []
+
+    def listen():
+        try:
+            for r in stub.Subscribe(val_pb2.SubscribeRequest(signal_paths=paths)):
+                v = {p: d.value for p, d in r.entries.items()}
+                if len(v) != 3:
+                    torn.append(sorted(v))
+                elif v[paths[0]].double != v[paths[1]].double or v[paths[0]].double != v[paths[2]].float:
+                    torn.append([v[paths[0]].double, v[paths[1]].double, v[paths[2]].float])
+                else:
+                    met.append(v[paths[0]].double)
+        except grpc.RpcError:
+            pass
+
+    threading.Thread(target=listen, daemon=True).start()
+    time.sleep(0.5)
+    met.clear(), torn.clear()
+    for n in range(1, 61):
+        r = link.ask(op="vss", values={p: n for p in paths}, term_ms=1000)
+        assert len(r["accepted"]) == 3, r
+        time.sleep(0.025)
+    assert wait(lambda: 60.0 in met) and set(met) >= set(map(float, range(1, 61))) and not torn, (len(met), torn[:5])
+    print(f"PASS 60 samples of three signals, {len(met)} messages, none with half of one")
+
+    def times(ps):
+        r = stub.GetValues(val_pb2.GetValuesRequest(signal_ids=[types_pb2.SignalID(path=p) for p in ps]))
+        return [(d.timestamp.seconds, d.timestamp.nanos) for d in r.data_points]
+
+    link.ask(op="vss", values={"Vehicle.Cabin.HVAC.AmbientAirTemperature": 21.5})
+    begin = time.monotonic()
+    link.ask(op="vss", values={p: 5 for p in paths}, term_ms=1000)
+    while time.monotonic() - begin < 2.5:  # set again and again: it outlives its term
+        link.ask(op="vss", values={p: 5 for p in paths}, term_ms=1000)
+        time.sleep(0.3)
+    a = times(paths)
+    time.sleep(0.3)
+    assert times(paths) != a
+    assert wait(lambda: not any(p in link.ask(op="get")["vss"] for p in paths), 2)
+    a, c = times(paths), times(["Vehicle.Cabin.HVAC.AmbientAirTemperature"])
+    time.sleep(0.5)
+    assert times(paths) == a and times(["Vehicle.Cabin.HVAC.AmbientAirTemperature"]) != c
+    print("PASS a value with a term is released when nobody sets it again; one without stays")
+
+    link.ask(op="vss", values={paths[2]: 7}, term_ms=300)
+    link.ask(op="vss", values={paths[2]: 8})
+    time.sleep(0.8)
+    assert link.ask(op="get")["vss"][paths[2]] == 8
+    link.ask(op="vss", values={paths[2]: 9}, term_ms=300)
+    link.ask(op="feed", on=False)
+    time.sleep(0.8)
+    assert paths[2] not in link.ask(op="get")["vss"]
+    link.ask(op="feed", on=True)
+    print("PASS set without a term it stays; a term ends also while the feed is off")
+
+    r = link.ask(op="vss", values={paths[0]: None, paths[1]: 1.25, "Vehicle.No": 1, AT + "GNSSReceiver.FixType": "WELL"}, term_ms=1000)
+    d = stub.GetValues(val_pb2.GetValuesRequest(signal_ids=[types_pb2.SignalID(path=p) for p in paths[:2]])).data_points
+    assert not d[0].HasField("value") and d[1].value.double == 1.25, d
+    assert r["unknown"] == ["Vehicle.No"] and list(r["rejected"]) == [AT + "GNSSReceiver.FixType"], r
+    print("PASS 'no value', an unknown signal and a word that is not allowed, beside one that is taken")
+
+
+def between(what, guard, token):
+    broker_port, port = free(), free()
+    children = []
+    try:
+        children.append(subprocess.Popen([BROKER, "--address", "127.0.0.1", "--port", str(broker_port), "--vss", VSS, "--insecure", *guard],
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        children.append(subprocess.Popen([GATEWAY, "--port", "", "--listen", f"127.0.0.1:{port}", "--broker", f"127.0.0.1:{broker_port}",
+                                          "--ca", "", "--dbc", "", "--token", token, "--no-actuators"]))
+        what(Link(port), broker_port)
+    finally:
+        for c in children:
+            c.kill()
+
+
+between(run, ["--disable-authorization"], "/dev/null")
+with tempfile.TemporaryDirectory() as folder:
+    token(folder)
+    between(refused, ["--jwt-public-key", f"{folder}/key.pub"], f"{folder}/token")

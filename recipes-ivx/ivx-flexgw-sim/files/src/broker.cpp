@@ -208,17 +208,27 @@ bool Broker::connect() {
     return true;
 }
 
-grpc::Status Broker::publish(const Connection& c, const std::string& path, const Json::Value& v) const {
+grpc::Status Broker::publish(const Connection& c, const Json::Value& values, std::map<std::string, std::string>& bad) const {
     grpc::ClientContext context;
     authorize(context);
     deadline(context, 2);
-    v2::PublishValueRequest ask;
-    ask.mutable_signal_id()->set_path(path);
-    // A data point without a value: the signal is lost, and its readers are told so.
-    if (!v.isNull()) to_value(c.leaves.at(path).datatype, v, ask.mutable_data_point()->mutable_value());
-    *ask.mutable_data_point()->mutable_timestamp() = google::protobuf::util::TimeUtil::GetCurrentTime();
-    v2::PublishValueResponse r;
-    return c.stub->PublishValue(&context, ask, &r);
+    v1::SetRequest ask;  // v2 has no such call that answers for each signal
+    const auto now = google::protobuf::util::TimeUtil::GetCurrentTime();
+    for (const auto& path : values.getMemberNames()) {
+        auto u = ask.add_updates();
+        u->mutable_entry()->set_path(path);
+        u->add_fields(v1::FIELD_VALUE);
+        // A data point without a value: the signal is lost, and its readers are told so.
+        auto point = u->mutable_entry()->mutable_value();
+        if (!values[path].isNull()) to_value(c.leaves.at(path).datatype, values[path], point);
+        *point->mutable_timestamp() = now;
+    }
+    v1::SetResponse r;
+    const auto s = v1::VAL::NewStub(c.channel)->Set(&context, ask, &r);
+    for (const auto& e : r.errors()) bad[e.path()] = e.error().message().empty() ? e.error().reason() : e.error().message();
+    if (s.ok() && bad.empty() && r.has_error() && r.error().code() >= 300)
+        for (const auto& path : values.getMemberNames()) bad[path] = r.error().message();
+    return s;
 }
 
 // ---- Events

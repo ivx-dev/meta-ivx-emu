@@ -39,7 +39,8 @@ public:
     void drop(const std::string& why);
     std::string error() const;
     void authorize(grpc::ClientContext& context) const;
-    grpc::Status publish(const Connection& c, const std::string& path, const Json::Value& v) const;
+    // All of them in one call: a reader of several gets them in one message. In `bad` the reason of each that was refused.
+    grpc::Status publish(const Connection& c, const Json::Value& values, std::map<std::string, std::string>& bad) const;
     const std::string addr;
 
 private:

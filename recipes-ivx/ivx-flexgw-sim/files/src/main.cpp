@@ -27,6 +27,9 @@
 //     {"op":"catalog","kind":"vss"}                        -> every VSS leaf the Databroker serves
 //     {"op":"vss","values":{"Vehicle.Speed":50}}           -> ack: accepted, unknown, rejected, clamped
 //                                                             a null is a lost signal: "no value"
+//     {"op":"vss","values":{...},"term_ms":2000}           -> the same, and released by itself when it is not set
+//                                                             again within that time: whoever sends it may die
+//     The values of one message reach the Databroker, and its readers, in one.
 //     {"op":"release","paths":["Vehicle.Speed"]}           -> stop publishing them (all: true for all;
 //                                                             can: true also stops the CAN route's frames)
 //     {"op":"actuators","provide":true,"echo":true}        -> claim the free actuators; follow requests
@@ -61,7 +64,7 @@ using namespace std::chrono_literals;
 
 namespace {
 const char* const PORT = "/dev/virtio-ports/org.ivx.flexgw.0";
-const int PROTOCOL = 2;
+const int PROTOCOL = 3;  // 3: term_ms
 
 bool parse(const std::string& text, Json::Value& out) {
     static const Json::CharReaderBuilder builder = [] {
@@ -99,11 +102,13 @@ public:
 
 private:
     Json::Value publish(const Json::Value& values);  // {path: error} for what the Databroker refused
-    Json::Value vss(const Json::Value& values);
+    Json::Value vss(const Json::Value& values, int term_ms = 0);
+    void expire();
     Json::Value catalog();
     bool echo_ = true, feed_ = true;
     Json::Value start_{Json::objectValue};
     Json::Value active_{Json::objectValue};   // path -> value: published every period until released
+    std::map<std::string, Clock::time_point> terms_;  // of those that are released by themselves
     Json::Value targets_{Json::objectValue};  // actuator -> the last requested value
     Json::UInt64 published_ = 0, errors_ = 0;
     std::string last_error_;
@@ -122,21 +127,20 @@ Json::Value Gateway::publish(const Json::Value& values) {
         return bad;
     }
     auto c = broker.now();
-    for (size_t i = 0; i < paths.size(); i++) {
-        if (!c->leaves.count(paths[i])) {  // the Databroker came back with another catalog
-            refuse(paths[i], "not in the catalog");
-            continue;
-        }
-        auto s = broker.publish(*c, paths[i], values[paths[i]]);
-        if (s.ok()) {
-            published_++;
-            continue;
-        }
-        refuse(paths[i], s.error_message());
-        if (s.error_code() == grpc::StatusCode::UNAVAILABLE || s.error_code() == grpc::StatusCode::UNAUTHENTICATED) {
+    Json::Value known(Json::objectValue);
+    for (const auto& p : paths) {
+        if (c->leaves.count(p)) known[p] = values[p];
+        else refuse(p, "not in the catalog");  // the Databroker came back with another one
+    }
+    if (!known.empty()) {
+        std::map<std::string, std::string> refused;
+        auto s = broker.publish(*c, known, refused);
+        if (!s.ok())
+            for (const auto& p : known.getMemberNames()) refused[p] = s.error_message();
+        for (const auto& [p, reason] : refused) refuse(p, reason);
+        published_ += known.size() - refused.size();
+        if (s.error_code() == grpc::StatusCode::UNAVAILABLE || s.error_code() == grpc::StatusCode::UNAUTHENTICATED)
             broker.drop(s.error_message());
-            while (++i < paths.size()) refuse(paths[i], "Databroker: " + broker.error());
-        }
     }
     if (!bad.empty()) {
         errors_ += bad.size();
@@ -145,7 +149,7 @@ Json::Value Gateway::publish(const Json::Value& values) {
     return bad;
 }
 
-Json::Value Gateway::vss(const Json::Value& values) {
+Json::Value Gateway::vss(const Json::Value& values, int term_ms) {
     Json::Value accepted(Json::objectValue), unknown(Json::arrayValue), rejected(Json::objectValue),
         clamped(Json::objectValue);
     bool connected = broker.connect();
@@ -178,6 +182,10 @@ Json::Value Gateway::vss(const Json::Value& values) {
         }
     }
     merge(active_, accepted);
+    for (const auto& p : accepted.getMemberNames()) {
+        if (term_ms > 0) terms_[p] = Clock::now() + std::chrono::milliseconds(term_ms);
+        else terms_.erase(p);
+    }
     Json::Value out;
     out["accepted"] = accepted;
     out["unknown"] = unknown;
@@ -198,11 +206,27 @@ Json::Value Gateway::on_actuate(const Json::Value& values) {
         Json::Value bad = publish(echoed);
         for (const auto& p : bad.getMemberNames()) echoed.removeMember(p);
         merge(active_, echoed);
+        for (const auto& p : echoed.getMemberNames()) terms_.erase(p);  // the car's own now
     }
     return echoed;
 }
 
+void Gateway::expire() {
+    size_t over = 0;
+    for (auto at = terms_.begin(); at != terms_.end();) {
+        if (at->second > Clock::now()) {
+            ++at;
+            continue;
+        }
+        active_.removeMember(at->first);
+        at = terms_.erase(at);
+        ++over;
+    }
+    if (over) log("nobody set " + std::to_string(over) + " values again within their term: released");  // no value here: it may be a place
+}
+
 void Gateway::cycle() {
+    expire();
     if (!feed_) return;
     if (!start_.empty() && broker.now()) {
         for (const auto& p : active_.getMemberNames()) start_.removeMember(p);  // what somebody has set meanwhile stays
@@ -310,10 +334,10 @@ Json::Value Gateway::handle(const Json::Value& req) {
             out["kind"] = kind;
             return out;
         } else if (op == "vss") {
-            merge(out, vss(values));
+            merge(out, vss(values, req.get("term_ms", 0).asInt()));
         } else if (op == "release") {
-            if (req["all"].asBool()) active_ = Json::Value(Json::objectValue);
-            else for (const auto& p : req["paths"]) active_.removeMember(p.asString());
+            if (req["all"].asBool()) active_ = Json::Value(Json::objectValue), terms_.clear();
+            else for (const auto& p : req["paths"]) active_.removeMember(p.asString()), terms_.erase(p.asString());
             if (req["can"].asBool() && can) can->clear();  // the CAN route's frames stop too
         } else if (op == "actuators") {
             if (req.isMember("echo")) echo_ = req["echo"].asBool();
