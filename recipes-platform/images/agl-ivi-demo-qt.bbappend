@@ -8,7 +8,7 @@ IMAGE_INSTALL:append = " qtgrpc qtgrpc-qmlplugins usbutils qtimageformats-plugin
 
 # Nina: her core with her rules, her view in the System UI, and a question typed on a shell. She
 # has no key: until one is put in she runs and does not talk.
-IMAGE_INSTALL:append = " nina-car-core nina-car nina-car-try"
+IMAGE_INSTALL:append = " nina-car-core ivx-nina-view nina-car-try"
 
 # For a test account, on the machine that builds: IVX_NINA_PROVISION is a folder like a person's ~/.config, set in the
 # build's local configuration alone. These names are taken from it and no other is looked at. No package, so that
