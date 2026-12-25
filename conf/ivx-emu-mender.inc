@@ -11,7 +11,7 @@ MENDER_FEATURES_DISABLE:append = " mender-image mender-image-uefi mender-grub me
 MENDER_SERVER_URL = "https://docker.mender.io"
 MENDER_DEVICE_TYPE = "ivx-emu"
 MENDER_ARTIFACT_NAME = "ivx-emu-base-0.1"
-IMAGE_INSTALL:append = " mender-server-certificate theia-rig ivx-update-modules"
+IMAGE_INSTALL:append = " mender-server-certificate theia-rig ivx-update-modules ivx-unit"
 # The Mender client polls fast in development.
 MENDER_UPDATE_POLL_INTERVAL_SECONDS = "60"
 MENDER_INVENTORY_POLL_INTERVAL_SECONDS = "300"

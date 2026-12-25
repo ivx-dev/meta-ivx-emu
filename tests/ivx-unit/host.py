@@ -1,0 +1,130 @@
+"""ivx-unit in a folder of its own, without root: what it lays, what it refuses, and a power cut at every step.
+
+    python3 host.py IVX        (a checkout of the repository ivx: its ivxemu.unit makes the packs)
+"""
+import io
+import os
+import pathlib
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent
+FILES = HERE.parents[1] / "recipes-ivx/ivx-unit/files"
+sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / "integration/emu"))
+from ivxemu import unit  # noqa: E402
+
+HOSTS = "127.0.0.1\tlocalhost\n10.0.2.2 docker.mender.io s3.docker.mender.io\n127.0.1.1 board\n"
+bad = 0
+
+
+def check(what, ok, more=""):
+    global bad
+    bad += not ok
+    print("PASS" if ok else "FAIL", what, "" if ok else more, flush=True)
+
+
+def root(t, name, pack):
+    r = t / name
+    for d in ("boot", "etc", "var/lib/mender", "var/lib/ivx"):
+        (r / d).mkdir(parents=True)
+    (r / "etc/hosts").write_text(HOSTS)
+    if pack is not None:
+        (r / "boot/ivx-unit.tar").write_bytes(pack)
+    return r
+
+
+def run(r, path=None):
+    env = dict(os.environ, IVX_UNIT_ROOT=str(r))
+    if path:
+        env["PATH"] = f"{path}:{env['PATH']}"
+    p = subprocess.run(["sh", str(FILES / "ivx-unit")], env=env, capture_output=True, text=True)
+    return p.returncode, p.stdout + p.stderr
+
+
+def tree(r):
+    return {str(p.relative_to(r)): (p.read_bytes(), stat.S_IMODE(p.stat().st_mode)) for p in r.rglob("*") if p.is_file()}
+
+
+def repack(pack, change, sums=True):
+    with tarfile.open(fileobj=io.BytesIO(pack)) as t:
+        files = {m.name: t.extractfile(m).read() for m in t if m.name != "sums"}
+        old = t.extractfile("sums").read()
+    change(files)
+    if sums:
+        return unit._tar(files)
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as t:
+        for n, b in {**files, "sums": old}.items():
+            i = tarfile.TarInfo(n)
+            i.size = len(b)
+            t.addfile(i, io.BytesIO(b))
+    return out.getvalue()
+
+
+with tempfile.TemporaryDirectory() as t:
+    t = pathlib.Path(t)
+    (t / "server.crt").write_text("a certificate\n")
+    make = lambda n: unit.make(n, "192.0.2.10", units=t / "units", pki_dir=t / "pki", server_crt=t / "server.crt")  # noqa: E731
+    ident, other = make("one"), make("two")
+    pack = (t / "units/one/ivx-unit.tar").read_bytes()
+
+    r = root(t, "good", pack)
+    code, said = run(r)
+    whole = tree(r)
+    want = {"etc/hosts": 0o644, "etc/theia/pki/ca.crt": 0o644, "etc/theia/pki/device.crt": 0o644, "etc/theia/pki/device.key": 0o640,
+            "var/lib/mender/device-id": 0o644, "var/lib/mender/mender-agent.pem": 0o600, "usr/local/share/ca-certificates/mender/server.crt": 0o444}
+    check("a pack is laid, with its modes, and is gone", code == 0 and {k: v[1] for k, v in whole.items()} == want, (code, said, {k: oct(v[1]) for k, v in whole.items()}))
+    check("the unit is the pack's", whole["var/lib/mender/device-id"][0].decode().strip() == ident)
+    check("no key is said", "PRIVATE" not in said and ident in said, said)
+    check("the server's name has the pack's address alone", whole["etc/hosts"][0].decode() ==
+          "127.0.0.1\tlocalhost\n127.0.1.1 board\n192.0.2.10 docker.mender.io s3.docker.mender.io\n", whole["etc/hosts"][0])
+    check("a second start changes nothing", run(r)[0] == 0 and tree(r) == whole)
+    (r / "boot/ivx-unit.tar").write_bytes(pack)
+    check("the same pack again: the same unit", run(r)[0] == 0 and tree(r) == whole)
+    (r / "boot/ivx-unit.tar").write_bytes((t / "units/two/ivx-unit.tar").read_bytes())
+    check("another pack: another unit", run(r)[0] == 0 and tree(r)["var/lib/mender/device-id"][0].decode().strip() == other)
+
+    r = root(t, "none", None)
+    code, said = run(r)
+    check("no pack: nothing is changed", code == 0 and list(tree(r)) == ["etc/hosts"], said)
+    hook = r / "usr/libexec/ivx/ivx-unit-fetch"
+    hook.parent.mkdir(parents=True)
+    hook.write_text(f"#!/bin/sh\ncp {t}/units/one/ivx-unit.tar $1\n")
+    hook.chmod(0o755)
+    code, said = run(r)
+    check("no pack, and a step that fetches one", code == 0 and (r / "var/lib/mender/device-id").read_text().strip() == ident, said)
+
+    def drop(f): f.pop("theia.key")
+    def more(f): f["authorized_keys"] = b"x"
+    def torn(f): f["mender.pem"] = f["mender.pem"][:-20]
+    def name(f): f["device-id"] = b"x; reboot\n"
+    def serv(f): f["server"] = b"192.0.2.10 docker.mender.io\n6.6.6.6 localhost\n"
+    for what, p in {"a file is missing": repack(pack, drop), "a file too many": repack(pack, more), "a torn key": repack(pack, torn, sums=False),
+                    "no device id": repack(pack, name), "two lines for the hosts": repack(pack, serv), "half a pack": pack[:len(pack) // 2], "no tar": b"x" * 4096}.items():
+        r = root(t, what.replace(" ", "-"), p)
+        code, said = run(r)
+        check(f"refused, nothing changed: {what}", code == 1 and set(tree(r)) == {"etc/hosts", "boot/ivx-unit.tar"} and tree(r)["etc/hosts"][0].decode() == HOSTS, (code, said, list(tree(r))))
+
+    # The power goes at the n-th file put in place (mv) or before the pack is removed (rm of it): the next start ends as the first test did.
+    real_mv, real_rm = shutil.which("mv"), shutil.which("rm")
+    seen = 0
+    for n in range(1, 30):
+        r, b = root(t, f"cut{n}", pack), t / f"bin{n}"
+        b.mkdir()
+        for tool, real in (("mv", real_mv), ("rm", real_rm)):
+            (b / tool).write_text(f"#!/bin/sh\nc=$(cat {b}/n 2>/dev/null || echo 0); c=$((c+1)); echo $c > {b}/n\n[ $c -lt {n} ] || {{ kill -9 $PPID; exit 1; }}\nexec {real} \"$@\"\n")
+            (b / tool).chmod(0o755)
+        if run(r, b)[0] == 0:
+            break
+        seen += 1
+        code, said = run(r)
+        left = {k: v for k, v in tree(r).items() if not k.endswith(".ivx-new") and not k.startswith("var/lib/ivx/unit.new")}
+        if code or left != whole or any(k.startswith("boot/") for k in tree(r)):
+            check(f"a power cut at step {n}", False, (code, said, sorted(left)))
+    check(f"a power cut at each of {seen} steps: the next start ends whole", seen >= 8)
+print("ALL GOOD" if not bad else f"{bad} FAILED")
+sys.exit(bool(bad))

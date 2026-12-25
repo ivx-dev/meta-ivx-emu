@@ -1,0 +1,85 @@
+#!/bin/sh
+# The unit's own identity, at its first start: it comes in a pack (one tar file, made by `python -m ivxemu.unit` of the repository
+# ivx), is put in place, and the pack goes. The image itself has no unit in it. A pack that is there always counts: a card written
+# again has the same one, and the unit is the same. A power cut before the pack is gone: the next start does all of it again.
+# No key is ever printed.
+set -eu
+umask 077
+export LC_ALL=C
+R=${IVX_UNIT_ROOT:-}                       # the tests' own root
+PACK=$R/boot/ivx-unit.tar
+ID=$R/var/lib/mender/device-id             # what Mender's identity script says of this unit; without it, its MAC
+W=$R/var/lib/ivx/unit.new
+OLD=$R/boot/ivx-unit.old                   # a pack that was taken: only to be removed
+KNOWN="device-id made mender.pem server server.crt theia-ca.crt theia.crt theia.key"
+
+no() { echo "ivx-unit: $*" >&2; exit 1; }
+
+# Where the pack comes from: the boot partition; else a step of its own, which puts one in the same place (the provisioning cable).
+fetch() {
+    [ -s "$PACK" ] && return 0
+    [ ! -s "$ID" ] && [ -x "$R/usr/libexec/ivx/ivx-unit-fetch" ] || return 1
+    "$R/usr/libexec/ivx/ivx-unit-fetch" "$PACK" && [ -s "$PACK" ]
+}
+
+# The keys go from the boot partition: written over first, as far as a card lets one.
+wipe() {
+    [ -e "$OLD" ] || return 0
+    dd if=/dev/zero of="$OLD" bs=1024 count=$((($(wc -c < "$OLD") + 1023) / 1024)) conv=notrunc 2>/dev/null
+    sync
+    rm -f "$OLD"
+    sync
+}
+
+lay() {     # file of the pack, its place, mode, group
+    mkdir -p "$(dirname "$R$2")"
+    rm -f "$R$2.ivx-new"
+    cp "$W/$1" "$R$2.ivx-new"
+    [ -n "$R" ] || chown "root:$4" "$2.ivx-new"
+    chmod "$3" "$R$2.ivx-new"
+    mv -f "$R$2.ivx-new" "$R$2"
+}
+
+wipe
+fetch || { echo "ivx-unit: no pack: this unit goes by its network address"; exit 0; }
+rm -rf "$W"
+mkdir -p "$W"
+trap 'rm -rf "$W"' EXIT
+tar -x -f "$PACK" -C "$W" --no-same-owner || no "the pack cannot be read"
+for f in $KNOWN sums; do [ -f "$W/$f" ] && [ ! -L "$W/$f" ] || no "the pack has no $f"; done
+[ "$(ls -A "$W" | wc -l)" = 9 ] || no "the pack has more than it should"
+[ "$(awk '{print $2}' "$W/sums" | sort | tr '\n' ' ')" = "$KNOWN " ] || no "the pack's sums are not of its files"
+(cd "$W" && sha256sum -c sums >/dev/null 2>&1) || no "the pack is not whole"
+id=$(cat "$W/device-id")
+echo "$id" | grep -qxE '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' || no "the pack's device id is none"
+made=$(cat "$W/made")
+echo "$made" | grep -qxE '[0-9]{10}' || no "the pack's time is none"
+grep -qxE '[0-9.]+( [a-z0-9.-]+)+' "$W/server" && [ "$(wc -l < "$W/server")" = 1 ] || no "the pack's server is none"
+
+# A board without a battery clock may be before its certificates' first day; the network's time comes later.
+[ "$(date +%s)" -ge "$made" ] || [ -n "$R" ] || date -s "@$made" >/dev/null
+
+lay theia.key /etc/theia/pki/device.key 640 theia
+lay theia-ca.crt /etc/theia/pki/ca.crt 644 theia
+lay theia.crt /etc/theia/pki/device.crt 644 theia
+lay mender.pem /var/lib/mender/mender-agent.pem 600 root
+# The server's name stays the image's; the pack says which address it has.
+cp "$R/etc/hosts" "$W/hosts"
+for n in $(cut -d' ' -f2- "$W/server"); do
+    awk -v n="$n" '{for (i = 2; i <= NF; i++) if ($i == n) next; print}' "$W/hosts" > "$W/hosts.2"
+    mv "$W/hosts.2" "$W/hosts"
+done
+cat "$W/server" >> "$W/hosts"
+lay hosts /etc/hosts 644 root
+CRT=/usr/local/share/ca-certificates/mender/server.crt
+if ! cmp -s "$W/server.crt" "$R$CRT"; then
+    lay server.crt "$CRT" 444 root
+    [ -n "$R" ] || update-ca-certificates >/dev/null 2>&1 || no "the server's certificate was not taken"
+fi
+lay device-id /var/lib/mender/device-id 644 root
+sync
+[ -n "$R" ] || ! command -v restorecon >/dev/null || restorecon -R /etc/theia/pki /var/lib/mender /etc/hosts 2>/dev/null || true
+mv -f "$PACK" "$OLD"       # from here on the pack is no pack any more, whatever happens
+sync
+wipe
+echo "ivx-unit: this unit is $id"

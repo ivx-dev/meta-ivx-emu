@@ -1,0 +1,17 @@
+#!/bin/sh
+# What names this unit to Mender's server: the device id of its pack (ivx-unit), as the ground station registers it; a unit that
+# had no pack goes by the address of its first network card, as Mender's own script does.
+set -ue
+if [ -s /var/lib/mender/device-id ]; then
+    echo "device_id=$(cat /var/lib/mender/device-id)"
+    exit 0
+fi
+min=65535 card=
+for d in /sys/class/net/*; do
+    [ "$(cat "$d/type" 2>/dev/null)" = 1 ] || continue
+    case $d in */dummy*) continue ;; esac
+    i=$(cat "$d/ifindex")
+    [ "$i" -ge "$min" ] || { min=$i; card=$d; }
+done
+[ -n "$card" ] || { echo "no suitable interfaces found" >&2; exit 1; }
+echo "mac=$(cat "$card/address")"

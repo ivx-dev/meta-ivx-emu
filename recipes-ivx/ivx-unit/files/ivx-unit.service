@@ -1,0 +1,16 @@
+[Unit]
+Description=IVX: the unit's own identity, from its pack
+# A pack is there, or what is left of one, or the unit has no identity yet
+ConditionPathExists=|/boot/ivx-unit.tar
+ConditionPathExists=|/boot/ivx-unit.old
+ConditionPathExists=|!/var/lib/mender/device-id
+RequiresMountsFor=/boot /var/lib/mender /var/lib/ivx
+Before=mender-authd.service mender-updated.service theia-supervisor.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/ivx/ivx-unit
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target
