@@ -12,7 +12,7 @@ THEIA_DIST ??= "${TOPDIR}/../theia-dist"
 THEIA_RELEASE ??= "runtime-0.3.3"
 
 SRC_URI = "file://theia-supervisor.service \
-           file://plugins.json \
+           file://tree.d \
            file://tipc.conf \
            file://${THEIA_DIST}/ota;subdir=dist \
            file://${THEIA_DIST}/manifest;subdir=dist"
@@ -36,16 +36,14 @@ do_install() {
     install -d $t/bin $t/config $t/releases $t/dbbackup
     install -m 0755 ${DIST}/ota/theia-run.sh $t/bin/theia-run
     install -m 0644 ${DIST}/manifest/master/config/*.json $t/config/
-    # IVX's plugins are children of the same supervisor, each in a group of its own that gives
-    # up alone (on_limit, Theia 520ed977 or later: an older one ends as a whole).
-    # memory_max_bytes, real memory (Theia 18eb9dde or later): 64 MiB for a plugin (ivx-controller, 24 December); after an
+    # IVX's plugins are children of the same supervisor, each a group in a file of its own beside Theia's tree (Theia
+    # 0.3.3 or later): an update of Theia brings a new executor.json and leaves these alone. Merged into executor.json, as
+    # they were, the first theia-swp made the usual way took all seven out (ivx, 25 December 2026).
+    # A group's name is no child's name: Theia refuses that file. A group gives up alone.
+    # memory_max_bytes, real memory: 64 MiB for a plugin (ivx-controller, 24 December); after an
     # hour of radio and news none had used 16. Our stand-ins: about four times what they used.
-    python3 - ${DIST}/manifest/master/config/executor.json ${S}/plugins.json $t/config/executor.json <<'EOF'
-import json, sys
-tree, plugins = (json.load(open(p)) for p in sys.argv[1:3])
-tree["children"] += plugins
-json.dump(tree, open(sys.argv[3], "w"), indent=2)
-EOF
+    install -d ${D}/usr/lib/theia/tree.d
+    install -m 0644 ${S}/tree.d/*.json ${D}/usr/lib/theia/tree.d/
     install -m 0644 ${DIST}/manifest/machines.json $t/config/machines.json
     # The installed tree is the first release (colony's stage-release).
     ln -s /opt/theia $t/releases/${THEIA_RELEASE}
@@ -65,7 +63,7 @@ EOF
     done
 }
 
-FILES:${PN} = "/opt/theia ${sysconfdir} ${systemd_system_unitdir} ${datadir}/mender/modules"
+FILES:${PN} = "/opt/theia /usr/lib/theia/tree.d ${sysconfdir} ${systemd_system_unitdir} ${datadir}/mender/modules"
 
 RDEPENDS:${PN} = "bash theia-runtime theia-services ivx-etcd etcd-cpp-apiv3 \
     kernel-module-tipc openssl-bin tar zstd ivx-plugin-web-radio \

@@ -1,0 +1,32 @@
+{
+  "name": "ivx-videos",
+  "version": "0.1.0",
+  "strategy": "one_for_one",
+  "max_restarts": 3,
+  "max_seconds": 5,
+  "on_limit": "stop_group",
+  "children": [
+    {
+      "name": "videos",
+      "type": "worker",
+      "restart": "permanent",
+      "shutdown": 1000,
+      "mem_limit_bytes": 1073741824,
+      "memory_max_bytes": 67108864,
+      "start_cmd": [
+        "/usr/libexec/ivx/videos/videos"
+      ],
+      "nodes": [
+        {
+          "name": "videos_plugin",
+          "reporting": true,
+          "tipc_type": "0xD0495301",
+          "tipc_instance": "17"
+        }
+      ],
+      "env": {
+        "THEIA_CONFIG": "/usr/libexec/ivx/videos/videos.json"
+      }
+    }
+  ]
+}

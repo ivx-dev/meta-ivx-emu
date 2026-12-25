@@ -1,0 +1,32 @@
+{
+  "name": "ivx-feeds",
+  "version": "0.1.0",
+  "strategy": "one_for_one",
+  "max_restarts": 3,
+  "max_seconds": 5,
+  "on_limit": "stop_group",
+  "children": [
+    {
+      "name": "feeds",
+      "type": "worker",
+      "restart": "permanent",
+      "shutdown": 1000,
+      "mem_limit_bytes": 1073741824,
+      "memory_max_bytes": 67108864,
+      "start_cmd": [
+        "/usr/libexec/ivx/feeds/feeds"
+      ],
+      "nodes": [
+        {
+          "name": "feeds_plugin",
+          "reporting": true,
+          "tipc_type": "0xD0495301",
+          "tipc_instance": "6"
+        }
+      ],
+      "env": {
+        "THEIA_CONFIG": "/usr/libexec/ivx/feeds/feeds.json"
+      }
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "name": "ivx-vehicle-standin",
+  "version": "0.1.0",
+  "strategy": "one_for_one",
+  "max_restarts": 3,
+  "max_seconds": 5,
+  "on_limit": "stop_group",
+  "children": [
+    {
+      "name": "vehicle_standin",
+      "type": "worker",
+      "restart": "permanent",
+      "shutdown": 1000,
+      "mem_limit_bytes": 1073741824,
+      "memory_max_bytes": 134217728,
+      "start_cmd": [
+        "/usr/libexec/ivx/vehicle-standin"
+      ],
+      "env": {
+        "IVX_VEHICLE_STANDIN": "/etc/ivx/vehicle-standin",
+        "IVX_VEHICLE_BROKER": "127.0.0.1:55555",
+        "IVX_VEHICLE_BROKER_CA": "/etc/kuksa-val/CA.pem",
+        "IVX_VEHICLE_BROKER_NAME": "localhost",
+        "IVX_VEHICLE_BROKER_TOKEN": "/etc/ivx/vehicle/ivx-vehicle-standin.token",
+        "IVX_VEHICLE_BROKER_ACTUATE": "/etc/ivx/vehicle/ivx-vehicle-gateway.token"
+      },
+      "nodes": [
+        {
+          "name": "vehicle_observer",
+          "reporting": true,
+          "tipc_type": "0xD0495201",
+          "tipc_instance": "0"
+        },
+        {
+          "name": "capability_gateway",
+          "reporting": true,
+          "tipc_type": "0xD0495202",
+          "tipc_instance": "0"
+        }
+      ]
+    }
+  ]
+}
