@@ -1,4 +1,4 @@
-SUMMARY = "Theia ARA platform services (com, per, sm, ucm, vucm, log, crypto, diag, ...)"
+SUMMARY = "Theia ARA platform services (com, per, sm, ucm, log, crypto, diag, ...)"
 DESCRIPTION = "The function cluster binaries the supervisor runs. com and per \
 link the image's grpc, protobuf and etcd-cpp-apiv3 (shared base-OS libraries)."
 
