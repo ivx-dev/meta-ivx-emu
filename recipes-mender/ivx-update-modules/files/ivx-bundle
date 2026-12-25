@@ -8,8 +8,8 @@
 #   qt 6.12.0
 #   package NAME VERSION-RELEASE SHA256 FILE
 #
-# A plugin is native code of one build with the shell, so nothing here keeps an old one alive: one that the bundle does not have is
-# switched off, and its name written into `off` for the shell to say so. What is for another Theia or Qt is refused. It begins only
+# A plugin is native code of one build with the shell, so nothing here keeps an old one alive: one that the bundle does not have goes,
+# and nobody is asked or told; what it kept stays. What is for another Theia or Qt is refused. It begins only
 # while the car is known to be parked (theia-state), and waits for that. All packages go in by one rpm transaction, then the units and
 # the plugins' groups start anew, and it is good only when all of them run.
 #
@@ -20,9 +20,13 @@
 #   /var/lib/ivx/bundles/NAME/     a bundle
 #   /var/lib/ivx/bundles/state     current NAME, former NAME (or -)
 #   /var/lib/ivx/bundles/mark      FORMER NEW: begun and not committed
-#   /var/lib/ivx/bundles/off       a line for each plugin that is switched off: NAME TITLE, its folder's
-#                                  name and the title of its plugin.yaml, or its name again
-#   /var/lib/ivx/plugins/.off/     those of them that a person installed; the shell and the installer do not look there
+#   /var/lib/ivx/plugins/.off/     plugins that a person installed, put aside until the new bundle is good, and then gone
+#
+# A plugin's rights on the vehicle come with it: its package has /etc/ivx/vehicle/NAME.scope, and here, as at the image's build
+# (meta-ivx, mint-vehicle-tokens), each becomes NAME.token, signed with the car's own key; the token of a plugin that is gone goes. The
+# fence is the ledger's (vehicle-domains, the bundle's own when it brings the package ivx-vehicle-domains, so that a new plugin comes with
+# its new domain; it holds mistakes, and who may lay a bundle is not its matter): a plugin may set only what is in a domain of its own, and read what is not another's alone.
+# A program that is no plugin sets nothing, unless the image gave it that. A car without the key gives no new right.
 #
 # Mender calls: ivx-bundle STATE [WORK]; the payload is in WORK/files, WORK/tmp stays between the states.
 set -eu
@@ -33,14 +37,12 @@ AT="${IVX_BUNDLES:-/var/lib/ivx/bundles}"
 PLUGINS=/usr/share/ivx/plugins
 ADDED=/var/lib/ivx/plugins
 KEPT=/var/lib/ivx-plugin-state
+KEY=/etc/kuksa-val/jwt.key
+DOMAINS=/usr/share/ivx/vehicle-domains
 WAIT="${IVX_BUNDLE_WAIT_S:-60}"      # until all runs
 STABLE="${IVX_BUNDLE_STABLE_S:-10}"  # and then stays
 
 PARKED="${IVX_BUNDLE_PARKED_S:-10800}"  # how long it waits for the car to be parked; Mender ends a module after 4 h
-
-LF="
-"
-title=
 
 say() { echo "ivx-bundle: $*"; }
 no() { say "$*" >&2; exit 1; }
@@ -76,17 +78,93 @@ plugins_of() {
     rpm -qpl "$1/$file" 2>/dev/null | sed -n "s,^$PLUGINS/\([^/]*\)\$,\1,p"
 }
 
-# What of the bundle in $1 asks the vehicle's broker for more than this car's tokens allow. The image's build made them with a key that
-# it threw away (meta-ivx, mint-vehicle-tokens), so a bundle cannot bring one: the program would run and be refused each time.
-asks_more() {
-    (cd "$1" && ls ./*.rpm) | while read -r f; do
-        rpm -qpl "$1/$f" 2>/dev/null | grep '^/etc/ivx/vehicle/[^/]*[.]scope$' | while read -r scope; do
-            wants=$(rpm2cpio "$1/$f" | cpio -i --quiet --to-stdout ".$scope" 2>/dev/null | sed 's/#.*//' | tr -s ' \t' '\n\n' | grep -v -e '^group:' -e '^$')
-            claims=$(cut -d. -f2 "${scope%.scope}.token" 2>/dev/null | tr '_-' '/+')
-            while [ $((${#claims} % 4)) != 0 ]; do claims="$claims="; done
-            has=$(printf %s "$claims" | base64 -d 2>/dev/null | sed -n 's/.*"scope": *"\([^"]*\)".*/\1/p' | tr ' ' '\n')
-            [ -n "$wants" ] && [ -n "$has" ] && ! echo "$wants" | grep -q -v -x -F -e "$has" || basename "$scope" .scope
+# The lists of rights in the bundle in $1: PACKAGE FILE NAME, of FILE's /etc/ivx/vehicle/NAME.scope. The words of one of them.
+lists() {
+    sed -n 's/^package \([^ ]*\) [^ ]* [^ ]* \(.*\)/\1 \2/p' "$1/bundle" | while read -r package file; do
+        rpm -qpl "$1/$file" 2>/dev/null | sed -n "s,^/etc/ivx/vehicle/\(.*\)[.]scope\$,$package $file \1,p"
+    done
+}
+words() { rpm2cpio "$1/$2" | cpio -i --quiet --to-stdout "./etc/ivx/vehicle/$3.scope" 2>/dev/null | sed 's/#.*//' | tr -s ' \t' '\n\n' | grep . | LC_ALL=C sort -u; }
+
+# What the token of name $1 says: its claims, and the scopes among them.
+claims() {
+    c=$(cut -d. -f2 "/etc/ivx/vehicle/$1.token" 2>/dev/null | tr '_-' '/+')
+    while [ $((${#c} % 4)) != 0 ]; do c="$c="; done
+    printf %s "$c" | base64 -d 2>/dev/null || true
+}
+allowed() { claims "$1" | sed -n 's/.*"scope": *"\([^"]*\)".*/\1/p'; }
+
+# The rights in the bundle in $1 that this car does not give: a line for each.
+not_given() {
+    all=$(lists "$1")
+    folders=$(for p in $(names "$1"); do plugins_of "$1" "$p"; done)
+    rows=
+    if [ -s "$KEY" ]; then
+        own=$(sed -n 's/^package ivx-vehicle-domains [^ ]* [^ ]* //p' "$1/bundle")
+        [ -z "$own" ] || rows=$(rpm2cpio "$1/$own" | cpio -i --quiet --to-stdout ".$DOMAINS" 2>/dev/null) || true
+        [ -n "$rows" ] || rows=$(cat "$DOMAINS" 2>/dev/null) || true
+    fi
+    echo "$all" | while read -r package file name; do
+        [ -n "$package" ] || continue
+        case "$name" in '' | *[!A-Za-z0-9_-]*) echo "$package: a list with a name that is none"; continue ;; esac
+        [ "$(echo "$all" | grep -c " $name\$")" = 1 ] || { echo "$name: two packages have it"; continue; }
+        ids=" "                                 # the plugins that it is; a folder that another package has too is nobody's
+        for id in $(plugins_of "$1" "$package"); do
+            [ "$(echo "$folders" | grep -c -x -F -e "$id")" != 1 ] || ids="$ids$id "
         done
+        was=                                    # what the car gave to this same package before, it has
+        [ "$(rpm -qf --qf '%{NAME}' "/etc/ivx/vehicle/$name.scope" 2>/dev/null)" != "$package" ] || was=$(allowed "$name")
+        list=$(words "$1" "$file" "$name") || true
+        echo "$list" | grep -v '^group:' | grep -q . || echo "$name: it is empty"
+        group=$(echo "$list" | sed -n 's/^group://p')
+        [ "$(echo "$list" | grep -c '^group:')" -le 1 ] || echo "$name: more than one group"
+        [ -z "$group" ] || cut -d: -f1 /etc/group | grep -q -x -F -e "$group" || echo "$name: no group $group"
+        { echo "$rows"; echo =; echo "$list"; } | awk -v name="$name" -v ids="$ids" -v was=" $was " '
+            function within(a, b) { return a == b || index(a, b ".") == 1 }
+            !words { if ($1 == "=") words = 1; else if ($1 == "sets" || $1 == "reads") { n++; how[n] = $1; domain[n] = $2; owner[n] = $3 }; next }
+            $0 == "" || /^group:/ || index(was, " " $0 " ") { next }
+            {
+                good = n && $0 ~ /^(read|actuate):[A-Z][A-Za-z0-9]*([.][A-Z][A-Za-z0-9]*)*([.][*])?$/
+                path = $0; sub(/^[a-z]*:/, "", path); sub(/[.][*]$/, "", path)
+                if ($0 ~ /^actuate/) {
+                    mine = 0
+                    for (i = 1; i <= n; i++) if (how[i] == "sets" && within(path, domain[i]) && index(ids, " " owner[i] " ")) mine = 1
+                    good = good && mine
+                } else
+                    for (i = 1; i <= n; i++)
+                        if (how[i] == "reads" && (within(path, domain[i]) || within(domain[i], path)) && !index(ids, " " owner[i] " ")) good = 0
+                if (!good) print name ": " $0
+            }'
+    done
+}
+
+# A token for each list of rights of the bundle in $1; those that only $2 has go. Without the key all stay as they are.
+b64() { openssl base64 -A | tr '+/' '-_' | tr -d =; }
+tokens() {
+    [ -s "$KEY" ] || return 0
+    now=$(date +%s)                             # a car may not know the time yet: never before the token that it has
+    for one in /etc/ivx/vehicle/*.token; do
+        one=$(claims "$(basename "$one" .token)" | sed -n 's/.*"iat": *\([0-9]*\).*/\1/p')
+        [ "${one:-0}" -le "$now" ] || now=$one
+    done
+    all=$(lists "$1")
+    echo "$all" | while read -r package file name; do
+        [ -n "$package" ] || continue
+        list=$(words "$1" "$file" "$name")
+        group=$(echo "$list" | sed -n 's/^group://p')
+        scope=$(echo "$list" | grep -v '^group:' | tr '\n' ' ')
+        body=$(printf '{"alg":"RS256","typ":"JWT"}' | b64).$(printf '{"sub":"%s","iss":"ivx-bundle %s","aud":["kuksa.val"],"iat":%s,"exp":%s,"scope":"%s"}' \
+            "$name" "$(field "$1" name)" "$now" $((now + 15 * 31556952)) "${scope% }" | b64)
+        signed=$(printf %s "$body" | openssl dgst -sha256 -sign "$KEY" | b64)
+        [ -n "$signed" ] || { say "no token for $name" >&2; exit 1; }
+        new=/etc/ivx/vehicle/.new
+        (umask 077; : > $new && chmod 0600 $new && printf %s "$body.$signed" > $new) || exit 1
+        if [ -n "$group" ]; then chgrp "$group" $new && chmod 0640 $new || exit 1; else chgrp 0 $new || exit 1; fi
+        mv $new "/etc/ivx/vehicle/$name.token" || exit 1
+        rm -f /etc/ivx/vehicle/"$name".scope
+    done || return 1
+    [ -z "${2:-}" ] || [ ! -f "$2/bundle" ] || for one in $(lists "$2" | cut -d' ' -f3); do
+        echo "$all" | grep -q " $one\$" || rm -f /etc/ivx/vehicle/"$one".token
     done
 }
 
@@ -103,6 +181,7 @@ lay() {
         done
     fi
     (cd "$1" && rpm -U --oldpackage --replacepkgs --replacefiles ./*.rpm) || return 1
+    tokens "$1" "${2:-}" || return 1
     sync
 }
 
@@ -150,20 +229,11 @@ write() { printf '%b' "$2" > "$AT/$1.new" && sync && mv "$AT/$1.new" "$AT/$1" &&
 keep() { rm -rf "$AT/.kept"; [ ! -d "$KEPT" ] || { cp -a "$KEPT" "$AT/.kept.new" && sync && mv "$AT/.kept.new" "$AT/.kept"; }; }
 give_back() { [ ! -d "$AT/.kept" ] || { find "$KEPT" -mindepth 1 -delete; cp -a "$AT/.kept/." "$KEPT/"; }; }
 
-# NAME TITLE of the plugin whose folder is $1.
-titled() {
-    [ ! -f "$1/plugin.yaml" ] || title=$(sed -n 's/^ *title: *//p' "$1/plugin.yaml" | sed 's/ *#.*//; s/^"\(.*\)"$/\1/; q')
-    echo "$(basename "$1") ${title:-$(basename "$1")}"
-    title=
-}
-
-# Switches off the plugins of $1 (lines NAME TITLE) and those that a person installed. What is moved is written down first.
-switch_off() {
+# Puts the plugins aside that a person installed: they are of another build. What is moved is written down first.
+put_aside() {
     : > "$AT/.moved"
-    if [ -f "$AT/off" ]; then cp "$AT/off" "$AT/.off.former"; else : > "$AT/.off.former"; fi
-    printf '%s' "$1" > "$AT/.off.gone"
     for d in "$ADDED"/*/; do
-        [ ! -d "$d" ] || { basename "$d" >> "$AT/.moved"; titled "${d%/}" >> "$AT/.off.gone"; }
+        [ ! -d "$d" ] || basename "$d" >> "$AT/.moved"
     done
     sync
     while read -r p; do
@@ -171,19 +241,11 @@ switch_off() {
         rm -rf "$ADDED/.off/$p"
         mv "$ADDED/$p" "$ADDED/.off/$p"
     done < "$AT/.moved"
-    cat "$AT/.off.gone" "$AT/.off.former" | sort -u -k1,1 | while read -r p title; do
-        [ -d "$PLUGINS/$p" ] || echo "$p $title"    # the bundle has one of this name: that one is on
-    done > "$AT/off.new"
-    rm -f "$AT/.off.gone"
-    title=
-    mv "$AT/off.new" "$AT/off"
-    [ ! -s "$AT/off" ] || say "switched off: $(cut -d' ' -f1 "$AT/off" | tr '\n' ' ')"
 }
-switch_on() {
+put_back() {
     [ ! -f "$AT/.moved" ] || while read -r p; do
         [ ! -d "$ADDED/.off/$p" ] || [ -d "$ADDED/$p" ] || mv "$ADDED/.off/$p" "$ADDED/$p"
     done < "$AT/.moved"
-    [ ! -f "$AT/.off.former" ] || cp "$AT/.off.former" "$AT/off"
 }
 
 # Until the car is known to be parked. Ready, driving, no answer: not now.
@@ -198,7 +260,7 @@ parked() {
 # The former bundle in place of the new one. Can be cut and done again at any place.
 back() {
     say "laying $1 again"
-    whole "$AT/$1" && lay "$AT/$1" "$AT/$2" && give_back && switch_on && write state "current $1\nformer -\n" && rm -f "$AT/mark" && sync
+    whole "$AT/$1" && lay "$AT/$1" "$AT/$2" && give_back && put_back && write state "current $1\nformer -\n" && rm -f "$AT/mark" && sync
 }
 
 case "$STATE" in
@@ -219,11 +281,10 @@ ArtifactInstall)
     done
     # Everything of the car's own bundle gets its new version, or was a plugin and goes. A plugin that came in another way than by a
     # bundle or the installer could not be laid again by the way back.
-    lacks= goes=
+    lacks=
     for p in $(names "$AT/$now"); do
         names "$NEW" | grep -q -x -F -e "$p" && continue
-        was=$(plugins_of "$AT/$now" "$p")
-        if [ -n "$was" ]; then goes="$goes$(for w in $was; do titled "$PLUGINS/$w"; done)$LF"; else lacks="$lacks $p"; fi
+        [ -n "$(plugins_of "$AT/$now" "$p")" ] || lacks="$lacks $p"
     done
     for d in "$PLUGINS"/*/; do
         [ -d "$d" ] || continue
@@ -231,8 +292,8 @@ ArtifactInstall)
         names "$NEW" | grep -q -x -F -e "$p" || names "$AT/$now" | grep -q -x -F -e "$p" || lacks="$lacks $p"
     done
     [ -z "$lacks" ] || no "refused: no new version of$(echo "$lacks" | tr ' ' '\n' | sort -u | tr '\n' ' ')"
-    more=$(asks_more "$NEW" | tr '\n' ' ')
-    [ -z "$more" ] || no "refused: it asks for more of the vehicle than this car's image allows ($more): that comes with a whole image"
+    more=$(not_given "$NEW" | tr '\n' ';')
+    [ -z "$more" ] || no "refused: rights on the vehicle that are not its own, or new ones on a car without the key: $more"
     need=$(du -sk "$NEW" | cut -f1)
     free=$(df -Pk "$AT" | awk 'NR == 2 { print $4 }')
     [ "$free" -gt $((need * 2 + 10240)) ] || no "refused: $free KiB are free, twice $need and ten thousand are wanted"
@@ -255,7 +316,7 @@ ArtifactInstall)
     : > "$WORK/tmp/begun"
     write mark "$now $name\n"
     lay "$AT/$name" "$AT/$now" || no "$name: rpm did not get to its end"
-    switch_off "$goes"
+    put_aside
     runs "$AT/$name" || no "$name is not good"
     say "$name runs"
     ;;
@@ -263,7 +324,7 @@ ArtifactInstall)
 ArtifactCommit)
     read -r former name < "$AT/mark" || no "nothing was begun"
     write state "current $name\nformer $former\n"
-    rm -f "$AT/mark" "$AT/.moved" "$AT/.off.former"
+    rm -f "$AT/mark" "$AT/.moved"
     sync
     ;;
 
@@ -288,7 +349,8 @@ ArtifactRollback)
 Cleanup)
     [ ! -f "$AT/mark" ] || exit 0
     [ -d "$AT" ] || exit 0
-    rm -rf "$AT/.new" "$AT/.kept" "$AT/.kept.new" "$AT/.moved" "$AT/.off.former" "$AT/.off.gone" "$AT/off.new"
+    rm -rf /var/lib/ivx/plugins/.off
+    rm -rf "$AT/.new" "$AT/.kept" "$AT/.kept.new" "$AT/.moved"
     for d in "$AT"/*/; do
         d=$(basename "$d")
         [ "$d" = "$(in_state current)" ] || [ "$d" = "$(in_state former)" ] || [ "$d" = '*' ] || rm -rf "${AT:?}/$d"

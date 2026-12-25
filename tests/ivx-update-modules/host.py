@@ -2,6 +2,7 @@
 
     python3 host.py            every case; then each rule taken away in turn, and its case must fail
     python3 host.py CASE       one, with what the module said
+    IVX=<ivx checkout>         vehicle-domains too, against the ledger there
 
 Needs bwrap, rpm and rpmbuild. A power cut is kill -9 of all that runs there, out of a package's own scriptlet: what the disk had not
 written yet is not lost by that, as it would be in a car.
@@ -9,6 +10,7 @@ written yet is not lost by that, as it would be in a car.
 import base64
 import concurrent.futures
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -19,6 +21,12 @@ HERE = pathlib.Path(__file__).resolve().parent
 FILES = HERE.parents[1] / "recipes-mender/ivx-update-modules/files"
 MODULE = (FILES / "ivx-bundle").read_text()
 LIST = FILES / "ivx-bundle-list"
+# The rights that the news have in each version, and whose the played car's domains are.
+RIGHTS = "group:theia read:Vehicle.Speed actuate:Vehicle.Cabin.News.A"
+DOMAINS = "# played\nsets Vehicle.Cabin.News news\nsets Vehicle.Cabin.Radio radio\nreads Vehicle.Place maps\n"
+WIDER = "# more\ngroup:theia\nread:Vehicle.Speed read:Vehicle.Cabin.*\nactuate:Vehicle.Cabin.News.A # and\nactuate:Vehicle.Cabin.News.B\n"
+WRONG = {"others": "actuate:Vehicle.Cabin.Radio.A", "nobodys": "actuate:Vehicle.Cabin.Newspaper", "above": "actuate:Vehicle.Cabin.*", "place": "read:Vehicle.Place.Latitude",
+         "aboveplace": "read:Vehicle.*", "hidden": "read:Vehicle.*.Latitude", "all": "read", "provides": "provide:Vehicle.Cabin.News.A", "quote": 'read:Vehicle.A","x":"', "nogroup": "group:others read:Vehicle.A", "empty": "# none"}
 
 PLAYED = {
     # A program says in its own file how it does: good, bad (does not run), flaps (starts again and again), dark (no Home).
@@ -89,7 +97,7 @@ class Shop:
 
     def __init__(self, out):
         self.out = out
-        for d in (out, out / "same", out / "wider"):
+        for d in (out, *(out / k for k in ("wider", "core", *WRONG))):
             (d / "rpms/noarch").mkdir(parents=True)      # or two rpmbuilds make it at once, and one fails
         jobs = {}
         with concurrent.futures.ThreadPoolExecutor(6) as pool:
@@ -99,11 +107,13 @@ class Shop:
                 jobs["ui" + v] = pool.submit(package, out, "ivx-system-ui", v, ui, "", [unit("ivx-system-ui")])
                 jobs["core" + v] = pool.submit(package, out, "nina-car-core", v, core, "", [unit("nina-car-core")])
                 jobs["radio" + v] = pool.submit(plugin, out, "radio", v, radio)
-                jobs["news" + v] = pool.submit(plugin, out, "news", v)
+                jobs["news" + v] = pool.submit(plugin, out, "news", v, "good", ("/etc/ivx/vehicle/news.scope", RIGHTS.replace(" ", "\n")))
             jobs["maps3"] = pool.submit(plugin, out, "maps", "3")
             jobs["maps2"] = pool.submit(plugin, out, "maps", "2")
-            for k, scope in (("same", "# as ever\ngroup:theia\nread:Vehicle.Speed\nactuate:Vehicle.Cabin.A # and\n"), ("wider", "read:Vehicle.Speed read:Vehicle.Cabin.B\n")):
+            for k, scope in {"wider": WIDER, **WRONG}.items():
                 jobs["news" + k] = pool.submit(plugin, out / k, "news", "2", "good", ("/etc/ivx/vehicle/news.scope", scope))
+            jobs["domains"] = pool.submit(package, out, "ivx-vehicle-domains", "2", "good", "", [("/usr/share/ivx/vehicle-domains", DOMAINS + "sets Vehicle.Cabin.Newspaper news")])
+            jobs["corescope"] = pool.submit(package, out / "core", "nina-car-core", "2", "good", "", [unit("nina-car-core"), ("/etc/ivx/vehicle/core.scope", "actuate:Vehicle.Cabin.News.A")])
             jobs["theia"] = pool.submit(package, out, "theia-runtime", "0.3.3")
             jobs["qt"] = pool.submit(package, out, "qtbase", "6.12.0")
             self.rpm = {k: j.result() for k, j in jobs.items()}
@@ -116,8 +126,13 @@ class Shop:
         self.bundle("lessbad", "ui4", "core4", "news4")
         self.bundle("alone", "ui2")
         self.bundle("mixed", "ui2", "core2", "radio1", "news2")
-        self.bundle("same", "ui2", "core2", "radio2", "newssame")
-        self.bundle("wider", "ui2", "core2", "radio2", "newswider")
+        for k in ("wider", *WRONG):
+            self.bundle(k, "ui2", "core2", "radio2", "news" + k)
+        self.bundle("nonews", "ui2", "core2", "radio2")
+        self.bundle("domains", "ui2", "core2", "radio2", "newsnobodys", "domains")
+        self.bundle("corescope", "ui2", "corescope", "radio2", "news2")
+        for a in (["genrsa", "-out", "key", "2048"], ["rsa", "-in", "key", "-pubout", "-out", "public"]):
+            subprocess.run(["openssl", *a], cwd=out, check=True, capture_output=True)
         self.bundle("othertheia", "ui2", "core2", "radio2", "news2", theia="0.4.0")
         self.bundle("otherqt", "ui2", "core2", "radio2", "news2", qt="6.13.0")
 
@@ -135,16 +150,21 @@ class Car:
     def __init__(self, shop, module, at, own_bundle=True):
         self.shop, self.at, self.said = shop, at, ""
         for d in ("libexec/ivx", "share-ivx/plugins", "theia/tree.d", "system", "var/play", "var/lib/ivx/bundles", "var/lib/ivx/plugins",
-                  "var/lib/ivx-plugin-state/radio", "var/root", "bin", "etc/vehicle"):
+                  "var/lib/ivx-plugin-state/radio", "var/root", "bin", "etc/vehicle", "kuksa"):
             (at / d).mkdir(parents=True)
         for name, text in {**PLAYED, "ivx-bundle": module}.items():
             (at / "bin" / name).write_text(text)
             (at / "bin" / name).chmod(0o755)
         (at / "var/lib/ivx-plugin-state/radio/station").write_text("one\n")
         (at / "var/play/car").write_text("PARKED\n")
+        (at / "group").write_text("root:x:0:\ntheia:x:0:\n")
+        (at / "share-ivx/vehicle-domains").write_text(DOMAINS)
+        shutil.copy(shop.out / "key", at / "kuksa/jwt.key")
         self.sh("rpm -U /shop/rpms/noarch/theia-runtime-0.3.3-r0.noarch.rpm /shop/rpms/noarch/qtbase-6.12.0-r0.noarch.rpm /shop/bundles/1/*.rpm")
         self.sh("systemctl restart ivx-system-ui.service nina-car-core.service")
         assert self.has() == all_of("1"), "the played car was not made: " + self.said
+        (at / "etc/vehicle/news.scope").unlink()          # as the image's build leaves it
+        self.token("news", RIGHTS.removeprefix("group:theia "))
         if own_bundle:
             self.sh("cp -r /shop/bundles/1 /var/lib/ivx/bundles/b1; printf 'current b1\\nformer -\\n' > /var/lib/ivx/bundles/state")
         self.said = ""
@@ -157,7 +177,7 @@ class Car:
                             "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
                             "--symlink", "usr/sbin", "/sbin", "--ro-bind", "/etc/alternatives", "/etc/alternatives",
                             "--bind", f"{a}/libexec", "/usr/libexec", "--bind", f"{a}/share-ivx", "/usr/share/ivx", "--bind", f"{a}/theia", "/usr/lib/theia",
-                            "--bind", f"{a}/system", "/usr/lib/systemd/system", "--bind", f"{a}/var", "/var", "--bind", f"{a}/etc", "/etc/ivx", "--ro-bind", str(self.shop.out), "/shop",
+                            "--bind", f"{a}/system", "/usr/lib/systemd/system", "--bind", f"{a}/var", "/var", "--bind", f"{a}/etc", "/etc/ivx", "--ro-bind", f"{a}/kuksa", "/etc/kuksa-val", "--ro-bind", f"{a}/group", "/etc/group", "--ro-bind", str(self.shop.out), "/shop",
                             "--ro-bind", f"{a}/bin", "/car", "--clearenv", "--setenv", "PATH", "/car:/usr/bin:/usr/sbin", "--setenv", "HOME", "/var/root",
                             "--setenv", "IVX_BUNDLE_WAIT_S", "2", "--setenv", "IVX_BUNDLE_STABLE_S", "0", "--setenv", "IVX_BUNDLE_PARKED_S", "3", "sh", "-c", command],
                            capture_output=True, text=True, timeout=60)
@@ -210,6 +230,27 @@ class Car:
         d = self.at / "var/lib/ivx/bundles"
         return ((d / "state").read_text().split()[1::2] if (d / "state").exists() else None, (d / "mark").exists(), sorted(x.name for x in d.iterdir() if x.is_dir()))
 
+    def token(self, name, scopes, iat=1):
+        """A token as the image's build makes it, but for its signature."""
+        claims = base64.urlsafe_b64encode(json.dumps({"sub": name, "iat": iat, "scope": scopes, "?": "~~~"}, separators=(",", ":")).encode()).rstrip(b"=")
+        (self.at / f"etc/vehicle/{name}.token").write_bytes(b"x." + claims + b".x")
+
+    def rights(self):
+        """{name: scopes} of all tokens; each that is not the image's is held against the car's public key."""
+        out = {}
+        for f in (self.at / "etc/vehicle").iterdir():
+            assert f.suffix == ".token", f.name + " is left there"
+            body, signature = f.read_bytes().rsplit(b".", 1)
+            head, claims = (json.loads(base64.urlsafe_b64decode(x + b"==")) if x != b"x" else None for x in body.split(b"."))
+            out[f.stem] = claims["scope"]
+            if not head:
+                continue
+            (self.at / "var/s").write_bytes(base64.urlsafe_b64decode(signature + b"=="))
+            assert subprocess.run(["openssl", "dgst", "-sha256", "-verify", self.shop.out / "public", "-signature", self.at / "var/s"], input=body, capture_output=True).returncode == 0
+            assert head == {"alg": "RS256", "typ": "JWT"} and claims["sub"] == f.stem and claims["aud"] == ["kuksa.val"] and claims["exp"] - claims["iat"] == 15 * 31556952
+            assert f.stat().st_mode & 0o777 == (0o600 if f.stem == "core" or "Newspaper" in claims["scope"] else 0o640), oct(f.stat().st_mode)    # these two name no group
+        return out
+
     def station(self, text=None):
         f = self.at / "var/lib/ivx-plugin-state/radio/station"
         if text:
@@ -222,10 +263,13 @@ def all_of(v, *more):
 
 
 ONE = (["b1", "-"], False, ["b1"])
+FIRST = {"news": "read:Vehicle.Speed actuate:Vehicle.Cabin.News.A"}       # as the image wrote it
+MADE = {"news": "actuate:Vehicle.Cabin.News.A read:Vehicle.Speed"}        # as the car does
 
 
 def untouched(car):
     assert car.has() == all_of("1") and car.state() == ONE, (car.has(), car.state())
+    assert car.rights() == FIRST, car.rights()
     assert not (car.at / "var/play/tree").exists(), "something was started anew"
 
 
@@ -244,23 +288,19 @@ def older(car):
     assert car.mender("2") and car.mender("1") and car.has() == all_of("1") and car.state()[0] == ["b1", "b2"]
 
 
-def off(car):
-    d = car.at / "var/lib/ivx/bundles/off"
-    return d.read_text().splitlines() if d.exists() else []
-
-
 def lacks(car):
-    """a plugin of the car that the bundle does not have: switched off, by its name, and on again when one has it"""
-    assert car.mender("less") and off(car) == ["radio The radio"], off(car)
+    """a plugin of the car that the bundle does not have: gone, with nothing said, and there again when one has it; what it kept stays"""
+    assert car.mender("less") and car.station() == "one"
     has = all_of("2")
     del has["radio"]
     assert car.has() == has and car.state() == (["bless", "b1"], False, ["b1", "bless"]), car.has()
-    assert car.mender("2") and car.has() == all_of("2") and off(car) == []
+    assert not (car.at / "var/lib/ivx/bundles/off").exists()
+    assert car.mender("2") and car.has() == all_of("2")
 
 
 def lacks_back(car):
     """back from a bundle that lacks one: it is there again"""
-    assert not car.mender("lessbad") and car.rolled == 0 and car.has() == all_of("1") and off(car) == [] and car.state() == ONE
+    assert not car.mender("lessbad") and car.rolled == 0 and car.has() == all_of("1") and car.state() == ONE
 
 
 def not_parked(car):
@@ -284,14 +324,13 @@ def alone(car):
 
 
 def persons(car):
-    """a plugin that a person installed: put aside whole, said, and back with the former bundle"""
+    """a plugin that a person installed: back with the former bundle, and gone when the new one is good"""
     d = car.at / "var/lib/ivx/plugins"
     (d / "chess").mkdir()
-    (d / "chess/plugin.yaml").write_text('name: chess\nview:\n  title: "Chess for two"  # a remark\n')
-    assert not car.mender("3") and car.rolled == 0 and (d / "chess/plugin.yaml").exists() and off(car) == [], car.said
-    assert car.mender("2") and off(car) == ["chess Chess for two"] and not (d / "chess").exists() and "for two" in (d / ".off/chess/plugin.yaml").read_text()
-    assert car.mender("more") and off(car) == ["chess Chess for two"]
-    assert car.mender("less") and off(car) == ["chess Chess for two", "maps The maps", "radio The radio"], off(car)
+    (d / "chess/plugin.yaml").write_text("name: chess\n")
+    assert not car.mender("3") and car.rolled == 0 and [x.name for x in d.iterdir()] == ["chess"] and (d / "chess/plugin.yaml").exists(), car.said
+    assert car.mender("2", commit=False) and not (d / "chess").exists() and (d / ".off/chess/plugin.yaml").exists()
+    assert car.module("ArtifactCommit") == 0 and car.module("Cleanup") == 0 and not list(d.iterdir())
 
 
 def persons_cut(car):
@@ -301,7 +340,7 @@ def persons_cut(car):
     car.mender("2", cut="start")
     assert not (d / "chess").exists()
     car.starts()
-    assert (d / "chess").exists() and off(car) == [] and car.has() == all_of("1")
+    assert (d / "chess").exists() and car.has() == all_of("1")
 
 
 def stray(car):
@@ -338,23 +377,64 @@ def damaged(car):
         car.said = ""
 
 
-def token(car, scopes):
-    claims = base64.urlsafe_b64encode(json.dumps({"sub": "news", "scope": scopes, "?": "~~~"}, separators=(",", ":")).encode()).rstrip(b"=")
-    (car.at / "etc/vehicle/news.token").write_bytes(b"x." + claims + b".x")
+def rights(car):
+    """a plugin's new version asks for more of what is its own: it has it, by nobody's leave; the former one has what it had"""
+    assert car.mender("wider"), car.said
+    assert car.rights() == {"news": "actuate:Vehicle.Cabin.News.A actuate:Vehicle.Cabin.News.B read:Vehicle.Cabin.* read:Vehicle.Speed"}, car.rights()
+    assert car.mender("2") and car.rights() == MADE, car.rights()
 
 
-def asks_more(car):
-    """a plugin that asks for more of the vehicle than its token allows, or has no token: refused. For as much, or for less: in"""
-    for scopes in ("read:Vehicle.Speed actuate:Vehicle.Cabin.A", "read:Vehicle.Cabin", None):
-        if scopes:
-            token(car, scopes)
-        else:
-            (car.at / "etc/vehicle/news.token").unlink()
-        assert not car.mender("wider") and "allows (news )" in car.said, scopes
-        untouched(car)
+def rights_back(car):
+    """the way back gives the former rights again"""
+    assert car.mender("wider") and car.module("ArtifactRollback") == 0 and car.has() == all_of("1") and car.rights() == MADE, car.rights()
+
+
+def rights_gone(car):
+    """a plugin that is gone has no token; on the way back it has it again"""
+    assert car.mender("nonews") and car.rights() == {} and car.module("ArtifactRollback") == 0 and car.rights() == MADE, car.rights()
+
+
+def not_its_own(car):
+    """what another sets, what nobody sets, what is another's alone to read, by a wide word too; to provide; words that are none: refused"""
+    for how in WRONG:
         car.said = ""
-    token(car, "actuate:Vehicle.Cabin.A read:Vehicle.Other read:Vehicle.Speed")
-    assert car.mender("same") and car.has() == all_of("2")
+        assert not car.mender(how) and "refused: rights" in car.said and "news: " in car.said, (how, car.said)
+        untouched(car)
+
+
+def new_domain(car):
+    """a domain that the car's ledger does not have comes with the bundle, and goes with it"""
+    assert not car.mender("nobodys") and car.mender("domains") and car.rights() == {"news": "actuate:Vehicle.Cabin.Newspaper"}, car.said
+    assert car.module("ArtifactRollback") == 0 and car.rights() == MADE and not car.mender("nobodys")
+
+
+def no_plugin(car):
+    """her core asks to set a plugin's signal: refused; what the image gave it, it keeps"""
+    assert not car.mender("corescope") and "core: actuate:Vehicle.Cabin.News.A" in car.said
+    untouched(car)
+    car.token("core", "actuate:Vehicle.Cabin.News.A")       # a token of that name, and this package never had it
+    assert not car.mender("corescope")
+    car.sh("rpm -U /shop/bundles/corescope/nina-car-core.rpm")                # an image that had it
+    (car.at / "etc/vehicle/core.scope").unlink()
+    assert car.mender("corescope") and car.rights() == MADE | {"core": "actuate:Vehicle.Cabin.News.A"}, car.said
+
+
+def no_key(car):
+    """a car whose image threw the key away: as much or less goes in with the tokens that it has, more is refused"""
+    (car.at / "kuksa/jwt.key").unlink()
+    assert not car.mender("wider") and "without the key" in car.said
+    untouched(car)
+    assert car.mender("2")
+    (car.at / "etc/vehicle/news.scope").unlink()            # the list stays there beside its token: nothing reads it
+    assert car.rights() == FIRST
+
+
+def wrong_clock(car):
+    """a car that does not know the time yet: a token ends 15 years after the last one that it has, not after 1970"""
+    car.token("news", RIGHTS.removeprefix("group:theia "), 2500000000)
+    assert car.mender("2")
+    claims = json.loads(base64.urlsafe_b64decode((car.at / "etc/vehicle/news.token").read_bytes().split(b".")[1] + b"=="))
+    assert claims["iat"] == 2500000000, claims
 
 
 def no_way_back(car):
@@ -414,7 +494,8 @@ def cut(place):
         code, then = car.starts()
         assert code == 0 and then == all_of("1"), (code, then)
         assert car.rolled == 0 and car.has() == all_of("1") and car.state() == ONE, (car.rolled, car.state())
-        assert car.mender("2") and car.has() == all_of("2")                      # and the next one goes in
+        assert car.rights() in (FIRST, MADE), car.rights()
+        assert car.mender("2") and car.has() == all_of("2") and car.rights() == MADE   # and the next one goes in
     case.__doc__ = f"the power goes at {place}"
     return case
 
@@ -436,18 +517,28 @@ def cut_in_commit(car):
     assert car.module("resume") == 0 and car.has() == all_of("2") and car.state()[:2] == (["b2", "b1"], False)
 
 
-CASES = {f.__name__: f for f in (good, older, lacks, lacks_back, not_parked, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, asks_more, damaged, no_way_back, spoiled_way_back, does_not_run, new_plugin_back,
+CASES = {f.__name__: f for f in (good, older, lacks, lacks_back, not_parked, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
-    ('! echo "$wants" | grep -q -v -x -F -e "$has" ||', "true ||", "asks_more"),
-    ('[ -n "$wants" ] && [ -n "$has" ] &&', '[ -n "$wants" ] && [ -z "$has" ] ||', "asks_more"),
-    ('else lacks="$lacks $p"; fi', "fi", "alone"),
-    ('goes="$goes$(for w in $was; do titled "$PLUGINS/$w"; done)$LF"', ":", "lacks"),
+    ("own=$(sed -n 's/^package ivx-vehicle-domains", "own=$(sed -n 's/^none", "new_domain"),
+    ('&& index(ids, " " owner[i] " ")) mine = 1', ") mine = 1", "not_its_own"),
+    ('&& !index(ids, " " owner[i] " ")) good = 0', "&& 0) good = 0", "not_its_own"),
+    ("within(path, domain[i]) || within(domain[i], path)", "within(path, domain[i])", "not_its_own"),
+    ('index(a, b ".") == 1 }', "index(a, b) == 1 }", "not_its_own"),
+    ('$0 ~ /^(read|actuate):', '$0 ~ /^(read|actuate|provide):', "not_its_own"),
+    ('[ "$(rpm -qf --qf \'%{NAME}\' "/etc/ivx/vehicle/$name.scope" 2>/dev/null)" != "$package" ] ||', "", "no_plugin"),
+    ('tokens "$1" "${2:-}" || return 1', ":", "rights"),
+    ('|| rm -f /etc/ivx/vehicle/"$one".token', "|| true", "rights_gone"),
+    ('[ -s "$KEY" ] || return 0', ":", "no_key"),
+    ('[ "${one:-0}" -le "$now" ] || now=$one', ":", "wrong_clock"),
+    ("    rm -rf /var/lib/ivx/plugins/.off\n", "", "persons"),
+    ('[ -n "$(plugins_of "$AT/$now" "$p")" ] || lacks="$lacks $p"', ":", "alone"),
+    ('[ -n "$(plugins_of "$AT/$now" "$p")" ] || lacks=', "lacks=", "lacks"),
     ('mv "$ADDED/$p" "$ADDED/.off/$p"', ":", "persons"),
-    ("&& switch_on &&", "&&", "persons_cut"),
+    ("&& put_back &&", "&&", "persons_cut"),
     ('parked || no "not', 'parked || say "not', "not_parked"),
     ('|| p="$(basename "$d"),-of-no-package"', '|| p=""', "stray"),
     ('[ "$(field "$NEW" "${one% *}")" = "$has" ] ||', "true ||", "theia"),
@@ -495,6 +586,12 @@ def main():
             for (a, _, case), (wrong, _) in zip(CONTROLS, pool.map(lambda c: run(shop, c[2], MODULE.replace(c[0], c[1])), CONTROLS)):
                 bad += not wrong
                 print("seen" if wrong else "NOT SEEN", f"by {case} without:", a.split("\n")[0][:90])
+        if os.environ.get("IVX"):
+            import yaml
+            rows = [f"{v['alone']} {v['domain']} {v['owner']}" for v in yaml.safe_load(open(os.environ["IVX"] + "/manifests/addresses.yaml"))["vehicle"]]
+            same = rows == [x for x in (FILES / "vehicle-domains").read_text().splitlines() if x[0] != "#"]
+            bad += not same
+            print("PASS" if same else "FAIL", "vehicle-domains are the ledger's rows")
         print("ALL GOOD" if not bad else f"{bad} WRONG")
         return bool(bad)
 

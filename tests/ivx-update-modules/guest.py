@@ -270,7 +270,7 @@ class Proof:
         self.is_whole(self.now)
 
     def waits(self):
-        """ready: nothing begins; parked: it does. The plugin that this one lacks is switched off"""
+        """ready: nothing begins; parked: it does. The plugin that this one lacks is gone"""
         self.car("ready")
         self.g.must("systemd-run -q --unit e-install -p StandardOutput=file:/var/lib/bundle-test/said -p StandardError=inherit mender-update install /var/lib/bundle-test/less.mender")
         time.sleep(15)
@@ -281,7 +281,7 @@ class Proof:
         self.g.wait("Mender is done", "! systemctl is-active -q e-install", 60)
         self.g.must("mender-update commit")
         self.is_whole("less")
-        assert self.g.must(f"cat {AT}/off") == "videos Videos" and "ivx-videos" not in self.g.must("PATH=$PATH:/opt/theia/bin; theia-tree list")
+        assert "ivx-videos" not in self.g.must("PATH=$PATH:/opt/theia/bin; theia-tree list")
         self.now = "less"
 
     def cut(self, when, seconds=0.0):
@@ -367,12 +367,11 @@ class Proof:
         self.now = "good"
 
     def after(self):
-        """and the next one goes in; the plugin that was switched off is on again"""
+        """and the next one goes in; the plugin that was gone is there again"""
         code, out = self.mender("next")
         assert code == 0 and "next runs" in out, out[-1500:]
         self.g.must("mender-update commit")
         self.is_whole("next")
-        assert self.g.must(f"cat {AT}/off") == ""
         self.now = "next"
 
 

@@ -1,0 +1,9 @@
+# Whose each domain of the vehicle's signals is, for a plugin's rights (ivx-bundle): sets|reads DOMAIN PLUGIN.
+# The rows of ivx manifests/addresses.yaml, 'vehicle'; tests/ivx-update-modules/host.py compares the two when IVX names an ivx checkout.
+sets Vehicle.Cabin.HVAC hvac
+sets Vehicle.Cabin.Door cabin-management
+sets Vehicle.Cabin.Sunroof cabin-management
+sets Vehicle.Cabin.Seat cabin-management
+sets Vehicle.Body.Trunk cabin-management
+sets Vehicle.Body.Hood cabin-management
+reads Vehicle.CurrentLocation navigation
