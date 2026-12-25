@@ -36,12 +36,10 @@ do_install() {
     install -d $t/bin $t/config $t/releases $t/dbbackup
     install -m 0755 ${DIST}/ota/theia-run.sh $t/bin/theia-run
     install -m 0644 ${DIST}/manifest/master/config/*.json $t/config/
-    # IVX's plugins are children of the same supervisor, each a group in a file of its own beside Theia's tree (Theia
-    # 0.3.3 or later): an update of Theia brings a new executor.json and leaves these alone. Merged into executor.json, as
-    # they were, the first theia-swp made the usual way took all seven out (ivx, 25 December 2026).
+    # What Theia's supervisor starts of IVX is a file for each group beside Theia's tree, which an update of Theia leaves
+    # alone (Theia 0.3.3 or later). A plugin's package brings its own (ivx-hmi 3e45ff3 or later, plugins/tree.cmake); here
+    # are the emulator's two stand-ins. Their memory: about four times what they used.
     # A group's name is no child's name: Theia refuses that file. A group gives up alone.
-    # memory_max_bytes, real memory: 64 MiB for a plugin (ivx-controller, 24 December); after an
-    # hour of radio and news none had used 16. Our stand-ins: about four times what they used.
     install -d ${D}/usr/lib/theia/tree.d
     install -m 0644 ${S}/tree.d/*.json ${D}/usr/lib/theia/tree.d/
     install -m 0644 ${DIST}/manifest/machines.json $t/config/machines.json

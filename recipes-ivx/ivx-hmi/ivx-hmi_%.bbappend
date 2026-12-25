@@ -1,12 +1,18 @@
 # The emulator has no vehicle: a stand-in answers in its place (ivx-hmi vehicle/README.md) and says that it is one. The
 # weather is MET Norway's, for the place in vehicle-standin; the weather's own stand-in is there for a trial without it
-# (plugins/weather/README.md: IVX_WEATHER_FROM in theia-rig's tree.d/ivx-weather.json).
+# (plugins/weather/README.md: IVX_WEATHER_FROM in /usr/lib/theia/tree.d/ivx-weather.json).
 # In this layer only, so that no car's image has them.
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 # The cabin's air is the emulator's Databroker's (ivx-flexgw-sim publishes it); its token is made with the image.
 SRC_URI += "file://vehicle-standin file://ivx-vehicle-standin.scope file://ivx-vehicle-gateway.scope file://ivx-dials-standin.service file://70-ivx-fingers.rules file://heard-from-standin.conf file://page.yaml file://pages-address.conf"
 DEPENDS += "grpc grpc-native protobuf protobuf-native"
 EXTRA_OECMAKE += "-DIVX_VEHICLE_STANDIN=ON -DIVX_VEHICLE_BROKER=ON -DIVX_WEATHER_STANDIN=ON -DIVX_DIALS_STANDIN=ON"
+# Whom MET Norway can reach about this image's questions: without it the weather asks nobody, and CMake only warns.
+EXTRA_OECMAKE += "-DIVX_WEATHER_CONTACT=https://github.com/ivx-dev/ivx-hmi"
+do_install[postfuncs] += "ivx_weather_contact"
+ivx_weather_contact() {
+    grep -q '"IVX_WEATHER_CONTACT": "https://' ${D}${nonarch_libdir}/theia/tree.d/ivx-weather.json || bbfatal "the weather has no contact: it would ask nobody"
+}
 # The left pane under its rules, and Nina's word for the screen. In the emulator first; this line undoes them
 # (and ivx-plugin-screen in theia-rig).
 PACKAGECONFIG:append = " pane screen"
