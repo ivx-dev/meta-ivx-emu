@@ -29,7 +29,8 @@ WRONG = {"others": "actuate:Vehicle.Cabin.Radio.A", "nobodys": "actuate:Vehicle.
          "aboveplace": "read:Vehicle.*", "hidden": "read:Vehicle.*.Latitude", "all": "read", "provides": "provide:Vehicle.Cabin.News.A", "quote": 'read:Vehicle.A","x":"', "nogroup": "group:others read:Vehicle.A", "empty": "# none"}
 
 PLAYED = {
-    # A program says in its own file how it does: good, bad (does not run), flaps (starts again and again), dark (no Home).
+    # A program says in its own file how it does: good, bad (does not run), flaps (another process at each look),
+    # dark (no Home), dies (systemd starts it again and again), failed (systemd gave it up), late (up only after a few looks, and Theia's groups take long).
     "systemctl": r"""#!/bin/sh
 P=/var/play; how() { cat /usr/libexec/ivx/${1%.service} 2>/dev/null || echo gone; }
 for u in "$@"; do :; done
@@ -37,8 +38,9 @@ case "$1" in
 daemon-reload) if [ -e $P/cut-start ]; then rm $P/cut-start; kill -9 -1; fi ;;
 is-enabled) [ "$u" != off.service ] ;;
 restart) shift; for u in "$@"; do echo $(($(cat $P/$u 2>/dev/null || echo 0) + 1)) > $P/$u; done ;;
-is-active) case "$(how $u)" in *bad*|gone) exit 3 ;; esac ;;
-show) case "$(how $u)" in *flaps*) echo $(($(cat $P/$u) + 1)) > $P/$u ;; esac; echo "MainPID=$(cat $P/$u)" ;;
+is-active) case "$(how $u)" in *bad*|*dies*|*failed*|gone) exit 3 ;; *late*) echo x >> $P/$u.looks; [ $(wc -l < $P/$u.looks) -gt 3 ] ;; esac ;;
+is-failed) case "$(how $u)" in *failed*) ;; *) exit 1 ;; esac ;;
+show) case "$(how $u)" in *flaps*|*dies*) echo $(($(cat $P/$u) + 1)) > $P/$u ;; esac; echo "MainPID=$(cat $P/$u)"; echo "NRestarts=$(cat $P/$u)" ;;
 esac
 """,
     "journalctl": r"""#!/bin/sh
@@ -47,6 +49,7 @@ grep -q dark /usr/libexec/ivx/ivx-system-ui || echo "ivx-system-ui: home shown"
     "theia-tree": r"""#!/bin/sh
 echo "$*" >> /var/play/tree
 [ "$2" = --check ] || exit 0
+! grep -q late /usr/libexec/ivx/ivx-system-ui || /usr/bin/sleep 3
 [ -e /usr/lib/theia/tree.d/$3.json ] && ! grep -q bad /usr/libexec/ivx/$3
 """,
 }
@@ -103,7 +106,7 @@ class Shop:
         with concurrent.futures.ThreadPoolExecutor(6) as pool:
             for v, ui, core, radio in (
                     ("1", "good", "good", "good"), ("2", "good", "good", "good"), ("3", "good", "good", "bad"), ("4", "dark", "good", "good"),
-                    ("5", "good", "flaps", "good"), ("6", "good", "bad", "good")):
+                    ("5", "good", "flaps", "good"), ("6", "good", "bad", "good"), ("7", "late", "good", "good"), ("8", "good", "dies", "good"), ("9", "good", "failed", "good")):
                 jobs["ui" + v] = pool.submit(package, out, "ivx-system-ui", v, ui, "", [unit("ivx-system-ui")])
                 jobs["core" + v] = pool.submit(package, out, "nina-car-core", v, core, "", [unit("nina-car-core")])
                 jobs["radio" + v] = pool.submit(plugin, out, "radio", v, radio)
@@ -120,7 +123,7 @@ class Shop:
             jobs["qt"] = pool.submit(package, out, "qtbase", "6.12.0")
             self.rpm = {k: j.result() for k, j in jobs.items()}
         self.bundles = {}
-        for v in "123456":
+        for v in "123456789":
             self.bundle(v, *(p + v for p in ("ui", "core", "radio", "news")))
         self.bundle("more", "ui2", "core2", "radio2", "news2", "maps2")
         self.bundle("morebad", "ui3", "core3", "radio3", "news3", "maps3")
@@ -468,9 +471,28 @@ def does_not_run(car):
         assert car.rolled == 0 and car.has() == all_of("1") and car.state() == ONE, (v, car.has(), car.state())
 
 
+def slow(car):
+    """a slow car: the groups alone take longer than all the time there is for the units, and the shell is up a while after: it is good"""
+    assert car.mender("7") and car.has() == all_of("7") and "it took:" in car.said
+
+
+def broken(car):
+    """a unit that systemd starts again and again, one that it gave up: back at once, not when the time is over"""
+    for v, why in (("8", "nina-car-core.service (starts again and again)"), ("9", "nina-car-core.service (failed)")):
+        car.said = ""
+        assert not car.mender(v) and why in car.said and "not up after" not in car.said, (v, car.said)
+        assert car.rolled == 0 and car.has() == all_of("1") and car.state() == ONE, (v, car.has(), car.state())
+
+
 def new_plugin_back(car):
     """back from a bundle that brought a plugin more: it is gone again"""
     assert not car.mender("morebad") and car.rolled == 0 and car.has() == all_of("1") and car.state() == ONE, car.has()
+
+
+def life_before(car):
+    """a unit that was started again often before this install, and only takes a while now, is not broken"""
+    car.sh("echo 40 > /var/play/ivx-system-ui.service")
+    assert car.mender("7") and car.has() == all_of("7")
 
 
 def kept(car):
@@ -528,7 +550,7 @@ def cut_in_commit(car):
     assert car.module("resume") == 0 and car.has() == all_of("2") and car.state()[:2] == (["b2", "b1"], False)
 
 
-CASES = {f.__name__: f for f in (good, older, lacks, lacks_back, not_parked, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, new_plugin_back,
+CASES = {f.__name__: f for f in (good, older, lacks, lacks_back, not_parked, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 
@@ -559,6 +581,10 @@ CONTROLS = [
     ('[ -n "$now" ] && whole "$AT/$now" ||', '[ -n "$now" ] ||', "spoiled_way_back"),
     ('theia-tree reload --check "$g" || : > "$AT/.fails.$g"', 'theia-tree reload --check "$g" || true', "does_not_run"),
     ('[ ! -e "$AT/.fails.$g" ] || {', 'true || {', "does_not_run"),
+    ("until=$((checked + WAIT))", "until=$((since + WAIT))", "slow"),
+    ("|| echo \"starts again and again\"", "|| true", "broken"),
+    ("|| { echo failed; return; }", "|| true", "broken"),
+    ("- ${c#*=}))", "))", "life_before"),
     ("grep -q 'home shown'", "true", "does_not_run"),
     ('[ "$was" = "$(pids $list)" ] ||', "true ||", "does_not_run"),
     ('|| rpm -e --nodeps "$former_only" || return 1', "|| true", "new_plugin_back"),

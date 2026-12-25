@@ -39,7 +39,8 @@ ADDED=/var/lib/ivx/plugins
 KEPT=/var/lib/ivx-plugin-state
 KEY=/etc/kuksa-val/jwt.key
 DOMAINS=/usr/share/ivx/vehicle-domains
-WAIT="${IVX_BUNDLE_WAIT_S:-60}"      # until all runs
+WAIT="${IVX_BUNDLE_WAIT_S:-300}"     # until all runs, from when all was started: a slow car is no broken one
+AGAIN=3                              # a unit that systemd had to start again so often is broken: ours have no start limit, so none ever counts as failed
 STABLE="${IVX_BUNDLE_STABLE_S:-10}"  # and then stays
 
 PARKED="${IVX_BUNDLE_PARKED_S:-10800}"  # how long it waits for the car to be parked; Mender ends a module after 4 h
@@ -196,7 +197,7 @@ lay() {
     sync
 }
 
-# Starts what bundle $1 has, and says what of it does not run.
+# Starts what bundle $1 has, and says what of it does not run. What is broken is told at once; what only takes long is waited for.
 runs() {
     systemctl daemon-reload
     since=$(date +%s)
@@ -207,6 +208,9 @@ runs() {
         systemctl reset-failed "$u" 2>/dev/null || true
     done
     [ -z "$list" ] || systemctl restart $list || true           # each is looked at below, by its name
+    counts=
+    for u in $list; do counts="$counts $u=$(again "$u")"; done  # from here on, not from the unit's life before
+    restarted=$(date +%s)
     bad=
     theia-tree reload || bad="$bad Theia's-tree"
     rm -f "$AT"/.fails.*
@@ -217,21 +221,40 @@ runs() {
     for g in $(groups "$1"); do
         [ ! -e "$AT/.fails.$g" ] || { bad="$bad $g"; rm -f "$AT/.fails.$g"; }
     done
-    until=$((since + WAIT))
-    for u in $list; do
-        while ! up "$u" "$since"; do
-            [ "$(date +%s)" -lt "$until" ] || { bad="$bad $u"; break; }
-            sleep 1
+    checked=$(date +%s)
+    until=$((checked + WAIT))
+    waiting=$list
+    while :; do
+        left=
+        for u in $waiting; do
+            up "$u" "$since" && continue
+            why=$(broken "$u" "$counts")
+            if [ -n "$why" ]; then bad="$bad $u ($why)"; else left="$left $u"; fi
         done
+        waiting=$left
+        [ -n "$left" ] && [ -z "$bad" ] || break
+        [ "$(date +%s)" -lt "$until" ] || { bad="$bad$left (not up after $WAIT s)"; break; }
+        sleep 1
     done
-    was=$(pids $list)
-    sleep "$STABLE"
-    [ "$was" = "$(pids $list)" ] || bad="$bad (a-unit-started-again:$list)"
+    say "it took: units started $((restarted - since)) s, Theia's groups $((checked - restarted)) s, until all ran $(($(date +%s) - checked)) s"
+    if [ -z "$bad" ]; then
+        was=$(pids $list)
+        sleep "$STABLE"
+        [ "$was" = "$(pids $list)" ] || bad="$bad (a-unit-started-again:$list)"
+    fi
     [ -z "$bad" ] || { say "does not run:$bad" >&2; return 1; }
 }
 up() {
     systemctl is-active -q "$1" || return 1
     [ "$1" != ivx-system-ui.service ] || journalctl -b -u "$1" --since "@$2" -o cat --no-pager 2>/dev/null | grep -q 'home shown'
+}
+again() { n=$(systemctl show -p NRestarts "$1" | sed -n 's/^NRestarts=//p'); echo "${n:-0}"; }
+broken() {   # why unit $1 will not come up any more; nothing: it may. $2: how often each was started again before
+    ! systemctl is-failed -q "$1" 2>/dev/null || { echo failed; return; }
+    n=$(again "$1")
+    for c in $2; do
+        [ "${c%=*}" != "$1" ] || [ $((n - ${c#*=})) -lt "$AGAIN" ] || echo "starts again and again"
+    done
 }
 pids() { for u in "$@"; do systemctl show -p MainPID -p NRestarts "$u"; done; }
 
