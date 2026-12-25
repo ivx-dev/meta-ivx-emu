@@ -113,5 +113,17 @@
     "Vehicle.Cabin.Seat.Row1.PassengerSide.HeatingCooling": 0,
     "Vehicle.Cabin.Seat.Row1.PassengerSide.Seating.Length": 30,
     "Vehicle.Cabin.Seat.Row1.PassengerSide.Seating.SideBolsterSupportLeft": 30.0,
-    "Vehicle.Cabin.Seat.Row1.PassengerSide.Tilt": 4.0
+    "Vehicle.Cabin.Seat.Row1.PassengerSide.Tilt": 4.0,
+    "Vehicle.Powertrain.FuelSystem.IsFuelPortFlapOpen": false,
+    "Vehicle.Powertrain.TractionBattery.Charging.ChargeLimit": 80,
+    "Vehicle.Powertrain.TractionBattery.Charging.ChargingPort.AnyPosition.IsChargingCableConnected": false,
+    "Vehicle.Powertrain.TractionBattery.Charging.ChargingPort.AnyPosition.IsChargingCableLocked": false,
+    "Vehicle.Powertrain.TractionBattery.Charging.ChargingPort.AnyPosition.IsFlapOpen": false,
+    "Vehicle.Powertrain.TractionBattery.Charging.IsCharging": false,
+    "Vehicle.Powertrain.TractionBattery.Charging.StartStopCharging": "STOP",
+    "Vehicle.Powertrain.TractionBattery.Charging.TimeToComplete": 0,
+    "Vehicle.Powertrain.TractionBattery.Charging.Timer.Mode": "INACTIVE",
+    "Vehicle.Powertrain.TractionBattery.Charging.Timer.Time": "2026-12-26T06:00:00Z",
+    "Vehicle.Powertrain.TractionBattery.StateOfCharge.Current": 64.0,
+    "Vehicle.Powertrain.TractionBattery.StateOfCharge.Displayed": 64.0
 }
