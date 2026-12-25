@@ -76,7 +76,7 @@ def package(out, name, version, how="good", needs="", files=()):
                     + ("Provides: /bin/sh\n" if name == "theia-runtime" else "")      # some package of the car has it
                     + f"%description\nx\n%install\nmkdir -p %{{buildroot}}\ncp -r {root}/. %{{buildroot}}/\n"
                     f"%post\n{CUT % (cut, cut)}\n%files\n" + "\n".join(files) + "\n"
-                    + ("/usr/share/ivx/plugins/" + name.removeprefix("ivx-plugin-") + "\n" if name.startswith("ivx-plugin-") else ""))
+                    + ("/usr/share/ivx/plugins/" + name.removeprefix("ivx-plugin-") + "\n" if name.startswith("ivx-plugin-") and not name.endswith("-set") else ""))
     r = subprocess.run(["rpmbuild", "-bb", "--quiet", "--define", f"_topdir {out}/b-{name}-{version}", "--define", f"_rpmdir {out}/rpms", str(spec)],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
@@ -107,12 +107,14 @@ class Shop:
                 jobs["ui" + v] = pool.submit(package, out, "ivx-system-ui", v, ui, "", [unit("ivx-system-ui")])
                 jobs["core" + v] = pool.submit(package, out, "nina-car-core", v, core, "", [unit("nina-car-core")])
                 jobs["radio" + v] = pool.submit(plugin, out, "radio", v, radio)
+                jobs["set" + v] = pool.submit(package, out, "ivx-plugin-radio-set", v, "good", "ivx-plugin-radio", [("/etc/ivx/vehicle/radio-set.scope", "group:theia\nactuate:Vehicle.Cabin.Radio.A")])
                 jobs["news" + v] = pool.submit(plugin, out, "news", v, "good", ("/etc/ivx/vehicle/news.scope", RIGHTS.replace(" ", "\n")))
             jobs["maps3"] = pool.submit(plugin, out, "maps", "3")
             jobs["maps2"] = pool.submit(plugin, out, "maps", "2")
             for k, scope in {"wider": WIDER, **WRONG}.items():
                 jobs["news" + k] = pool.submit(plugin, out / k, "news", "2", "good", ("/etc/ivx/vehicle/news.scope", scope))
             jobs["domains"] = pool.submit(package, out, "ivx-vehicle-domains", "2", "good", "", [("/usr/share/ivx/vehicle-domains", DOMAINS + "sets Vehicle.Cabin.Newspaper news")])
+            jobs["strayset"] = pool.submit(package, out / "core", "ivx-plugin-radio-set", "2", "good", "", [("/etc/ivx/vehicle/radio-set.scope", "actuate:Vehicle.Cabin.Radio.A")])
             jobs["corescope"] = pool.submit(package, out / "core", "nina-car-core", "2", "good", "", [unit("nina-car-core"), ("/etc/ivx/vehicle/core.scope", "actuate:Vehicle.Cabin.News.A")])
             jobs["theia"] = pool.submit(package, out, "theia-runtime", "0.3.3")
             jobs["qt"] = pool.submit(package, out, "qtbase", "6.12.0")
@@ -130,6 +132,8 @@ class Shop:
             self.bundle(k, "ui2", "core2", "radio2", "news" + k)
         self.bundle("nonews", "ui2", "core2", "radio2")
         self.bundle("domains", "ui2", "core2", "radio2", "newsnobodys", "domains")
+        self.bundle("set", "ui2", "core2", "radio2", "news2", "set2")
+        self.bundle("strayset", "ui2", "core2", "radio2", "news2", "strayset")
         self.bundle("corescope", "ui2", "corescope", "radio2", "news2")
         for a in (["genrsa", "-out", "key", "2048"], ["rsa", "-in", "key", "-pubout", "-out", "public"]):
             subprocess.run(["openssl", *a], cwd=out, check=True, capture_output=True)
@@ -402,6 +406,13 @@ def not_its_own(car):
         untouched(car)
 
 
+def set_package(car):
+    """what a plugin may set, in a package of its own that asks for the plugin: it is the plugin's, and goes with it"""
+    assert not car.mender("strayset") and "radio-set: actuate" in car.said
+    assert car.mender("set") and car.rights() == MADE | {"radio-set": "actuate:Vehicle.Cabin.Radio.A"}, car.said
+    assert car.mender("less") and car.rights() == MADE, car.said
+
+
 def new_domain(car):
     """a domain that the car's ledger does not have comes with the bundle, and goes with it"""
     assert not car.mender("nobodys") and car.mender("domains") and car.rights() == {"news": "actuate:Vehicle.Cabin.Newspaper"}, car.said
@@ -517,12 +528,14 @@ def cut_in_commit(car):
     assert car.module("resume") == 0 and car.has() == all_of("2") and car.state()[:2] == (["b2", "b1"], False)
 
 
-CASES = {f.__name__: f for f in (good, older, lacks, lacks_back, not_parked, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, new_plugin_back,
+CASES = {f.__name__: f for f in (good, older, lacks, lacks_back, not_parked, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
+    ('|| of=$(plugins_of "$1" "$one")', "|| true", "set_package"),
+    ('[ "$one" != "$2" ]; then\n        file=$(sed -n "s/^package $2 [^ ]* [^ ]* //p" "$1/bundle")\n        !', '[ "$one" != "$2" ]; then\n        false &&', "set_package"),
     ("own=$(sed -n 's/^package ivx-vehicle-domains", "own=$(sed -n 's/^none", "new_domain"),
     ('&& index(ids, " " owner[i] " ")) mine = 1', ") mine = 1", "not_its_own"),
     ('&& !index(ids, " " owner[i] " ")) good = 0', "&& 0) good = 0", "not_its_own"),
@@ -535,8 +548,8 @@ CONTROLS = [
     ('[ -s "$KEY" ] || return 0', ":", "no_key"),
     ('[ "${one:-0}" -le "$now" ] || now=$one', ":", "wrong_clock"),
     ("    rm -rf /var/lib/ivx/plugins/.off\n", "", "persons"),
-    ('[ -n "$(plugins_of "$AT/$now" "$p")" ] || lacks="$lacks $p"', ":", "alone"),
-    ('[ -n "$(plugins_of "$AT/$now" "$p")" ] || lacks=', "lacks=", "lacks"),
+    ('[ -n "$(whose "$AT/$now" "$p")" ] || lacks="$lacks $p"', ":", "alone"),
+    ('[ -n "$(whose "$AT/$now" "$p")" ] || lacks=', "lacks=", "lacks"),
     ('mv "$ADDED/$p" "$ADDED/.off/$p"', ":", "persons"),
     ("&& put_back &&", "&&", "persons_cut"),
     ('parked || no "not', 'parked || say "not', "not_parked"),

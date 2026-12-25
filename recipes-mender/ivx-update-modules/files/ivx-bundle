@@ -78,6 +78,17 @@ plugins_of() {
     rpm -qpl "$1/$file" 2>/dev/null | sed -n "s,^$PLUGINS/\([^/]*\)\$,\1,p"
 }
 
+# The plugins that package $2 of the bundle in $1 is of: its own, or, of PACKAGE-set, which has only what PACKAGE may set, that one's.
+whose() {
+    of=$(plugins_of "$1" "$2")
+    one=${2%-set}
+    if [ -z "$of" ] && [ "$one" != "$2" ]; then
+        file=$(sed -n "s/^package $2 [^ ]* [^ ]* //p" "$1/bundle")
+        ! rpm -qp --requires "$1/$file" 2>/dev/null | cut -d' ' -f1 | grep -q -x -F -e "$one" || of=$(plugins_of "$1" "$one")
+    fi
+    echo "$of"
+}
+
 # The lists of rights in the bundle in $1: PACKAGE FILE NAME, of FILE's /etc/ivx/vehicle/NAME.scope. The words of one of them.
 lists() {
     sed -n 's/^package \([^ ]*\) [^ ]* [^ ]* \(.*\)/\1 \2/p' "$1/bundle" | while read -r package file; do
@@ -109,7 +120,7 @@ not_given() {
         case "$name" in '' | *[!A-Za-z0-9_-]*) echo "$package: a list with a name that is none"; continue ;; esac
         [ "$(echo "$all" | grep -c " $name\$")" = 1 ] || { echo "$name: two packages have it"; continue; }
         ids=" "                                 # the plugins that it is; a folder that another package has too is nobody's
-        for id in $(plugins_of "$1" "$package"); do
+        for id in $(whose "$1" "$package"); do
             [ "$(echo "$folders" | grep -c -x -F -e "$id")" != 1 ] || ids="$ids$id "
         done
         was=                                    # what the car gave to this same package before, it has
@@ -284,7 +295,7 @@ ArtifactInstall)
     lacks=
     for p in $(names "$AT/$now"); do
         names "$NEW" | grep -q -x -F -e "$p" && continue
-        [ -n "$(plugins_of "$AT/$now" "$p")" ] || lacks="$lacks $p"
+        [ -n "$(whose "$AT/$now" "$p")" ] || lacks="$lacks $p"
     done
     for d in "$PLUGINS"/*/; do
         [ -d "$d" ] || continue
