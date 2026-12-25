@@ -1,0 +1,212 @@
+#!/bin/sh
+# ivx-bundle: a Mender update module that puts the car's application and all of its plugins in place as one thing.
+#
+# The payload is a bundle: .rpm files and `bundle`, their list (ivx-bundle-list makes it):
+#
+#   name nina-car-2026.12.25
+#   theia 0.3.3                                     the runtime it was built for
+#   qt 6.12.0
+#   package NAME VERSION-RELEASE SHA256 FILE
+#
+# A plugin is native code of one build with the shell, so nothing here keeps an old one alive: a bundle that lacks a plugin which is on
+# the car is refused, and so is one for another Theia or Qt. All packages go in by one rpm transaction, then the units and the
+# plugins' groups start anew, and it is good only when all of them run.
+#
+# The way back is the former bundle, kept whole on the car: laid again when the new one is not good, and, since an rpm transaction
+# that is cut is neither, before anything starts after a power cut (ivx-bundle-resume.service calls `ivx-bundle resume`).
+# A car whose image did not lay its own bundle has no way back: nothing is installed there.
+#
+#   /var/lib/ivx/bundles/NAME/     a bundle
+#   /var/lib/ivx/bundles/state     current NAME, former NAME (or -)
+#   /var/lib/ivx/bundles/mark      FORMER NEW: begun and not committed
+#
+# Mender calls: ivx-bundle STATE [WORK]; the payload is in WORK/files, WORK/tmp stays between the states.
+set -eu
+STATE="$1"
+WORK="${2:-.}"
+AT="${IVX_BUNDLES:-/var/lib/ivx/bundles}"
+PLUGINS=/usr/share/ivx/plugins
+ADDED=/var/lib/ivx/plugins
+KEPT=/var/lib/ivx-plugin-state
+WAIT="${IVX_BUNDLE_WAIT_S:-60}"      # until all runs
+STABLE="${IVX_BUNDLE_STABLE_S:-10}"  # and then stays
+
+say() { echo "ivx-bundle: $*"; }
+no() { say "$*" >&2; exit 1; }
+
+field() { sed -n "s/^$2 //p" "$1/bundle"; }
+names() { sed -n 's/^package \([^ ]*\) .*/\1/p' "$1/bundle" | sort; }
+in_state() { [ ! -f "$AT/state" ] || sed -n "s/^$1 //p" "$AT/state"; }
+
+# The bundle in folder $1 is whole and is what its list says.
+whole() {
+    [ -f "$1/bundle" ] || { say "$1 has no list" >&2; return 1; }
+    if grep -v -E -q '^(name [A-Za-z0-9][A-Za-z0-9._+-]*|theia [0-9][0-9.]*|qt [0-9][0-9.]*|package [A-Za-z0-9][A-Za-z0-9._+-]* [A-Za-z0-9][A-Za-z0-9._+~-]* [0-9a-f]{64} [A-Za-z0-9][A-Za-z0-9._+~-]*[.]rpm)$' "$1/bundle"; then
+        say "its list has a line that is none" >&2; return 1
+    fi
+    for one in name theia qt; do
+        [ "$(grep -c "^$one " "$1/bundle")" = 1 ] || { say "its list does not say its $one once" >&2; return 1; }
+    done
+    listed=$(sed -n 's/^package .* //p' "$1/bundle" | sort)
+    [ -n "$listed" ] || { say "it is empty" >&2; return 1; }
+    [ "$listed" = "$(cd "$1" && ls | grep -v '^bundle$' | sort)" ] || { say "its files are not those of its list" >&2; return 1; }
+    [ -z "$(names "$1" | uniq -d)" ] || { say "it has a package twice" >&2; return 1; }
+    sed -n 's/^package [^ ]* [^ ]* \([^ ]*\) \(.*\)/\1  \2/p' "$1/bundle" | (cd "$1" && sha256sum -c --quiet - >/dev/null 2>&1) ||
+        { say "a package of it is damaged" >&2; return 1; }
+    sed -n 's/^package \([^ ]*\) \([^ ]*\) [^ ]* \(.*\)/\1 \2 \3/p' "$1/bundle" | while read -r name version file; do
+        is=$(rpm -qp --qf '%{NAME} %{VERSION}-%{RELEASE}' "$1/$file" 2>/dev/null) || is=nothing
+        [ "$is" = "$name $version" ] || { say "$file is $is, not $name $version" >&2; exit 1; }
+    done
+}
+
+# What starts of the bundle in $1: systemd's units, and the groups of Theia's tree.
+units() { (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^.*/systemd/system/\([^/@]*[.]service\)$,\1,p' | sort -u; }
+groups() { (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^/usr/lib/theia/tree[.]d/\([^/]*\)[.]json$,\1,p' | sort -u; }
+
+# The packages of $1 in one transaction; what only $2 has is taken out first, for it asks for that build of the others.
+lay() {
+    rpm -qa >/dev/null 2>&1 || rpm --rebuilddb || return 1
+    if [ -n "${2:-}" ] && [ -f "$2/bundle" ]; then
+        for name in $(names "$2"); do
+            names "$1" | grep -q -x -F -e "$name" || ! rpm -q "$name" >/dev/null 2>&1 || rpm -e --nodeps "$name" || return 1
+        done
+    fi
+    (cd "$1" && rpm -U --oldpackage --replacepkgs --replacefiles ./*.rpm) || return 1
+    sync
+}
+
+# Starts what bundle $1 has, and says what of it does not run.
+runs() {
+    systemctl daemon-reload
+    since=$(date +%s)
+    list=
+    for u in $(units "$1"); do
+        systemctl is-enabled -q "$u" 2>/dev/null || continue    # what the image does not start is not demanded
+        list="$list $u"
+        systemctl reset-failed "$u" 2>/dev/null || true
+    done
+    [ -z "$list" ] || systemctl restart $list || true           # each is looked at below, by its name
+    bad=
+    theia-tree reload || bad="$bad Theia's-tree"
+    for g in $(groups "$1"); do
+        theia-tree reload --check "$g" || bad="$bad $g"
+    done
+    until=$((since + WAIT))
+    for u in $list; do
+        while ! up "$u" "$since"; do
+            [ "$(date +%s)" -lt "$until" ] || { bad="$bad $u"; break; }
+            sleep 1
+        done
+    done
+    was=$(pids $list)
+    sleep "$STABLE"
+    [ "$was" = "$(pids $list)" ] || bad="$bad (a-unit-started-again:$list)"
+    [ -z "$bad" ] || { say "does not run:$bad" >&2; return 1; }
+}
+up() {
+    systemctl is-active -q "$1" || return 1
+    [ "$1" != ivx-system-ui.service ] || journalctl -b -u "$1" --since "@$2" -o cat --no-pager 2>/dev/null | grep -q 'home shown'
+}
+pids() { for u in "$@"; do systemctl show -p MainPID -p NRestarts "$u"; done; }
+
+write() { printf '%b' "$2" > "$AT/$1.new" && sync && mv "$AT/$1.new" "$AT/$1" && sync; }
+
+keep() { rm -rf "$AT/.kept"; [ ! -d "$KEPT" ] || { cp -a "$KEPT" "$AT/.kept.new" && sync && mv "$AT/.kept.new" "$AT/.kept"; }; }
+give_back() { [ ! -d "$AT/.kept" ] || { find "$KEPT" -mindepth 1 -delete; cp -a "$AT/.kept/." "$KEPT/"; }; }
+
+# The former bundle in place of the new one. Can be cut and done again at any place.
+back() {
+    say "laying $1 again"
+    whole "$AT/$1" && lay "$AT/$1" "$AT/$2" && give_back && write state "current $1\nformer -\n" && rm -f "$AT/mark" && sync
+}
+
+case "$STATE" in
+NeedsArtifactReboot) echo No ;;
+SupportsRollback) echo Yes ;;
+
+ArtifactInstall)
+    NEW="$WORK/files"
+    whole "$NEW" || no "refused: the bundle is not whole"
+    name=$(field "$NEW" name)
+    [ ! -f "$AT/mark" ] || no "refused: an update is not at its end yet ($(cat "$AT/mark"))"
+    now=$(in_state current)
+    [ -n "$now" ] && whole "$AT/$now" || no "refused: this car has no bundle of its own to go back to"
+    [ "$name" != "$now" ] || no "refused: $name is what runs"
+    for one in "theia theia-runtime" "qt qtbase"; do
+        has=$(rpm -q --qf '%{VERSION}' "${one#* }" 2>/dev/null) || has=none
+        [ "$(field "$NEW" "${one% *}")" = "$has" ] || no "refused: it is built for ${one% *} $(field "$NEW" "${one% *}"), this car has $has"
+    done
+    # Everything that the car has of this kind gets its new version: a plugin that would stay old is named.
+    old=$(names "$AT/$now")
+    for d in "$PLUGINS"/*/; do
+        [ -d "$d" ] || continue
+        p=$(rpm -qf --qf '%{NAME}\n' "${d%/}" 2>/dev/null) || p="$(basename "$d"),-of-no-package"
+        old="$old $p"
+    done
+    lacks=
+    for p in $old; do names "$NEW" | grep -q -x -F -e "$p" || lacks="$lacks $p"; done
+    for d in "$ADDED"/*/; do [ ! -d "$d" ] || lacks="$lacks $(basename "$d")-(installed-by-a-person)"; done
+    [ -z "$lacks" ] || no "refused: no new version of$(echo "$lacks" | tr ' ' '\n' | sort -u | tr '\n' ' ')"
+    need=$(du -sk "$NEW" | cut -f1)
+    free=$(df -Pk "$AT" | awk 'NR == 2 { print $4 }')
+    [ "$free" -gt $((need * 2 + 10240)) ] || no "refused: $free KiB are free, twice $need and ten thousand are wanted"
+    (cd "$NEW" && rpm -U --test --oldpackage --replacepkgs --replacefiles ./*.rpm) || no "refused: the packages do not go together"
+
+    rm -rf "$AT/$name" "$AT/.new"
+    cp -r "$NEW" "$AT/.new" && sync && mv "$AT/.new" "$AT/$name"
+    keep || no "refused: what the plugins keep could not be copied"
+    mkdir -p "$WORK/tmp"
+    : > "$WORK/tmp/begun"
+    write mark "$now $name\n"
+    lay "$AT/$name" || no "$name: rpm did not get to its end"
+    runs "$AT/$name" || no "$name is not good"
+    say "$name runs"
+    ;;
+
+ArtifactCommit)
+    read -r former name < "$AT/mark" || no "nothing was begun"
+    write state "current $name\nformer $former\n"
+    rm -f "$AT/mark"
+    sync
+    ;;
+
+ArtifactRollback)
+    [ -e "$WORK/tmp/begun" ] || exit 0          # refused: nothing was changed
+    name=$(field "$WORK/files" name)
+    if [ -f "$AT/mark" ]; then
+        read -r former name < "$AT/mark"
+        back "$former" "$name" || no "back failed: $former is not whole on this car, a person is needed"
+    elif [ "$(in_state current)" = "$name" ]; then
+        former=$(in_state former)
+        [ -n "$former" ] && [ "$former" != - ] || no "back failed: there is no former bundle"
+        write mark "$former $name\n"
+        write state "current $former\nformer -\n"
+        back "$former" "$name" || no "back failed: $former is not whole on this car, a person is needed"
+    fi
+    former=$(in_state current)
+    runs "$AT/$former" || no "back failed: $former is not good either, a person is needed"
+    say "$former runs again"
+    ;;
+
+Cleanup)
+    [ ! -f "$AT/mark" ] || exit 0
+    [ -d "$AT" ] || exit 0
+    rm -rf "$AT/.new" "$AT/.kept" "$AT/.kept.new"
+    for d in "$AT"/*/; do
+        d=$(basename "$d")
+        [ "$d" = "$(in_state current)" ] || [ "$d" = "$(in_state former)" ] || [ "$d" = '*' ] || rm -rf "${AT:?}/$d"
+    done
+    ;;
+
+resume)                                         # at the car's start, before anything of the bundle
+    [ -f "$AT/mark" ] || exit 0
+    read -r former name < "$AT/mark"
+    if [ "$(in_state current)" = "$name" ]; then
+        rm -f "$AT/mark"                        # it was committed
+    else
+        back "$former" "$name" || no "back failed: a person is needed"
+    fi
+    ;;
+*) : ;;
+esac
+exit 0

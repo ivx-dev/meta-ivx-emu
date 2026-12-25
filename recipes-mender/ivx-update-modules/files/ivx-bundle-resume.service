@@ -1,0 +1,13 @@
+[Unit]
+Description=IVX: an update that was cut off is taken back
+ConditionPathExists=/var/lib/ivx/bundles/mark
+RequiresMountsFor=/var/lib/ivx/bundles
+Before=ivx-audiod.service ivx-system-ui.service nina-car-core.service theia-supervisor.service mender-updated.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/share/mender/modules/v3/ivx-bundle resume
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

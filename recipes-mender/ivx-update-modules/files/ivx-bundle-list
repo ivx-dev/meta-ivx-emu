@@ -1,0 +1,12 @@
+#!/bin/sh
+# ivx-bundle-list NAME THEIA QT FOLDER: writes FOLDER/bundle, the list of the .rpm files in it (see ivx-bundle).
+set -eu
+[ $# = 4 ] || { echo "ivx-bundle-list NAME THEIA QT FOLDER" >&2; exit 2; }
+cd "$4"
+{
+    printf 'name %s\ntheia %s\nqt %s\n' "$1" "$2" "$3"
+    for f in *.rpm; do
+        printf 'package %s %s %s\n' "$(rpm -qp --qf '%{NAME} %{VERSION}-%{RELEASE}' "$f")" "$(sha256sum "$f" | cut -d' ' -f1)" "$f"
+    done
+} > .bundle
+mv .bundle bundle
