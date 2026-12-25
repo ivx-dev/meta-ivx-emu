@@ -1,12 +1,13 @@
 """ivx-bundle in a guest of one's own: Mender's client, the image's rpm, systemd, Theia and the real packages; a power cut is one.
 
-    python3 guest.py IVX IMAGE.wic.vmdk PACKAGES RUN PORT --theia-state FILE [CASE...]
+    python3 guest.py IVX IMAGE.wic.vmdk PACKAGES RUN PORT --theia-state FILE [--newer FOLDER] [CASE...]
 
 IVX: a checkout of ivx (its emulator's library starts the guest). PACKAGES: the .rpm files of the bundle's packages as IMAGE has them.
 RUN, PORT: the guest's own folder and ssh port. The other bundles are made of the same packages (repack.py): new releases that ask for
 each other's exact build, one with a process that dies, one without a plugin.
 Until an image has them, the module, its unit, theia-state and the image's own bundle are laid into the guest here. A plugin of the
-image that is not among PACKAGES is taken out of the guest first. The guest asks no server for updates and has no key of Nina's.
+image that is not among PACKAGES is taken out of the guest first. An image without the key of its tokens gets one in the guest.
+--newer: .rpm files of later builds that name a right more, for the case `rights` (Cabin's rear windows). The guest asks no server for updates and has no key of Nina's.
 Needs docker with the image that has mender-artifact (TOOL), rpmbuild, qemu.
 """
 import argparse
@@ -30,6 +31,12 @@ import repack  # noqa: E402
 FILES = HERE.parents[1] / "recipes-mender/ivx-update-modules/files"
 TOOL = "mendersoftware/create-artifact-worker:v4.1.5"
 AT = "/var/lib/ivx/bundles"
+REAR = "Vehicle.Cabin.Door.Row2.DriverSide.Window."
+KEY = """cd /etc/kuksa-val; [ ! -s jwt.key ] || exit 0; umask 077
+openssl genrsa -out jwt.key 3072 2>/dev/null && openssl rsa -in jwt.key -pubout 2>/dev/null > /tmp/pub && cat /tmp/pub > jwt.key.pub || exit 1
+for t in /etc/ivx/vehicle/*.token; do
+    b=$(cut -d. -f1,2 $t); s=$(printf %s "$b" | openssl dgst -sha256 -sign jwt.key | openssl base64 -A | tr '+/' '-_' | tr -d =); printf %s "$b.$s" > $t
+done; sync; echo made"""
 DIES = b"#!/bin/sh\necho planted: this plugin dies\nexit 1\n"
 
 
@@ -176,21 +183,34 @@ class Server:
 
 
 class Proof:
-    def __init__(self, guest, bundles):
-        self.g, self.b, self.now = guest, bundles, "image"
+    def __init__(self, guest, bundles, newer=None):
+        self.g, self.b, self.now, self.newer = guest, bundles, "image", newer
 
     def prepare(self, theia_state):
         g, b = self.g, self.b
         g.on(fresh=True)
         g.must("rm -f /var/lib/nina/.config/fsttm/gemini.key; systemctl restart nina-car-core")
         g.pki.provision(g, pki_dir=g.run / "pki")
+        if g.must(KEY) == "made":
+            print("      the image has no key of its tokens: one was made in the guest, and the tokens signed anew")
+            g.cut()
+            g.on()
         b.theia, b.qt = g.must("rpm -q --qf '%{VERSION}' theia-runtime"), g.must("rpm -q --qf '%{VERSION}' qtbase")
         b.make("image")
         b.make("good", "r1")
         b.make("dies", "r2", replace={"ivx-plugin-feeds": {"/usr/libexec/ivx/feeds/feeds": DIES}})
         b.make("less", "r3", without=["ivx-plugin-videos"])
         b.make("next", "r4")
-        b.make("wider", "r5", replace={"ivx-plugin-hvac": {"/etc/ivx/vehicle/ivx-hvac.scope": b"group:theia\nread:Vehicle.Speed\nactuate:Vehicle.Body\n"}})
+        air = next(p for p in ("ivx-plugin-climate-set", "ivx-plugin-hvac") if p in b.old)
+        self.air = "ivx-hvac-set" if air == "ivx-plugin-hvac" else "ivx-climate-set"
+        b.make("wider", "r5", replace={air: {f"/etc/ivx/vehicle/{self.air}.scope": b"group:theia\nactuate:Vehicle.Body.Trunk.Rear.IsOpen\n"}})
+        names = ["good", "dies", "less", "next", "wider"]
+        if self.newer:
+            old, b.old = b.old, b.old | {repack.ask(p, "%{NAME}"): p for p in self.newer.glob("*.rpm")}
+            assert set(b.old) == set(old), "--newer has a package that the image has not"
+            b.make("newer")
+            b.old = old
+            names.append("newer")
         others = g.must("for d in /usr/share/ivx/plugins/*/; do rpm -qf --qf '%{NAME}\\n' ${d%/}; done | sort -u").split()
         others = [p for p in others if p not in b.old]
         if others:
@@ -205,7 +225,8 @@ class Proof:
         tar = subprocess.run(["tar", "-C", str(b.out / "image"), "-c", "."], capture_output=True, check=True).stdout
         g.must(f"tar -x -C {AT}/image && printf 'current image\\nformer -\\n' > {AT}/state && sync", data=tar)
         device = g.must("cat /var/lib/mender/device_type /etc/mender/device_type /data/mender/device_type 2>/dev/null | sed -n 's/^device_type=//p' | head -1")
-        for name in ("good", "dies", "less", "next", "wider"):
+        g.put(FILES / "vehicle-domains", "/usr/share/ivx/vehicle-domains")
+        for name in names:
             g.put(b.artifact(name, device), f"/var/lib/bundle-test/{name}.mender")
         self.car("parked")
         self.server = Server(b.out, device)
@@ -264,10 +285,42 @@ class Proof:
         assert self.state()[:2] == ["current", self.now] and len(self.state()) == 4, self.state()
 
     def wider(self):
-        """a plugin that asks for more of the vehicle than the image allows: refused before anything is touched"""
+        """a plugin that would set what is another's (the climate, the trunk): refused before anything is touched"""
         code, out = self.mender("wider")
-        assert code and "allows (ivx-hvac )" in out and len(self.state()) == 4, (code, out[-1500:])
+        assert code and f"{self.air}: actuate:Vehicle.Body.Trunk" in out and len(self.state()) == 4, (code, out[-1500:])
         self.is_whole(self.now)
+
+    def asks(self, token, what, *args):
+        """What the Databroker says to a program with this token."""
+        return self.g.ssh(f"timeout 4 {self.sim} --token /etc/ivx/vehicle/{token}.token --{what} {' '.join(args)} 2>&1 | head -c 400")[1].strip()
+
+    def rights(self):
+        """a later build of a plugin names a right more: with its bundle it has it, on the way back it has not"""
+        assert self.newer, "needs --newer"
+        self.sim = self.g.must("command -v ivx-flexgw-sim || rpm -ql ivx-flexgw-sim | grep -m1 'bin/\\|libexec/'")
+
+        def may():
+            seen, moved = self.asks("ivx-cabin", "watch", REAR + "Position"), self.asks("ivx-cabin-set", "request", "v2", REAR + "Position", "30")
+            print(f"      with {self.has()['ivx-plugin-cabin-management'][-20:]}: reads: {seen[-110:]!r}; sets: {moved[-110:]!r}")
+            return REAR in seen and "denied" not in seen.lower(), moved.endswith("\nok")
+        front = self.asks("ivx-cabin", "watch", REAR.replace("Row2", "Row1") + "Position")
+        assert "Row1" in front and "denied" not in front.lower(), "the front window cannot be read either: " + front
+        assert may() == (False, False), "the older one has the right already"
+        for commit in (False, True):
+            code, out = self.mender("newer")
+            assert code == 0 and "newer runs" in out, out[-1500:]
+            assert may() == (True, True)
+            self.is_whole("newer")
+            if not commit:
+                code, out = self.g.ssh("mender-update rollback 2>&1")
+                assert code == 0 and f"{self.now} runs again" in out, (code, out[-1500:])
+                assert may() == (False, False), "the way back left the right"
+                self.is_whole(self.now)
+        self.g.must("mender-update commit")
+        self.now = "newer"
+        logs = self.g.must("ls -l /etc/ivx/vehicle | sed 1d | awk '{print $1, $3, $4, $NF}'; stat -c '%a %U %n' /etc/kuksa-val/jwt.key")
+        print("      " + logs.replace("\n", "\n      "))
+        assert ".scope" not in logs, logs
 
     def waits(self):
         """ready: nothing begins; parked: it does. The plugin that this one lacks is gone"""
@@ -375,7 +428,7 @@ class Proof:
         self.now = "next"
 
 
-CASES = ["good", "dies", "wider", "waits", "cut_begun", "cut_middle", "cut_after", "after", "server_off", "server_script"]
+CASES = ["good", "rights", "dies", "wider", "waits", "cut_begun", "cut_middle", "cut_after", "after", "server_off", "server_script"]
 
 
 def main():
@@ -386,6 +439,7 @@ def main():
     p.add_argument("run", type=pathlib.Path)
     p.add_argument("port", type=int)
     p.add_argument("--theia-state", required=True)
+    p.add_argument("--newer", type=pathlib.Path)
     p.add_argument("--keep", action="store_true", help="the guest stays for a look")
     p.add_argument("cases", nargs="*", default=CASES)
     a = p.parse_intermixed_args()
@@ -393,12 +447,12 @@ def main():
     bad = 0
     with tempfile.TemporaryDirectory(dir=a.run.parent) as t:
         g = Guest(a.ivx, a.image, a.run, a.port)
-        proof = Proof(g, Bundles(a.packages, pathlib.Path(t)))
+        proof = Proof(g, Bundles(a.packages, pathlib.Path(t)), a.newer)
         try:
             begin = time.monotonic()
             proof.prepare(a.theia_state)
             print(f"ready after {time.monotonic() - begin:.0f} s", flush=True)
-            for c in a.cases or CASES:
+            for c in a.cases or [c for c in CASES if a.newer or c != "rights"]:
                 try:
                     getattr(proof, c)()
                     print("PASS", c, "-", getattr(proof, c).__doc__, flush=True)
