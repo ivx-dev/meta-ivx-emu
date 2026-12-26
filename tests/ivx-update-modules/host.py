@@ -47,6 +47,7 @@ case "$1" in
 daemon-reload) if [ -e $P/cut-start ]; then rm $P/cut-start; kill -9 -1; fi ;;
 is-enabled) [ "$u" != off.service ] ;;
 start | try-restart) echo "$*" >> $P/begun ;;
+stop) echo "$u" >> $P/stopped ;;
 restart) shift; for u in "$@"; do echo $(($(cat $P/$u 2>/dev/null || echo 0) + 1)) > $P/$u; done ;;
 is-active) case "$(how $u)" in *bad*|*dies*|*failed*|gone) exit 3 ;; *late*) echo x >> $P/$u.looks; [ $(wc -l < $P/$u.looks) -gt 3 ] ;; esac ;;
 is-failed) case "$(how $u)" in *failed*) ;; *) exit 1 ;; esac ;;
@@ -152,10 +153,10 @@ def plugin(out, name, version, how="good", *more):      # version 1.x is for the
                    [f"/usr/share/ivx/plugins/{name}/plugin.yaml", f"/usr/lib/theia/tree.d/ivx-plugin-{name}.json", *more])
 
 
-def shown(out, name, version, how="good", *more, pre="", says=None, shell="1"):
+def shown(out, name, version, how="good", *more, pre="", says=None, shell="1", tree=True):
     """A plugin as the marketplace has it: its plugin.yaml says its version."""
     return package(out, f"ivx-plugin-{name}", version, how, f"ivx-system-ui = {shell}",
-                   [(f"/usr/share/ivx/plugins/{name}/plugin.yaml", f"name: {name}\nversion: {says or version}\ntargets: [ivx]"), f"/usr/lib/theia/tree.d/ivx-plugin-{name}.json", *more], pre=pre)
+                   [(f"/usr/share/ivx/plugins/{name}/plugin.yaml", f"name: {name}\nversion: {says or version}\ntargets: [ivx]"), *([f"/usr/lib/theia/tree.d/ivx-plugin-{name}.json"] if tree else []), *more], pre=pre)
 
 
 class Shop:
@@ -175,6 +176,9 @@ class Shop:
                 jobs["radio" + v] = pool.submit(plugin, out, "radio", v, radio)
                 jobs["set" + v] = pool.submit(package, out, "ivx-plugin-radio-set", v, "good", "ivx-plugin-radio", [("/etc/ivx/vehicle/radio-set.scope", "group:theia\nactuate:Vehicle.Cabin.Radio.A")])
                 jobs["news" + v] = pool.submit(plugin, out, "news", v, "good", ("/etc/ivx/vehicle/news.scope", RIGHTS.replace(" ", "\n")))
+            # A plugin whose process is no child of Theia's: its unit is a package beside it, which only a bundle brings.
+            jobs["own"] = pool.submit(shown, out, "own", "1.0.0", tree=False)
+            jobs["ownunit"] = pool.submit(package, out, "ivx-own-unit", "1", "good", "ivx-plugin-own", [unit("ivx-plugin-own"), unit("ivx-plugin-own").replace(".service", ".path")])
             jobs["maps3"] = pool.submit(plugin, out, "maps", "3", "good", FOLDER)
             jobs["maps2"] = pool.submit(plugin, out, "maps", "2", "good", FOLDER, *WAITS)
             for k, scope in {"wider": WIDER, **WRONG}.items():
@@ -228,6 +232,8 @@ class Shop:
         self.bundle("partless", "ui1", "core1", "news1", start="1", gone=["ivx-plugin-radio"])
         self.bundle("partmore", *one, "news1", "lib1", start="1")
         self.bundle("libs", *one, "news1", "lib1", "lib2")
+        self.bundle("own", *one, "news1", "own", "ownunit")
+        self.bundle("ownless", *one, "news1", start="own", gone=["ivx-plugin-own", "ivx-own-unit"])
         self.bundle("nolib", *one, "news1", "lib2", start="libs", gone=["lib1"])
         self.bundle("libswant", *one, "news1", "lib1", "wants")
         self.bundle("nolibwant", *one, "news1", "wants", start="libswant", gone=["lib1"])
@@ -265,6 +271,8 @@ class Shop:
         self.artifact("elsewhere", "go", "1.1.0", shown(o / "one", "go", "1.1.0", shell="2"))
         self.artifact("bad2", "go", "1.2.0", shown(o / "one", "go", "1.2.0", "bad", shell="2"))
         self.artifact("fails2", "go", "1.3.0", shown(o / "one", "go", "1.3.0", shell="2", pre="exit 1"))
+        for v, how in (("1.1.0", "good"), ("1.2.0", "good"), ("1.3.0", "dies")):
+            self.artifact("own" + v, "own", v, shown(o / "one", "own", v, how, tree=False))
         self.artifact("liar", "chess", "1.1.0", shown(o / "liar", "chess", "1.1.0", says="9.0.0"))
         self.artifact("notits", "chess", "1.1.0", chess["1.1.0"], self.rpm["lib1"])
         self.artifact("cars", "core", "1.1.0", self.rpm["core2"])
@@ -1181,6 +1189,20 @@ def plugin_bad(car):
     assert code == 1 and "could not be laid: the car is as it was" in said and car.has() == all_of("2") and car.state() == untouched_two, (said, car.state())
 
 
+def plugin_with_unit(car):
+    """one whose process is a unit of its own, which the bundle brought: its next version alone is started, one that ends again and again is not kept, and it is stopped when a bundle takes it out"""
+    on(car, "own")
+    stopped, runs = car.at / "var/play/stopped", car.at / "var/play/ivx-plugin-own.service"
+    assert car.one("plugin @own1.2.0")[0] == 0 and car.has()["own"] == "1.2.0" and car.has()["ivx-own-unit"] == "1" and int(runs.read_text()) == 1, car.said
+    assert car.one("mine")[1] == "changed own 1.2.0\n" and "start ivx-plugin-own.path" in (car.at / "var/play/begun").read_text()
+    code, _, said = car.one("plugin @own1.3.0")
+    assert code == 1 and "does not run: the car is as it was" in said and car.has()["own"] == "1.2.0" and not stopped.exists(), said
+    assert car.one("plugin @own1.1.0")[0] == 0 and not stopped.exists(), car.said
+    on(car, "own")
+    assert car.mender("ownless") and "own" not in car.has() and "ivx-own-unit" not in car.has(), car.said
+    assert sorted(set(stopped.read_text().split())) == ["ivx-plugin-own.path", "ivx-plugin-own.service"]
+
+
 def plugin_cut(place):
     def case(car):
         """the power goes while a plugin is laid: the car has its bundle again, and takes the plugin the next time"""
@@ -1250,7 +1272,7 @@ def plugin_no_way_back(car):
     assert "chess" not in car.has() and car.state() == ONE
 
 
-CASES = {f.__name__: f for f in (listing, listing_refused, plugin_alone, plugin_of_bundle, plugin_refused, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (listing, listing_refused, plugin_alone, plugin_of_bundle, plugin_refused, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("ivx-plugin-chess-1.1.0", "start")}
@@ -1281,6 +1303,7 @@ CONTROLS = [
     ('[ ! -f "$AT/mark" ] || no "an update', 'true || no "an update', "plugin_busy"),
     ('alone -w 900 ||', "true ||", "plugin_waited_for"),
     ('alone -n || exit 0', "true", "plugin_cleanup"),
+    ('|| systemctl stop "$u" 2>/dev/null', "|| true", "plugin_with_unit"),
     ('|| no "refused: its list has what only a car writes"', "|| true", "server_writes_no_own"),
     ("|| no \"refused: $plugin belongs to the car\"", "|| true", "remove_refused"),
     ('[ -n "$(of_plugin "$AT/$now" "$plugin")" ] || no', 'true || no', "remove_refused"),
