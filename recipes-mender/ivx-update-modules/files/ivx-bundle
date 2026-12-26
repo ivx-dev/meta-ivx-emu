@@ -324,8 +324,13 @@ tokens() {
 }
 
 # What starts of the bundle in $1: systemd's units, and the groups of Theia's tree.
-units() { (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^.*/systemd/system/\([^/@]*[.]service\)$,\1,p' | sort -u; }
-all_units() { (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^.*/systemd/system/\([^/@]*[.]\(service\|path\|socket\|timer\)\)$,\1,p' | sort -u; }
+# A system part's units are nothing without the plugin: they are stopped with it, and not demanded.
+live_files() {
+    { for p in $(names "$1"); do ! of_system "$p" || [ -n "$(whose "$1" "$p")" ] || echo "- $p"; done; files_in "$1"; } |
+        awk '$1 == "-" { off[$2]; next } !($1 in off)'
+}
+units() { live_files "$1" | sed -n 's,^.*/systemd/system/\([^/@]*[.]service\)$,\1,p' | sort -u; }
+all_units() { live_files "$1" | sed -n 's,^.*/systemd/system/\([^/@]*[.]\(service\|path\|socket\|timer\)\)$,\1,p' | sort -u; }
 groups() { (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^/usr/lib/theia/tree[.]d/\([^/]*\)[.]json$,\1,p' | sort -u; }
 
 # The packages of $1 in one transaction, all or those that changed ($3, see `parts`); what only $2 has is taken out first, for it
@@ -362,7 +367,7 @@ runs() {
     if files_in "$1" | grep -q '/udev/rules[.]d/.'; then            # the devices were there before the rules
         { udevadm control --reload && udevadm trigger --action=add && udevadm settle -t 20; } || true
     fi
-    for u in $(files_in "$1" | sed -n 's,^[^ ]* .*/systemd/system/\([^/@]*[.]\(path\|socket\|timer\)\)$,\1,p' | sort -u); do
+    for u in $(all_units "$1" | grep -v '[.]service$'); do
         ! systemctl is-enabled -q "$u" 2>/dev/null || systemctl start "$u" || true
     done
     since=$(date +%s)
@@ -593,7 +598,12 @@ begin() {
 # What no bundle of this car's needs any more.
 clean() {
     rm -rf /var/lib/ivx/plugins/.off
-    rm -rf "$AT/.new" "$AT/.kept" "$AT/.kept.new" "$AT/.moved"
+    rm -rf "$AT/.new" "$AT/.kept" "$AT/.kept.new" "$AT/.moved" "$AT/.own" "$AT/.own.new" "$AT/.out" "$AT/.check"
+    for f in "$AT"/.signed/*; do                # of a plugin that no bundle here says a person put in
+        is=$(basename "$f" .mender)
+        cat "$AT/$(in_state current)/bundle" "$AT/$(in_state former)/bundle" 2>/dev/null |
+            awk -v is="$is" '$1 == "own" && $2 != "removed" && "ivx-plugin-" $3 "-" $4 == is { found = 1 } END { exit !found }' || rm -f "$f"
+    done
     for d in "$AT"/*/; do
         d=$(basename "$d")
         [ "$d" = "$(in_state current)" ] || [ "$d" = "$(in_state former)" ] || [ "$d" = '*' ] || rm -rf "${AT:?}/$d"
@@ -617,6 +627,18 @@ opened() {
     [ "$(printf '%s\n' "$is" | sed -n 's/^  - Type: //p')" = "$2" ] || no "refused: it is of another kind"
     [ "$(printf '%s\n' "$title" | grep -c .)" = 1 ] && printf '%s\n' "$title" | grep -q -x -E -e "$3" || no "refused: it is called $title"
     mkdir "$WORK/files" && mender-artifact dump --files "$WORK/files" "$1" >/dev/null 2>&1 || no "refused: it cannot be opened"
+}
+
+# The artifact $1 is one plugin of the marketplace, with its own things alone: $NEW is the folder of its packages, $plugin and $version what it is.
+a_plugin() {
+    opened "$1" ivx-plugin 'ivx-plugin-[a-z][a-z0-9-]*-[0-9]+[.][0-9]+[.][0-9]+'
+    NEW="$WORK/files"
+    [ -f "$NEW/bundle" ] && ! grep -v -E -q '^(plugin [a-z][a-z0-9-]* [0-9]+[.][0-9]+[.][0-9]+|package [A-Za-z0-9][A-Za-z0-9._+-]* [A-Za-z0-9][A-Za-z0-9._+~-]* [0-9a-f]{64} [A-Za-z0-9][A-Za-z0-9._+~-]*[.]rpm)$' "$NEW/bundle" &&
+        [ "$(grep -c '^plugin ' "$NEW/bundle")" = 1 ] || no "refused: its list is none of a plugin"
+    [ "$(sed -n 's/^package .* //p' "$NEW/bundle" | sort)" = "$(cd "$NEW" && ls -A | grep -v '^bundle$' | sort)" ] || no "refused: its files are not those of its list"
+    plugin=$(field "$NEW" plugin); version=${plugin#* }; plugin=${plugin% *}
+    [ "$title" = "ivx-plugin-$plugin-$version" ] || no "refused: it is called $title and has $plugin $version"
+    own_only "$NEW" "$plugin"
 }
 
 # The packages of plugin $2 in the bundle in $1: those that are of it and of no other.
@@ -695,10 +717,11 @@ order() {
 }
 
 # The version that the plugin $2 says of itself in the bundle in $1.
-version_of() {
+version_of() { yaml_of "$1" "$2" | sed -n 's/^version: *//p'; }
+yaml_of() {
     for p in $(of_plugin "$1" "$2"); do
         rpm2cpio "$1/$(list_of "$1" | sed -n "s/^package $p [^ ]* [^ ]* //p")" | cpio -i --quiet --to-stdout ".$PLUGINS/$2/plugin.yaml" 2>/dev/null
-    done | sed -n 's/^version: *//p'
+    done
 }
 
 # In $AT/.new the bundle that runs, without what plugin $1 has there, and with the packages in folder $2, if it is given; $3: the line `own`.
@@ -721,6 +744,65 @@ compose() {
         [ -z "$2" ] || [ ! -e "$2/$file" ] || from=$2
         ln "$from/$file" "$AT/.new/$file" 2>/dev/null || cp "$from/$file" "$AT/.new/$file" || return 1
     done
+}
+
+# ---- a new bundle keeps the person's part
+
+# In $NEW, the car's new bundle, the plugin $1 is exchanged for that in the folder $2, or goes. And as it was before.
+exchange() {
+    rm -rf "$AT/.out" && mkdir "$AT/.out" && cp "$NEW/bundle" "$AT/.out/.whole" && mv "$AT/.out/.whole" "$AT/.out/bundle" || return 1
+    for p in $(of_plugin "$NEW" "$1"); do
+        mv "$NEW/$(list_of "$NEW" | sed -n "s/^package $p [^ ]* [^ ]* //p")" "$AT/.out/" || return 1
+        awk -v p="$p" '!($1 == "package" && $2 == p)' "$NEW/bundle" > "$AT/.out/.less" && cat "$AT/.out/.less" > "$NEW/bundle" || return 1
+    done
+    rm -f "$AT/.out/.less"
+    [ -z "$2" ] || { grep '^package ' "$2/bundle" >> "$NEW/bundle" && (cd "$2" && for f in *.rpm; do [ ! -e "$NEW/$f" ] && cp "$f" "$NEW/$f" || exit 1; done); }
+}
+exchange_back() {
+    [ -f "$AT/.out/bundle" ] || return 0        # nothing was taken yet
+    [ -z "$1" ] || (cd "$1" && for f in *.rpm; do awk -v f="$f" '$1 == "package" && $NF == f { found = 1 } END { exit !found }' "$AT/.out/bundle" || rm -f "$NEW/$f"; done)
+    mv "$AT/.out"/* "$NEW/"
+}
+newer() { awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, "."); for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 > y[i] + 0); exit 1 }'; }
+
+# What a person did to the plugins of $now is done to $NEW too, and then $name says so. Taken out stays out, but for what belongs to the
+# car. Put in, or a newer one than the bundle has, is laid again of the signed file that the car kept, which is looked at as on its first
+# day: keys may have changed. What does not go with the new bundle is left, and said: it is never a reason to refuse the bundle.
+persons_part() {
+    [ -f "$AT/$now/bundle" ] && own=$(field "$AT/$now" own) && [ -n "$own" ] || return 0
+    of="$name $(digest "$NEW")"
+    : > "$AT/.own"
+    while read -r did plugin version <&3; do
+        there=$(of_plugin "$NEW" "$plugin")
+        is=$([ -z "$there" ] || version_of "$NEW" "$plugin")
+        with=
+        case "$did" in
+        removed)
+            [ -n "$there" ] || { echo "own removed $plugin $version" >> "$AT/.own"; continue; }
+            ! yaml_of "$NEW" "$plugin" | grep -q -E '^removable: *false' || { say "$plugin comes back: it belongs to the car"; continue; }
+            ;;
+        *)
+            [ -n "$there" ] || [ "$did" = added ] || { say "$plugin goes: the new bundle has it no more"; continue; }
+            [ -z "$there" ] || newer "$version" "${is:-0}" || continue
+            with="$AT/.check/files"
+            rm -rf "$AT/.check" && mkdir -p "$AT/.check/tmp"
+            why=$( (WORK="$AT/.check"; a_plugin "$AT/.signed/ivx-plugin-$plugin-$version.mender") 2>&1) || { say "$plugin $version is not kept: ${why#*refused: }"; continue; }
+            did=added; [ -z "$there" ] || did=changed
+            ;;
+        esac
+        if ! exchange "$plugin" "$with"; then why="it could not be put together"
+        elif why=$( (fits) 2>&1); then echo "own $did $plugin $version" >> "$AT/.own"; continue; fi
+        exchange_back "$with"
+        say "$plugin $version: not as the person had it: ${why#*refused: }"
+    done 3<<EOF
+$own
+EOF
+    if [ -s "$AT/.own" ]; then
+        k=0; [ "${now%+*}" != "$name" ] || k=${now##*+}
+        name="$name+$((k + 1))"
+        { echo "name $name"; grep -E '^(theia|qt) ' "$NEW/bundle"; echo "base $of"; cat "$AT/.own"; grep -E '^(package|config) ' "$NEW/bundle"; } > "$AT/.own.new" && mv "$AT/.own.new" "$NEW/bundle"
+    fi
+    rm -rf "$AT/.own" "$AT/.out" "$AT/.check"
 }
 
 # What the car composed for $1, a plugin, is laid, or the car is as it was.
@@ -784,6 +866,7 @@ ArtifactInstall | check)
     room "$NEW"
     gather "$NEW" || no "refused: the bundle is not whole"
     NEW="$AT/.new"
+    persons_part
     fits
     [ "$STATE" != check ] || exit 0
     parked || no "not now: the car was not parked"
@@ -808,7 +891,8 @@ ArtifactRollback)
     if [ -f "$AT/mark" ]; then
         read -r former name < "$AT/mark"
         back "$former" "$name" || no "back failed: $former is not whole on this car, a person is needed"
-    elif [ "$(in_state current)" = "$name" ]; then
+    elif is=$(in_state current) && [ "${is%+*}" = "$name" ]; then       # with the person's part it is NAME+NUMBER
+        name=$is
         former=$(in_state former)
         [ -n "$former" ] && [ "$former" != - ] || no "back failed: there is no former bundle"
         write mark "$former $name\n"
@@ -856,14 +940,7 @@ plugin | remove)
     [ -z "$other" ] || no "refused: this car has another $(echo ${other%% *}) than its bundle"
     if [ "$STATE" = plugin ]; then
         FILE=$(readlink -f "$2") && [ -f "$FILE" ] || no "refused: there is no such file"
-        opened "$FILE" ivx-plugin 'ivx-plugin-[a-z][a-z0-9-]*-[0-9]+[.][0-9]+[.][0-9]+'
-        NEW="$WORK/files"
-        [ -f "$NEW/bundle" ] && ! grep -v -E -q '^(plugin [a-z][a-z0-9-]* [0-9]+[.][0-9]+[.][0-9]+|package [A-Za-z0-9][A-Za-z0-9._+-]* [A-Za-z0-9][A-Za-z0-9._+~-]* [0-9a-f]{64} [A-Za-z0-9][A-Za-z0-9._+~-]*[.]rpm)$' "$NEW/bundle" &&
-            [ "$(grep -c '^plugin ' "$NEW/bundle")" = 1 ] || no "refused: its list is none of a plugin"
-        [ "$(sed -n 's/^package .* //p' "$NEW/bundle" | sort)" = "$(cd "$NEW" && ls -A | grep -v '^bundle$' | sort)" ] || no "refused: its files are not those of its list"
-        plugin=$(field "$NEW" plugin); version=${plugin#* }; plugin=${plugin% *}
-        [ "$title" = "ivx-plugin-$plugin-$version" ] || no "refused: it is called $title and has $plugin $version"
-        own_only "$NEW" "$plugin"
+        a_plugin "$FILE"
         room "$NEW"
         did=added
         if grep -q -E "^own (changed|removed) $plugin " "$AT/$now/bundle"; then did=changed
@@ -874,6 +951,7 @@ plugin | remove)
             [ "$(whose "$AT/.new" "$p")" = "$plugin" ] || no "refused: $p is not of the plugin $plugin"
         done
         [ "$(version_of "$AT/.new" "$plugin")" = "$version" ] || no "refused: the plugin says another version of itself than $version"
+        mkdir -p "$AT/.signed" && cp "$FILE" "$AT/.signed/$title.new" && mv "$AT/.signed/$title.new" "$AT/.signed/$title.mender" || no "refused: it could not be kept"
         change "$plugin $version"
     else
         plugin=$2
