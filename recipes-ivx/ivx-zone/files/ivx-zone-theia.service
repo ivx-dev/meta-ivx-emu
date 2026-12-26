@@ -1,0 +1,22 @@
+[Unit]
+Description=IVX: Theia's identity key in the security zone (emulated): made once, its certificate request, com's key form
+# The zone's first unit lays the layout and the unit's id; this one needs it. Trouble here stops Theia alone, never the
+# update client or the shell server, which need only the first unit.
+Requires=ivx-zone.service
+After=ivx-zone.service
+Before=theia-supervisor.service
+RequiresMountsFor=/security-zone
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/ivx/ivx-zone theia
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

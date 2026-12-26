@@ -1,2 +1,3 @@
 theia::910:910:Theia services:/opt/theia:/sbin/nologin
 nina::911:911:Nina:/var/lib/nina:/sbin/nologin
+ivx-zone::912:912:IVX security zone:/security-zone:/sbin/nologin

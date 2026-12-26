@@ -2,14 +2,22 @@ SUMMARY = "The security zone of a unit, emulated in a folder: its layout, its id
 DESCRIPTION = "At every start, before the update client and the shell server: /security-zone with its modes, the unit id, \
 the lifecycle, the fleet's public files from the image, the update client's key made in its own SoftHSM2 store (through \
 pkcs11-provider) and the shell server's host key. A key is made once on the unit and never a second time without a new \
-enrolment. The zone is emulated: root on the unit can use its keys, and it says so."
+enrolment. The zone is emulated: root on the unit can use its keys, and it says so. Its second unit makes Theia's \
+identity key (com's TLS key) in a token of its own, owned by the zone's user, with its certificate request."
 LICENSE = "Apache-2.0"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
 SRC_URI = "file://ivx-zone file://ivx-zone-token.c file://ivx-zone.service file://openssl-mender-auth.cnf \
-           file://mender-authd.conf file://sshd-zone.conf file://sshdgenkeys.conf file://05-ivx-zone.conf"
+           file://mender-authd.conf file://sshd-zone.conf file://sshdgenkeys.conf file://05-ivx-zone.conf \
+           file://ivx-zone-theia.service file://openssl-theia.cnf file://theia-supervisor-zone.conf"
 S = "${UNPACKDIR}"
-inherit systemd
-SYSTEMD_SERVICE:${PN} = "ivx-zone.service"
+inherit systemd useradd
+SYSTEMD_SERVICE:${PN} = "ivx-zone.service ivx-zone-theia.service"
+# The zone's own user owns Theia's token (p11-kit server serves it as this user); theia owns com's PIN file. Static ids
+# in files/ivx-passwd and files/ivx-group.
+USERADD_PACKAGES = "${PN}"
+GROUPADD_PARAM:${PN} = "--system ivx-zone; --system theia"
+USERADD_PARAM:${PN} = "--system --gid ivx-zone --no-create-home --home-dir /security-zone --shell /sbin/nologin ivx-zone; \
+                       --system --gid theia --no-create-home --home-dir /opt/theia --shell /sbin/nologin theia"
 DEPENDS = "p11-kit"
 do_configure[noexec] = "1"
 # The store's first initialisation, by PKCS#11 itself (no PIN on a command line; nothing of IVX on a unit is Python).
@@ -20,9 +28,13 @@ do_install() {
     install -D -m 0755 ${S}/ivx-zone ${D}${libexecdir}/ivx/ivx-zone
     install -D -m 0755 ${B}/ivx-zone-token ${D}${libexecdir}/ivx/ivx-zone-token
     install -D -m 0644 ${S}/ivx-zone.service ${D}${systemd_system_unitdir}/ivx-zone.service
+    install -D -m 0644 ${S}/ivx-zone-theia.service ${D}${systemd_system_unitdir}/ivx-zone-theia.service
+    install -D -m 0644 ${S}/theia-supervisor-zone.conf ${D}${systemd_system_unitdir}/theia-supervisor.service.d/ivx-zone.conf
     install -d ${D}${sysconfdir}/ivx/zone
     sed 's,@LIBDIR@,${libdir},g' ${S}/openssl-mender-auth.cnf > ${D}${sysconfdir}/ivx/zone/openssl-mender-auth.cnf
     chmod 0644 ${D}${sysconfdir}/ivx/zone/openssl-mender-auth.cnf
+    sed 's,@LIBDIR@,${libdir},g' ${S}/openssl-theia.cnf > ${D}${sysconfdir}/ivx/zone/openssl-theia.cnf
+    chmod 0644 ${D}${sysconfdir}/ivx/zone/openssl-theia.cnf
     echo "The shell server's host key is made in the security zone (ivx-zone), never in /etc/ssh." \
         > ${D}${sysconfdir}/ivx/zone/ssh-host-key-in-zone
     install -D -m 0644 ${S}/mender-authd.conf ${D}${systemd_system_unitdir}/mender-authd.service.d/ivx-zone.conf

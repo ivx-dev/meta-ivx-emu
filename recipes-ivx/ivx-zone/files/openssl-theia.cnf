@@ -1,0 +1,23 @@
+# OpenSSL for the zone's own work on Theia's identity key (ivx-zone theia): the default provider, and pkcs11-provider
+# in front of the token "theia" (tokens/theia/, named by SOFTHSM2_CONF). The PIN is named by the key's URI
+# (pin-source=file:), never here: a token PIN in this file makes pkcs11-provider 1.2 fail to make a key. With
+# encode-provider-uri-to-pem, a key written out is its URI in pkcs11-provider's PEM form (certs/device.uri.pem), never
+# the key: com's OpenSSL reads that PEM as its key file.
+openssl_conf = ivx_zone
+
+[ivx_zone]
+providers = ivx_zone_providers
+
+[ivx_zone_providers]
+default = ivx_zone_default
+pkcs11 = ivx_zone_pkcs11
+
+[ivx_zone_default]
+activate = 1
+
+[ivx_zone_pkcs11]
+module = @LIBDIR@/ossl-modules/pkcs11.so
+pkcs11-module-path = @LIBDIR@/softhsm/libsofthsm2.so
+pkcs11-module-load-behavior = early
+pkcs11-module-encode-provider-uri-to-pem = true
+activate = 1

@@ -1,5 +1,6 @@
 """The security zone's first start (ivx-zone), run with the image's own programs against a folder: its layout and modes,
-the update client's key made in the engine and judged by Go, and every refusal that keeps a unit from a new identity.
+the update client's key made in the engine and judged by Go, Theia's identity key made in a token of its own (3a), and
+every refusal that keeps a unit from a new identity.
 
     python3 host.py RPMS
 
@@ -15,6 +16,7 @@ import os
 import pathlib
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -55,6 +57,12 @@ class Image(engine_test.Unit):
         w = self.libexec / "ivx-zone-token"
         w.write_text(f"#!/bin/sh\nexec {lib}/ld-linux-x86-64.so.2 --library-path {lib} {at}/ivx-zone-token \"$@\"\n")
         w.chmod(0o755)
+        # the tests' own look into a token (attributes of a key pair), built the same way
+        subprocess.run([cc, "-O2", "-Wall", "-Werror", "-I", self.root / "usr/include/p11-kit-1", "-o", at / "device-attrs.bin",
+                        HERE / "device-attrs.c", "-ldl"], check=True)
+        self.attrs = at / "device-attrs"
+        self.attrs.write_text(f"#!/bin/sh\nexec {lib}/ld-linux-x86-64.so.2 --library-path {lib} {at}/device-attrs.bin \"$@\"\n")
+        self.attrs.chmod(0o755)
 
 
 def tree(z):
@@ -116,14 +124,39 @@ def main():
             ident.chmod(0o755)
             cnf = (FILES / "openssl-mender-auth.cnf").read_text().replace("@LIBDIR@", str(lib)).replace("/security-zone", f"{r}/security-zone")
             (r / "openssl.cnf").write_text(cnf)
+            theia_cnf = FILES / "openssl-theia.cnf"
+            if theia_cnf.exists():
+                (r / "openssl-theia.cnf").write_text(theia_cnf.read_text().replace("@LIBDIR@", str(lib)))
+            # com's side, as a test fixture: OpenSSL with the token's PIN from theia's own file (step 2 puts p11-kit's
+            # client in front; the key's URI and the PEM do not change)
+            (r / "com.cnf").write_text("openssl_conf = c\n[c]\nproviders = p\n[p]\ndefault = d\npkcs11 = k\n[d]\nactivate = 1\n[k]\n"
+                                       f"module = {lib}/ossl-modules/pkcs11.so\npkcs11-module-path = {img.engine}\n"
+                                       f"pkcs11-module-token-pin = file:{r}/security-zone/principals/theia/pin\nactivate = 1\n")
             return r
 
-        def start(r, **env):
+        chowns = at / "chown.log"
+        (at / "chown").write_text(f"#!/bin/sh\necho \"$*\" >> {chowns}\n")
+        (at / "chown").chmod(0o755)
+
+        def start(r, *args, **env):
             e = {"PATH": f"{img.bin}:{os.environ['PATH']}", "IVX_ZONE_ROOT": str(r), "IVX_ZONE_IDENTITY": str(r / "identity"),
-                 "IVX_ZONE_OPENSSL_CONF": str(r / "openssl.cnf"), "IVX_ZONE_SOFTHSM": str(img.engine),
-                 "IVX_ZONE_LIBEXEC": str(img.libexec), **env}
-            done = subprocess.run(["sh", FILES / "ivx-zone"], env=e, capture_output=True, text=True)
+                 "IVX_ZONE_OPENSSL_CONF": str(r / "openssl.cnf"), "IVX_ZONE_OPENSSL_THEIA": str(r / "openssl-theia.cnf"),
+                 "IVX_ZONE_SOFTHSM": str(img.engine), "IVX_ZONE_LIBEXEC": str(img.libexec), "IVX_ZONE_CHOWN": str(at / "chown"), **env}
+            done = subprocess.run(["sh", FILES / "ivx-zone", *args], env=e, capture_output=True, text=True)
             return done.returncode, done.stdout + done.stderr
+
+        def theia_engine(r, *args, conf=None):
+            z = r / "security-zone"
+            e = {"PATH": f"{img.bin}:{os.environ['PATH']}", "OPENSSL_CONF": str(conf or r / "openssl-theia.cnf"),
+                 "SOFTHSM2_CONF": str(z / "tokens/theia/softhsm2.conf")}
+            done = subprocess.run(["openssl", *args], env=e, cwd=r, capture_output=True, text=True)
+            return done.returncode, done.stdout + done.stderr
+
+        def attrs(r):
+            z = r / "security-zone"
+            done = subprocess.run([img.attrs, img.engine, "theia", "device", z / "principals/theia/pin"], capture_output=True,
+                                  text=True, env={"SOFTHSM2_CONF": str(z / "tokens/theia/softhsm2.conf")})
+            return done.stdout + done.stderr
 
         def engine(r, *args):
             z = r / "security-zone"
@@ -189,14 +222,97 @@ def main():
         check("the host key's public half in certs/ is the key's", kg.returncode == 0 and
               kg.stdout.split()[:2] == (z / "certs/ssh_host_ed25519_key.pub").read_text().split()[:2], kg.stderr)
 
+        # --- Theia's identity key (3a): the zone's second unit makes it in a token of its own, with its request
+        code, said = start(r, "theia")
+        if not check("theia: the zone's second unit makes Theia's key", code == 0, said):
+            print(f"{wrong} WRONG")
+            return 1
+        modes = {p: m for p, m, _ in tree(z)}
+        want = {"tokens/theia": "0o700", "tokens/theia/store": "0o700", "tokens/theia/softhsm2.conf": "0o600",
+                "principals": "0o755", "principals/theia": "0o500", "principals/theia/pin": "0o400",
+                "certs/device.pub": "0o644", "certs/device.csr": "0o644", "certs/device.uri.pem": "0o644"}
+        bad = {p: (modes.get(p), m) for p, m in want.items() if modes.get(p) != m}
+        check("theia: the layout and every mode", not bad, bad)
+        loose = [p for p, m, _ in tree(z) if p.startswith("tokens/theia/store/") and int(m, 8) & 0o077]
+        check("theia: nothing in its store is readable by a group or others", not loose, loose)
+        log = chowns.read_text() if chowns.exists() else ""
+        check("theia: the store goes to the zone's user (p11-kit server's), the PIN file and its folder to theia",
+              f"-R ivx-zone:ivx-zone {z}/tokens/theia" in log and f"theia:theia {z}/principals/theia/pin" in log
+              and f"theia:theia {z}/principals/theia" in log.splitlines(), log)
+        conf = (z / "tokens/theia/softhsm2.conf").read_text() if (z / "tokens/theia/softhsm2.conf").exists() else ""
+        check("theia: its SoftHSM2 config names its own store, and SoftHSM's hashed ECDSA is off (as for the update key)",
+              f"directories.tokendir = {z}/tokens/theia/store" in conf and "slots.mechanisms = -CKM_ECDSA_SHA1," in conf and "CKM_ECDSA_SHA256" in conf, conf)
+        a = attrs(r)
+        ids = re.findall(r"id=([0-9a-f]*)", a)
+        check("theia: one private key 'device': private, sensitive, never extractable, made in the token, for signing",
+              "private n=1 private=1 sensitive=1 extractable=0 never_extractable=1 local=1 sign=1" in a, a)
+        check("theia: one public half, with the private key's CKA_ID (pkcs11-provider pairs them by it)",
+              "public n=1" in a and len(ids) == 2 and ids[0] and ids[0] == ids[1], a)
+        check("theia: logged in with the PIN, the key's value is still refused", "value refused" in a, a)
+        tpin = (z / "principals/theia/pin").read_text().strip() if (z / "principals/theia/pin").exists() else ""
+        check("theia: its PIN is 32 characters and not printed", len(tpin) == 32 and tpin not in said, said)
+        holders = [str(p) for p in [*z.rglob("*"), *FILES.iterdir(), r / "openssl-theia.cnf"]
+                   if p.is_file() and p != z / "principals/theia/pin" and tpin and tpin.encode() in p.read_bytes()]
+        check("theia: the PIN is in its own file only", not holders, holders)
+        check("theia: the PIN is not the update client's", tpin != pin)
+        code, said = theia_engine(r, "pkey", "-in", f"pkcs11:token=theia;object=device;type=public", "-pubin", "-pubout")
+        dpub = (z / "certs/device.pub").read_text() if (z / "certs/device.pub").exists() else ""
+        check("theia: certs/device.pub is the token's public half", code == 0 and said.strip() == dpub.strip() and dpub, said)
+        check("theia: the update server's Go takes it (the curve by its name)",
+              subprocess.run([at / "taker", z / "certs/device.pub"], capture_output=True).returncode == 0)
+        req = subprocess.run(["openssl", "req", "-in", z / "certs/device.csr", "-noout", "-verify", "-subject", "-pubkey"],
+                             env=plain, capture_output=True, text=True)
+        check("theia: certs/device.csr is signed by the key, for CN = id/unit, with device.pub in it",
+              req.returncode == 0 and f"CN={UNIT}" in req.stdout.replace(" = ", "=") and dpub and dpub.strip() in req.stdout,
+              req.stdout + req.stderr)
+        check("theia: Go takes the request", subprocess.run([at / "taker", z / "certs/device.csr"], capture_output=True).returncode == 0)
+        pem = (z / "certs/device.uri.pem").read_text() if (z / "certs/device.uri.pem").exists() else ""
+        der = subprocess.run(["openssl", "asn1parse", "-in", z / "certs/device.uri.pem"], env=plain, capture_output=True, text=True)
+        check("theia: certs/device.uri.pem is pkcs11-provider's URI form, naming the token and the key, and no PIN",
+              pem.startswith("-----BEGIN PKCS#11 PROVIDER URI-----") and "PRIVATE KEY" not in pem and "token=theia" in der.stdout
+              and "object=device" in der.stdout and "pin" not in der.stdout.lower(), pem + der.stdout + der.stderr)
+
+        # com's TLS with that PEM as its key file: the fleet's CA signs the request, s_server serves, s_client checks
+        subprocess.run(["openssl", "x509", "-req", "-in", z / "certs/device.csr", "-CA", z / "trust/fleet-ca.crt", "-CAkey",
+                        r / "ca.key", "-days", "1", "-out", r / "device.crt"], env=plain, capture_output=True)
+
+        def serve(conf):
+            with socket.socket() as so:
+                so.bind(("127.0.0.1", 0))
+                port = so.getsockname()[1]
+            e = {"PATH": f"{img.bin}:{os.environ['PATH']}", "OPENSSL_CONF": str(conf),
+                 "SOFTHSM2_CONF": str(z / "tokens/theia/softhsm2.conf")}
+            srv = subprocess.Popen(["openssl", "s_server", "-accept", f"127.0.0.1:{port}", "-naccept", "1", "-www", "-cert", r / "device.crt",
+                                    "-key", z / "certs/device.uri.pem"], env=e, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True)
+            first = ""
+            while "ACCEPT" not in first:        # it may say something first; it ends when it has no key
+                line = srv.stdout.readline()
+                if not line:
+                    srv.wait(10)
+                    return first
+                first += line
+            cl = subprocess.run(["openssl", "s_client", "-connect", f"127.0.0.1:{port}", "-CAfile", z / "trust/fleet-ca.crt",
+                                 "-verify_return_error"], env=plain, input="", capture_output=True, text=True, timeout=30)
+            srv.wait(30)
+            return cl.stdout + cl.stderr + "\nSERVER: " + first + srv.stdout.read()
+        said = serve(r / "com.cnf")
+        check("theia: com's TLS with certs/device.uri.pem as its key (the PIN from theia's file): TLSv1.3, the fleet's CA verifies",
+              "Verify return code: 0 (ok)" in said and "TLSv1.3" in said, [l for l in said.split("SERVER:")[-1].splitlines() if "error" in l.lower() or "ACCEPT" in l][:4])
+        said = serve("/dev/null")
+        check("theia: control: without pkcs11-provider the same PEM gives no key, and nothing is served",
+              "Verify return code: 0 (ok)" not in said and "ACCEPT" not in said, said[-300:])
+
         # --- every later start: nothing anew
         def kept(z):     # SoftHSM rewrites its token.object (its own bookkeeping) at every login; the keys stay
             return [x for x in tree(z) if not x[0].endswith("/token.object")]
         before = kept(z)
         code, said = start(r)
+        code2, said2 = start(r, "theia")
         after = kept(z)
-        check("a second start changes nothing (but SoftHSM's own token.object): the keys and their public halves stay",
-              code == 0 and after == before, [x for x in after if x not in before] + ["was:"] + [x for x in before if x not in after])
+        check("a second start of both units changes nothing (but SoftHSM's own token.object): the keys and their public halves stay",
+              code == 0 and code2 == 0 and after == before,
+              [said2] + [x for x in after if x not in before] + ["was:"] + [x for x in before if x not in after])
 
         # --- no silent new identity
         def refused(what, r, mend, needle):
@@ -248,6 +364,69 @@ def main():
         check("the store's initialiser refuses a store that has a token: it is never initialised again",
               tok.returncode != 0 and "has a token already" in tok.stderr and kept(uz) == was, tok.stderr)
 
+        # --- Theia's key: no silent new identity either, and Theia's trouble never holds the update client or the shell
+        def theia_refused(what, mend, needle):
+            u = unit()
+            start(u)
+            start(u, "theia")
+            uz = u / "security-zone"
+            try:
+                mend(uz)
+            except OSError as e:
+                check(f"theia: a made key to take away: {what}", False, e)
+                return
+            pub = (uz / "certs/device.pub").read_bytes() if (uz / "certs/device.pub").exists() else b""
+            code, said = start(u, "theia")
+            check(f"theia: refused, and says why: {what}", code != 0 and "REFUSED" in said and needle in said, said)
+            check(f"theia: ... and makes nothing anew: {what}",
+                  not pub or not (uz / "certs/device.pub").exists() or (uz / "certs/device.pub").read_bytes() == pub)
+            code, said = start(u)
+            check(f"theia: ... and the zone's first unit (update client, shell server) still starts: {what}", code == 0, said)
+
+        def empty_theia(z):
+            for p in (z / "tokens/theia/store").iterdir():
+                shutil.rmtree(p)
+
+        def other_pub(z):
+            (z / "certs/device.pub").write_text((z / "certs/update.pub").read_text())
+
+        def no_pin(z):
+            (z / "principals/theia").chmod(0o700)
+            (z / "principals/theia/pin").unlink()
+        for what, mend, needle in (
+                ("Theia's store is gone", lambda z: shutil.rmtree(z / "tokens/theia/store"), "store is gone"),
+                ("Theia's key is gone from the engine", empty_theia, "no more"),
+                ("Theia's PIN is gone", no_pin, "store is gone"),
+                ("certs/device.pub is not the token's", other_pub, "not the one")):
+            theia_refused(what, mend, needle)
+        u = unit()
+        code, said = start(u, "theia")
+        check("theia: refused before the zone is made (its first unit runs first)", code != 0 and "REFUSED" in said
+              and "zone" in said and not (u / "security-zone/tokens/theia").exists(), said)
+        start(u)
+        uz = u / "security-zone"
+        code, said = start(u, "theia")
+        check("theia: control: a unit whose zone is made, and that never had Theia's key, gets one", code == 0, said)
+        keep = kept(uz)
+        dpub = (uz / "certs/device.pub").read_text() if (uz / "certs/device.pub").exists() else "none"
+        dpem = (uz / "certs/device.uri.pem").read_text() if (uz / "certs/device.uri.pem").exists() else "none"
+        for half in ("certs/device.pub", "certs/device.csr", "certs/device.uri.pem"):
+            (uz / half).unlink(missing_ok=True)
+        code, said = start(u, "theia")
+        req = subprocess.run(["openssl", "req", "-in", uz / "certs/device.csr", "-noout", "-verify", "-pubkey"], env=plain,
+                             capture_output=True, text=True)
+        check("theia: the public files alone lost: written again from the key (the same key, a new request), no key made",
+              code == 0 and "written again" in said and "made" not in said and (uz / "certs/device.pub").read_text() == dpub
+              and (uz / "certs/device.uri.pem").read_text() == dpem and dpub.strip() in req.stdout
+              and [x for x in kept(uz) if not x[0].startswith("certs/device.csr")] ==
+              [x for x in keep if not x[0].startswith("certs/device.csr")], said)
+        (uz / "certs/device.pub").unlink(missing_ok=True)
+        if (uz / "tokens/theia/store").exists():
+            empty_theia(uz)
+        code, said = start(u, "theia")
+        check("theia: cut off before the key was made: made anew", code == 0 and "key is made" in said and
+              "public n=1" in attrs(u), said)
+
         # --- a unit without a pack: the update server knows it by the identity script's whole answer
         u = unit(answer="mac=52:54:00:12:34:56\n")
         code, said = start(u)
@@ -288,6 +467,23 @@ def main():
             t = (FILES / f).read_text()
             check(f"{f}: requires the zone", "Requires=ivx-zone.service" in t and "After=ivx-zone.service" in t, t)
         recipe = (FILES.parent / "ivx-zone_0.1.bb").read_text()
+        tsvc = (FILES / "ivx-zone-theia.service").read_text() if (FILES / "ivx-zone-theia.service").exists() else ""
+        check("theia: its unit runs 'ivx-zone theia' after the zone's first unit, which it needs, and before Theia",
+              "ExecStart=/usr/libexec/ivx/ivx-zone theia" in tsvc and "Requires=ivx-zone.service" in tsvc
+              and "After=ivx-zone.service" in tsvc and "Before=theia-supervisor.service" in tsvc, tsvc)
+        check("theia: the zone's first unit does not wait for Theia's key", "theia" not in svc, svc)
+        drop = (FILES / "theia-supervisor-zone.conf").read_text() if (FILES / "theia-supervisor-zone.conf").exists() else ""
+        check("theia: Theia's supervisor requires the zone's second unit", "Requires=ivx-zone-theia.service" in drop
+              and "After=ivx-zone-theia.service" in drop, drop)
+        passwd = (LAYER / "files/ivx-passwd").read_text()
+        group = (LAYER / "files/ivx-group").read_text()
+        check("theia: the zone's user has a fixed id of its own, no shell and no home of its own to log into",
+              re.search(r"^ivx-zone::(\d+):\1:[^:]*:/security-zone:/sbin/nologin$", passwd, re.M) is not None
+              and re.search(r"^ivx-zone::\d+:$", group, re.M) is not None, passwd + group)
+        check("theia: the recipe makes the zone's user and installs the second unit, its drop-in and Theia's OpenSSL config",
+              "ivx-zone" in recipe.split("USERADD_PARAM")[-1] if "USERADD_PARAM" in recipe else False)
+        check("theia: ... and installs them", all(x in recipe for x in ("ivx-zone-theia.service", "theia-supervisor-zone.conf",
+                                                                       "openssl-theia.cnf")), recipe)
         check("nothing of the zone on the unit is Python", "python" not in recipe.split("RDEPENDS")[1].lower() and
               not any(p.read_bytes().startswith(b"#!") and b"python" in p.read_bytes().split(b"\n")[0] for p in FILES.iterdir() if p.is_file()))
     print("ALL GOOD" if not wrong else f"{wrong} WRONG")

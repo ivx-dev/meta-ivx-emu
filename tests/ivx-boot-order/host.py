@@ -1,13 +1,14 @@
 """The boot order of the image's units with this layer's: systemd's own analyzer, the image's version, over the image's
-unit files (systemd, the shell server, the update client, ConnMan) and the layer's ivx-unit and ivx-zone, enabled as the
-image enables them.
+unit files (systemd, the shell server, the update client, ConnMan) and the layer's ivx-unit, ivx-zone, the zone's second
+unit (Theia's key) and Theia's supervisor with the zone's drop-in, enabled as the image enables them.
 
     python3 host.py RPMS
 
 systemd-analyze verify says an ordering cycle in words and still ends with 0, so its words are read. Every unit and
 link lies inside the test's root and is resolved there (--root): an absolute link would otherwise point at the host's
 own /usr/lib/systemd and hide the image's units. The control puts back what 3b had first, the shell server's socket
-ordered after the zone, and the analyzer must find the cycle that took the unit's shell away.
+ordered after the zone, and the analyzer must find the cycle that took the unit's shell away; a second control orders the
+zone's second unit before its first, and the analyzer must find that cycle too.
 """
 import os
 import pathlib
@@ -35,9 +36,9 @@ def unpack(rpms, names, into):
         subprocess.run(["cpio", "-idmu", "--quiet"], cwd=into, input=cpio, check=True, stderr=subprocess.DEVNULL)
 
 
-def unit_root(rpms, at, socket_after_zone=False):
+def unit_root(rpms, at, socket_after_zone=False, theia_before_zone=False):
     """the image's units and the layer's, with their drop-ins and the image's enabling, under one root"""
-    r = at / ("root-control" if socket_after_zone else "root")
+    r = at / ("root-control" if socket_after_zone else "root-theia-control" if theia_before_zone else "root")
     unpack(rpms, UNITS, r)
     u = r / "usr/lib/systemd/system"
     shutil.copy(LAYER / "recipes-ivx/ivx-unit/files/ivx-unit.service", u)
@@ -50,9 +51,17 @@ def unit_root(rpms, at, socket_after_zone=False):
     for d, f in DROPINS.items():
         (u / d).mkdir(exist_ok=True)
         shutil.copy(ZONE / f, u / d / "ivx-zone.conf")
+    theia = (ZONE / "ivx-zone-theia.service").read_text()
+    if theia_before_zone:
+        theia = theia.replace("Before=theia-supervisor.service", "Before=theia-supervisor.service ivx-zone.service")
+    (u / "ivx-zone-theia.service").write_text(theia)
+    shutil.copy(LAYER / "recipes-theia/theia-rig/files/theia-supervisor.service", u)
+    (u / "theia-supervisor.service.d").mkdir()
+    shutil.copy(ZONE / "theia-supervisor-zone.conf", u / "theia-supervisor.service.d/ivx-zone.conf")
     e = r / "etc/systemd/system"
     for target, names in (("multi-user.target.wants", ("ivx-unit.service", "ivx-zone.service", "mender-authd.service",
-                                                       "mender-updated.service")),
+                                                       "mender-updated.service", "ivx-zone-theia.service",
+                                                       "theia-supervisor.service")),
                           ("sockets.target.wants", ("sshd.socket",))):
         (e / target).mkdir(parents=True, exist_ok=True)
         for n in names:
@@ -89,11 +98,18 @@ def main():
         check("the image's sshd.socket and sshd@.service are in the root, with the zone's drop-in on sshd@ only",
               (u / "sshd.socket").exists() and (u / "sshd@.service.d/ivx-zone.conf").exists() and not (u / "sshd.socket.d").exists())
         said = verify(root)
-        check("no ordering cycle from the default target, with ivx-unit and ivx-zone enabled", "ordering cycle" not in said,
+        check("the zone's second unit and Theia's supervisor with the zone's drop-in are in the root",
+              (u / "ivx-zone-theia.service").exists() and (u / "theia-supervisor.service.d/ivx-zone.conf").exists())
+        check("no ordering cycle from the default target, with ivx-unit, ivx-zone, its second unit and Theia enabled",
+              "ordering cycle" not in said,
               [x for x in said.splitlines() if "cycle" in x or "deleted" in x])
         check("no job is deleted to break a cycle", "deleted to break" not in said, said)
         check("ivx-zone's unit loads without a complaint", "ivx-zone" not in said,
               [x for x in said.splitlines() if "ivx-zone" in x])
+
+        said = verify(unit_root(rpms, at, theia_before_zone=True))
+        check("control: with the zone's second unit ordered before its first, the analyzer finds that cycle",
+              "ordering cycle" in said and "ivx-zone-theia.service" in said, said)
 
         said = verify(unit_root(rpms, at, socket_after_zone=True))
         check("control: with the shell server's socket after the zone, the analyzer finds the cycle through sockets.target",

@@ -3,6 +3,9 @@
 # own programs, made on the unit in the engine (SoftHSM2), never brought to it. It runs at every start, before the
 # update client and the shell server, which do not start without it.
 #
+# "ivx-zone theia", its second unit, runs after it and before Theia: Theia's identity key (com's TLS key), in a token
+# of its own. Trouble there stops Theia, never the update client or the shell server.
+#
 # It makes what was never made, and nothing a second time: a unit that had a key and finds it gone is not given a
 # new one without a word (a new identity is a new enrolment). Then it refuses, says why, and the programs that need
 # the zone stay down. Closed when in doubt.
@@ -21,20 +24,31 @@ Z=$R/security-zone
 TRUST_FROM=$R/usr/share/ivx/trust            # the fleet's public files, in the image (ivx-fleet-trust)
 IDENTITY=${IVX_ZONE_IDENTITY:-$R/usr/share/mender/identity/mender-device-identity}
 OPENSSL_MENDER=${IVX_ZONE_OPENSSL_CONF:-/etc/ivx/zone/openssl-mender-auth.cnf}
+OPENSSL_THEIA=${IVX_ZONE_OPENSSL_THEIA:-/etc/ivx/zone/openssl-theia.cnf}
 SOFTHSM=${IVX_ZONE_SOFTHSM:-/usr/lib/softhsm/libsofthsm2.so}
 LIBEXEC=${IVX_ZONE_LIBEXEC:-/usr/libexec/ivx}
 
+WHO="the update client and the shell server stay"
+[ "${1:-}" != theia ] || WHO="Theia stays"
 no() {
     echo "ivx-zone: REFUSED: $*" >&2
-    echo "ivx-zone: the update client and the shell server stay down until this is mended (a new enrolment makes new keys)" >&2
+    echo "ivx-zone: $WHO down until this is mended (a new enrolment makes new keys)" >&2
     exit 1
 }
 say() { echo "ivx-zone: $*"; }
 
+own() {     # chown on a unit; the tests name a recorder of their own (IVX_ZONE_CHOWN)
+    if [ -n "${IVX_ZONE_CHOWN:-}" ]; then
+        "$IVX_ZONE_CHOWN" "$@"
+    elif [ -z "$R" ]; then
+        chown "$@"
+    fi
+}
+
 dir() {     # folder, mode, owner
     mkdir -p "$1"
     chmod "$2" "$1"
-    [ -n "$R" ] || chown "$3" "$1"
+    own "$3" "$1"
 }
 
 file_in() {     # text, file, mode: written whole or not at all
@@ -42,6 +56,76 @@ file_in() {     # text, file, mode: written whole or not at all
     chmod "$3" "$2.new"
     mv -f "$2.new" "$2"
 }
+
+# --- Theia's identity key (3a): com's TLS key, EC P-256, in the token "theia" under tokens/theia/. The zone's own
+# user (ivx-zone) owns that store, and p11-kit server, run as that user, serves the token to theia's uid alone. com
+# holds the PIN of this one token, in a file of its own: the PIN gives no key (it is not extractable, and the store is
+# unreadable to theia), only use through that socket. Its request (certs/device.csr, CN = id/unit) goes to the fleet's
+# station, which lays certs/device.crt; certs/device.uri.pem is the key's PKCS#11 URI in the PEM form com's OpenSSL
+# reads as a key file (pkcs11-provider's). The same rules as the update client's key: made once, never destroyed, a
+# lost public file written again from the key, a missing key refused.
+theia_key() {
+    [ -s "$Z/id/unit" ] && [ -d "$Z/certs" ] && [ -d "$Z/tokens" ] || no "the zone is not made: its first unit (ivx-zone.service) runs first"
+    T=$Z/tokens/theia
+    STORE=$T/store
+    P=$Z/principals/theia
+    PINF=$P/pin
+    URI="pkcs11:token=theia;object=device?pin-source=file:$PINF"
+    PUB=$Z/certs/device.pub
+    engine() { SOFTHSM2_CONF=$T/softhsm2.conf OPENSSL_CONF=$OPENSSL_THEIA "$@"; }
+    public_now() { engine openssl pkey -pubin -in "pkcs11:token=theia;object=device;type=public" -pubout 2>/dev/null; }
+
+    if [ -s "$PUB" ]; then
+        [ -d "$STORE" ] && [ -s "$PINF" ] || no "this unit had Theia's key (certs/device.pub) and its store is gone (or its PIN)"
+        now=$(public_now) || no "this unit had Theia's key (certs/device.pub) and the engine has it no more"
+        [ "$now" = "$(cat "$PUB")" ] || no "the engine's key for Theia is not the one this unit made (certs/device.pub)"
+    elif [ -d "$STORE" ] && [ -s "$PINF" ] && now=$(public_now); then
+        file_in "$now" "$PUB" 0644
+        say "Theia's public half is written again from the engine"
+    else
+        # never made, or cut off before the key was made (then nobody can have asked a certificate for it)
+        [ ! -d "$P" ] || chmod -R u+w "$P"
+        rm -rf "$T" "$P" "$Z/certs/device.csr" "$Z/certs/device.uri.pem"
+        dir "$T" 0700 root:root
+        dir "$STORE" 0700 root:root
+        file_in "directories.tokendir = $STORE
+objectstore.backend = file
+slots.mechanisms = -CKM_ECDSA_SHA1,CKM_ECDSA_SHA224,CKM_ECDSA_SHA256,CKM_ECDSA_SHA384,CKM_ECDSA_SHA512" "$T/softhsm2.conf" 0600
+        dir "$Z/principals" 0755 root:root
+        mkdir -p "$P"
+        chmod 0700 "$P"
+        file_in "$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$PINF" 0400
+        engine "$LIBEXEC/ivx-zone-token" "$SOFTHSM" theia "$PINF" || no "the engine made no store for Theia"
+        engine openssl genpkey -propquery provider=pkcs11 -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
+            -pkeyopt "pkcs11_uri:$URI" -out /dev/null >/dev/null 2>&1 || true      # it cannot write the key out, and says so
+        now=$(public_now) || no "the engine made no key for Theia"
+        file_in "$now" "$PUB" 0644
+        say "Theia's key is made in the engine; its public half is certs/device.pub"
+    fi
+    if [ ! -s "$Z/certs/device.csr" ]; then
+        engine openssl req -new -key "$URI" -subj "/CN=$(cat "$Z/id/unit")" -out "$Z/certs/device.csr.new" 2>/dev/null \
+            || no "no certificate request could be made with Theia's key"
+        chmod 0644 "$Z/certs/device.csr.new"
+        mv -f "$Z/certs/device.csr.new" "$Z/certs/device.csr"
+        say "Theia's certificate request is certs/device.csr, for the unit $(cat "$Z/id/unit")"
+    fi
+    if [ ! -s "$Z/certs/device.uri.pem" ]; then
+        engine openssl pkey -in "$URI" -out "$Z/certs/device.uri.pem.new" 2>/dev/null \
+            && grep -q "^-----BEGIN PKCS#11 PROVIDER URI-----" "$Z/certs/device.uri.pem.new" \
+            || no "the engine gives no URI form of Theia's key"
+        chmod 0644 "$Z/certs/device.uri.pem.new"
+        mv -f "$Z/certs/device.uri.pem.new" "$Z/certs/device.uri.pem"
+    fi
+    chmod 0500 "$P"
+    own theia:theia "$P"
+    own theia:theia "$PINF"
+    own -R ivx-zone:ivx-zone "$T"      # root's SoftHSM may have written its files anew: the zone's user owns them
+    say "Theia's key is in the token theia, served to com alone; certs/device.csr waits for the station's certificate"
+}
+if [ "${1:-}" = theia ]; then
+    theia_key
+    exit 0
+fi
 
 # --- the layout (the model's section 4; steps/zone-partition.md for the modes)
 dir "$Z" 0755 root:root
