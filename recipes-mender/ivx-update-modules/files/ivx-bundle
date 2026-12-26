@@ -15,10 +15,11 @@
 #
 # The way back is the former bundle, kept whole on the car: laid again when the new one is not good, and, since an rpm transaction
 # that is cut is neither, before anything starts after a power cut (ivx-bundle-resume.service calls `ivx-bundle resume`).
-# A car whose image did not lay its own bundle has no way back: nothing is installed there.
+# A car whose image did not lay its own bundle has no way back: nothing is installed there. An image that has nothing of the
+# application says so, `current nothing`: that is a state like any other, and the way back from a first bundle that is not good.
 #
 #   /var/lib/ivx/bundles/NAME/     a bundle
-#   /var/lib/ivx/bundles/state     current NAME, former NAME (or -)
+#   /var/lib/ivx/bundles/state     current NAME (or nothing), former NAME (or nothing, or -: none is kept)
 #   /var/lib/ivx/bundles/mark      FORMER NEW: begun and not committed
 #   /var/lib/ivx/plugins/.off/     plugins that a person installed, put aside until the new bundle is good, and then gone
 #
@@ -26,7 +27,8 @@
 # (meta-ivx, mint-vehicle-tokens), each becomes NAME.token, signed with the car's own key; the token of a plugin that is gone goes. The
 # fence is the ledger's (vehicle-domains, the bundle's own when it brings the package ivx-vehicle-domains, so that a new plugin comes with
 # its new domain; it holds mistakes, and who may lay a bundle is not its matter): a plugin may set only what is in a domain of its own, and read what is not another's alone.
-# A program that is no plugin sets nothing, unless the image gave it that. A car without the key gives no new right.
+# A program that is no plugin sets nothing, unless the image gave it that; to a car with nothing the first bundle is what the image is
+# to others. A car without the key gives no new right.
 #
 # Mender calls: ivx-bundle STATE [WORK]; the payload is in WORK/files, WORK/tmp stays between the states.
 set -eu
@@ -49,7 +51,7 @@ say() { echo "ivx-bundle: $*"; }
 no() { say "$*" >&2; exit 1; }
 
 field() { sed -n "s/^$2 //p" "$1/bundle"; }
-names() { sed -n 's/^package \([^ ]*\) .*/\1/p' "$1/bundle" | sort; }
+names() { [ ! -f "$1/bundle" ] || sed -n 's/^package \([^ ]*\) .*/\1/p' "$1/bundle" | sort; }
 in_state() { [ ! -f "$AT/state" ] || sed -n "s/^$1 //p" "$AT/state"; }
 
 # The bundle in folder $1 is whole and is what its list says.
@@ -131,6 +133,10 @@ not_given() {
         group=$(echo "$list" | sed -n 's/^group://p')
         [ "$(echo "$list" | grep -c '^group:')" -le 1 ] || echo "$name: more than one group"
         [ -z "$group" ] || cut -d: -f1 /etc/group | grep -q -x -F -e "$group" || echo "$name: no group $group"
+        if [ "$(in_state current)" = nothing ] && [ -z "$(whose "$1" "$package")" ] && [ -s "$KEY" ]; then
+            echo "$list" | grep -v -E '^(group:[a-z0-9_-]+|(read|actuate|provide)(:[A-Za-z0-9.*]+)?)?$' | sed "s/^/$name: /" || true
+            continue
+        fi
         { echo "$rows"; echo =; echo "$list"; } | awk -v name="$name" -v ids="$ids" -v was=" $was " '
             function within(a, b) { return a == b || index(a, b ".") == 1 }
             !words { if ($1 == "=") words = 1; else if ($1 == "sets" || $1 == "reads") { n++; how[n] = $1; domain[n] = $2; owner[n] = $3 }; next }
@@ -203,6 +209,7 @@ lay() {
 # Starts what bundle $1 has, and says what of it does not run. What is broken is told at once; what only takes long is waited for.
 runs() {
     systemctl daemon-reload
+    if [ ! -f "$1/bundle" ]; then theia-tree reload; return; fi         # nothing: nothing to start
     since=$(date +%s)
     list=
     for u in $(units "$1"); do
@@ -263,8 +270,11 @@ pids() { for u in "$@"; do systemctl show -p MainPID -p NRestarts "$u"; done; }
 
 write() { printf '%b' "$2" > "$AT/$1.new" && sync && mv "$AT/$1.new" "$AT/$1" && sync; }
 
-keep() { rm -rf "$AT/.kept"; [ ! -d "$KEPT" ] || { cp -a "$KEPT" "$AT/.kept.new" && sync && mv "$AT/.kept.new" "$AT/.kept"; }; }
-give_back() { [ ! -d "$AT/.kept" ] || { find "$KEPT" -mindepth 1 -delete; cp -a "$AT/.kept/." "$KEPT/"; }; }
+keep() {
+    rm -rf "$AT/.kept" "$AT/.kept.new"
+    if [ -d "$KEPT" ]; then cp -a "$KEPT" "$AT/.kept.new"; else mkdir "$AT/.kept.new"; fi && sync && mv "$AT/.kept.new" "$AT/.kept"
+}
+give_back() { [ ! -d "$AT/.kept" ] || { mkdir -p "$KEPT" && find "$KEPT" -mindepth 1 -delete && cp -a "$AT/.kept/." "$KEPT/"; }; }
 
 # Puts the plugins aside that a person installed: they are of another build. What is moved is written down first.
 put_aside() {
@@ -288,16 +298,35 @@ put_back() {
 # Until the car is known to be parked. Ready, driving, no answer: not now.
 parked() {
     end=$(($(date +%s) + PARKED))
-    until theia-state --is PARKED >/dev/null 2>&1; do
+    # In a car with nothing no program knows the vehicle, so none says that it is parked; State Management runs then and says no more.
+    until theia-state --is PARKED >/dev/null 2>&1 || { [ "$(in_state current)" = nothing ] && theia-state --is RUNNING >/dev/null 2>&1; }; do
         [ "$(date +%s)" -lt "$end" ] || return 1
         sleep 5
     done
 }
 
+# What of the packages of bundle $1 is in the car, in whatever version.
+there() { for p in $(names "$1"); do ! rpm -q "$p" >/dev/null 2>&1 || echo "$p"; done; }
+
+# All that bundle $1 brought is taken out again: the car has nothing, as before its first one.
+take_out() {
+    rpm -qa >/dev/null 2>&1 || rpm --rebuilddb || return 1
+    laid=$(there "$1")
+    rights=$(lists "$1" | cut -d' ' -f3)
+    [ -z "$laid" ] || rpm -e --nodeps $laid || return 1
+    for one in $rights; do rm -f /etc/ivx/vehicle/"$one".token /etc/ivx/vehicle/"$one".scope; done
+    sync
+}
+
 # The former bundle in place of the new one. Can be cut and done again at any place.
 back() {
-    say "laying $1 again"
-    whole "$AT/$1" && lay "$AT/$1" "$AT/$2" && give_back && put_back && write state "current $1\nformer -\n" && rm -f "$AT/mark" && sync
+    if [ "$1" = nothing ]; then
+        say "taking $2 out again: this car had nothing"
+        [ -f "$AT/$2/bundle" ] && take_out "$AT/$2"
+    else
+        say "laying $1 again"
+        whole "$AT/$1" && lay "$AT/$1" "$AT/$2"
+    fi && give_back && put_back && write state "current $1\nformer -\n" && rm -f "$AT/mark" && sync
 }
 
 case "$STATE" in
@@ -310,7 +339,13 @@ ArtifactInstall)
     name=$(field "$NEW" name)
     [ ! -f "$AT/mark" ] || no "refused: an update is not at its end yet ($(cat "$AT/mark"))"
     now=$(in_state current)
-    [ -n "$now" ] && whole "$AT/$now" || no "refused: this car has no bundle of its own to go back to"
+    [ "$name" != nothing ] || no "refused: no bundle is called that"
+    if [ "$now" = nothing ]; then
+        has=$(there "$NEW")
+        [ -z "$has" ] || no "refused: this car says that it has nothing, and has $(echo $has)"
+    else
+        [ -n "$now" ] && whole "$AT/$now" || no "refused: this car has no bundle of its own to go back to"
+    fi
     [ "$name" != "$now" ] || no "refused: $name is what runs"
     for one in "theia theia-runtime" "qt qtbase"; do
         has=$(rpm -q --qf '%{VERSION}' "${one#* }" 2>/dev/null) || has=none

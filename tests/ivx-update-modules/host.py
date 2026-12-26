@@ -192,7 +192,7 @@ class Car:
                             "--symlink", "usr/sbin", "/sbin", "--ro-bind", "/etc/alternatives", "/etc/alternatives",
                             "--bind", f"{a}/libexec", "/usr/libexec", "--bind", f"{a}/share-ivx", "/usr/share/ivx", "--bind", f"{a}/theia", "/usr/lib/theia",
                             "--bind", f"{a}/system", "/usr/lib/systemd/system", "--bind", f"{a}/var", "/var", "--bind", f"{a}/etc", "/etc/ivx", "--ro-bind", f"{a}/kuksa", "/etc/kuksa-val", "--ro-bind", f"{a}/group", "/etc/group", "--ro-bind", str(self.shop.out), "/shop",
-                            "--ro-bind", f"{a}/bin", "/car", "--clearenv", "--setenv", "PATH", "/car:/usr/bin:/usr/sbin", "--setenv", "HOME", "/var/root",
+                            "--ro-bind", f"{a}/bin", "/car", "--ro-bind", str(FILES), "/files", "--clearenv", "--setenv", "PATH", "/car:/usr/bin:/usr/sbin", "--setenv", "HOME", "/var/root",
                             "--setenv", "IVX_BUNDLE_WAIT_S", "2", "--setenv", "IVX_BUNDLE_STABLE_S", "0", "--setenv", "IVX_BUNDLE_PARKED_S", "3", "sh", "-c", command],
                            capture_output=True, text=True, timeout=60)
         self.said += f"$ {command}\n{r.stdout}{''.join(x + chr(10) for x in r.stderr.splitlines() if 'Alien' not in x and 'you know what' not in x)}-> {r.returncode}\n"
@@ -306,6 +306,91 @@ def bare(car):
     assert not car.mender("3") and car.has() == own and car.rights() == {} and car.state() == (["bbare", "-"], False, ["bbare"]), car.state()
     assert car.mender("more") and car.has() == all_of("2", "maps") and car.rights() == MADE and kept.is_dir(), car.rights()
     assert car.state() == (["bmore", "bbare"], False, ["bbare", "bmore"]), car.state()
+
+
+def empty(car):
+    """Everything of the application goes, and the car says that it has nothing; nobody says that it is parked."""
+    car.sh("rpm -e ivx-plugin-radio ivx-plugin-news nina-car-core ivx-system-ui; cd /var/lib/ivx/bundles; rm -rf b1 /var/lib/ivx-plugin-state /etc/ivx/vehicle; "
+           "printf 'current nothing\\nformer -\\n' > state; echo RUNNING > /var/play/car")
+    assert car.has() == {}
+
+
+NOTHING = (["nothing", "-"], False, [])
+
+
+def is_empty(car):
+    kept = car.at / "var/lib/ivx-plugin-state"
+    left = [*(car.at / "etc").glob("vehicle/*")] + ([*kept.iterdir()] if kept.exists() else [])
+    assert car.has() == {} and car.state() == NOTHING and not left, (car.has(), car.state(), left)
+
+
+def nothing(car):
+    """a car with nothing: a good bundle gives it all, then a further one; one that is not good leaves it with nothing"""
+    empty(car)
+    assert not car.mender("3") and car.rolled == 0, "a plugin that does not run"
+    is_empty(car)
+    assert car.mender("more") and car.has() == all_of("2", "maps") and car.rights() == MADE and car.state() == (["bmore", "nothing"], False, ["bmore"]), car.state()
+    (car.at / "var/play/car").write_text("RUNNING\n")
+    assert not car.mender("2") and "not now" in car.said, "a car that has something must be known to be parked"
+    (car.at / "var/play/car").write_text("PARKED\n")
+    assert car.mender("2") and car.has() == all_of("2") and car.state()[0] == ["b2", "bmore"]
+
+
+def nothing_after_commit(car):
+    """Mender takes the first bundle back after it was committed: nothing again"""
+    empty(car)
+    assert car.mender("2") and car.module("ArtifactRollback") == 0
+    car.module("Cleanup")
+    is_empty(car)
+
+
+def nothing_driving(car):
+    """a car with nothing that is known to drive: nothing begins"""
+    empty(car)
+    (car.at / "var/play/car").write_text("DRIVING\n")
+    assert not car.mender("2")
+    is_empty(car)
+
+
+def nothing_but(car):
+    """it says that it has nothing, and has the shell: refused, for that could not be laid again"""
+    empty(car)
+    car.sh("rpm -U /shop/bundles/bare/*.rpm")
+    assert not car.mender("2") and "and has ivx-system-ui" in car.said and car.has() == {"ivx-system-ui": "1"}
+
+
+def nothing_rights(car):
+    """the first bundle gives a program that is no plugin what the image gives it elsewhere; a plugin has its fence there too"""
+    empty(car)
+    assert not car.mender("others") and "not its own" in car.said
+    is_empty(car)
+    assert car.mender("corescope") and car.rights()["core"] == "actuate:Vehicle.Cabin.News.A"
+
+
+def nothing_cut(place):
+    def case(car):
+        empty(car)
+        assert car.mender("more", cut=place) is None
+        code, half = car.starts()
+        assert code == 0 and half == {} and car.rolled == 0
+        is_empty(car)
+        assert car.mender("more") and car.has() == all_of("2", "maps")
+    case.__doc__ = f"a car with nothing, the power goes at {place}: nothing again, and the next one goes in"
+    return case
+
+
+def sync_script(car):
+    """what Mender runs before it asks: a car with nothing asks though nobody says parked; one that has something does not"""
+    ask = lambda: car.sh("sh /files/Sync_Enter_10_parked").returncode  # noqa: E731
+    play = car.at / "var/play/car"
+    play.write_text("RUNNING\n")
+    assert ask() == 21
+    play.write_text("PARKED\n")
+    assert ask() == 0
+    empty(car)
+    assert ask() == 0
+    play.write_text("DRIVING\n")
+    assert ask() == 21
 
 
 def older(car):
@@ -568,12 +653,20 @@ def cut_in_commit(car):
     assert car.module("resume") == 0 and car.has() == all_of("2") and car.state()[:2] == (["b2", "b1"], False)
 
 
-CASES = {f.__name__: f for f in (good, bare, older, lacks, lacks_back, not_parked, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (good, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, older, lacks, lacks_back, not_parked, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
+CASES |= {"nothing_cut_" + p.replace("-", "_"): nothing_cut(p) for p in ("ivx-system-ui-2", "ivx-plugin-maps-2", "start")}
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
+    ('[ -f "$AT/$2/bundle" ] && take_out "$AT/$2"', "true", "nothing"),
+    (' || { [ "$(in_state current)" = nothing ] && theia-state --is RUNNING >/dev/null 2>&1; }', "", "nothing"),
+    ('[ "$(in_state current)" = nothing ] && theia-state --is RUNNING', "theia-state --is RUNNING", "nothing"),
+    ('        [ -z "$has" ] || no "refused: this car says that it has nothing, and has $(echo $has)"\n', "", "nothing_but"),
+    ('[ "$(in_state current)" = nothing ] && [ -z "$(whose "$1" "$package")" ] && [ -s "$KEY" ]', "false", "nothing_rights"),
+    ('[ "$(in_state current)" = nothing ] && [ -z "$(whose "$1" "$package")" ] && [ -s "$KEY" ]', '[ "$(in_state current)" = nothing ]', "nothing_rights"),
+    ("""    for one in $rights; do rm -f /etc/ivx/vehicle/"$one".token /etc/ivx/vehicle/"$one".scope; done\n""", "", "nothing"),
     ('    [ -z "$folders" ] || systemd-tmpfiles --create $folders || return 1\n', "", "bare"),
     ('|| of=$(plugins_of "$1" "$one")', "|| true", "set_package"),
     ('[ "$one" != "$2" ]; then\n        file=$(sed -n "s/^package $2 [^ ]* [^ ]* //p" "$1/bundle")\n        !', '[ "$one" != "$2" ]; then\n        false &&', "set_package"),
@@ -635,7 +728,7 @@ def main():
             print(said, wrong or "PASS", sep="\n")
             return bool(wrong)
         bad = 0
-        with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        with concurrent.futures.ThreadPoolExecutor(12) as pool:
             for name, (wrong, _) in zip(CASES, pool.map(lambda n: run(shop, n), CASES)):
                 bad += bool(wrong)
                 print("FAIL" if wrong else "PASS", name, "-", CASES[name].__doc__, wrong or "")

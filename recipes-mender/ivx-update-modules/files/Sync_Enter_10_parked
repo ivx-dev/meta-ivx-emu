@@ -3,6 +3,10 @@
 # not ask: no update is begun that would have to wait for the car, and none is reported failed because the car was switched off
 # meanwhile. State Management's no answer is no reason: a car whose Theia does not run could never be mended. An update that is not
 # allowed then looks for itself (ivx-bundle does).
+# A car with nothing of the application yet (ivx-bundle) has no program that knows the vehicle: "running" is all that is said there.
 PATH=$PATH:/opt/theia/bin
+if grep -q -x 'current nothing' "${IVX_BUNDLES:-/var/lib/ivx/bundles}/state" 2>/dev/null; then
+    ! theia-state --is RUNNING >/dev/null 2>&1 || exit 0
+fi
 theia-state --is PARKED >/dev/null 2>&1
 [ $? != 1 ] || exit 21      # 21: ask me again (StateScriptRetryIntervalSeconds)
