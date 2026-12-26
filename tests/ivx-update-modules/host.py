@@ -60,6 +60,7 @@ grep -q dark /usr/libexec/ivx/ivx-system-ui || echo "ivx-system-ui: home shown"
 [ "$2" != --check ] || echo "$(date +%s%N) $3" >> /var/asked
 echo "$*" >> /var/play/tree
 [ ! -e /var/play/gives-up ] || [ "$2" != --check ] || { mv /var/play/gives-up /var/play/away; exit 1; }
+[ ! -e /var/play/away-first ] || [ "$1" != reload ] || [ -n "$2" ] || { mv /var/play/away-first /var/play/away; exit 3; }
 [ ! -e /var/play/away ] || { [ "$1" != list ] || echo >> /var/play/away; [ $(wc -l < /var/play/away) -lt 5 ] || rm /var/play/away; exit 3; }
 [ ! -e /var/play/away-again ] || [ "$2" != --check ] || { mv /var/play/away-again /var/play/away; exit 3; }
 [ "$2" = --check ] || exit 0
@@ -821,6 +822,12 @@ def gives_up(car):
     car.said = ""
     assert car.mender("1"), car.said
     assert "looked at once more:" in car.said and not (car.at / "var/play/away-again").exists() and car.has() == all_of("1")
+    (car.at / "var/play/away-first").write_text("")        # it is starting anew when the folder is read again
+    car.said = ""
+    assert car.mender("2"), car.said
+    assert not (car.at / "var/play/away-first").exists() and car.has() == all_of("2")
+    car.said = ""
+    assert car.mender("1"), car.said
     away.write_text("")                                     # and a broken plugin does not get by with it
     car.said = ""
     assert not car.mender("3") and "ivx-plugin-radio" in car.said.split("does not run:")[1].split("\n")[0] and car.has() == all_of("1"), car.said
@@ -904,8 +911,10 @@ CONTROLS = [
     ("        theia-tree list >/dev/null 2>&1 || true", "        true", "apart"),
     ('rc=0; theia-tree reload --check "$g" || rc=$?', "rc=1", "gives_up"),
     ('            [ "$rc" = 0 ] || bad="$bad $g"', "            true", "gives_up"),
-    ("until theia-tree list >/dev/null 2>&1 ||", "until true ||", "gives_up"),
-    ('[ "$rc" = 3 ] && [ "$(date +%s)" -lt "$until" ] || break', "break", "gives_up"),
+    ("                until theia-tree list >/dev/null 2>&1 ||", "                until true ||", "gives_up"),
+    ("        until theia-tree list >/dev/null 2>&1 || [ \"$(date +%s)\" -ge \"$until\" ]; do sleep 1; done\n    done", "        until true; do sleep 1; done\n    done", "gives_up"),
+    ('        [ "$rc" = 3 ] && [ "$(date +%s)" -lt "$until" ] || break\n        until theia-tree list', '        break\n        until theia-tree list', "gives_up"),
+    ('                [ "$rc" = 3 ] && [ "$(date +%s)" -lt "$until" ] || break', "                break", "gives_up"),
     ("udevadm control --reload && udevadm trigger --action=add && udevadm settle -t 20", "true", "once"),
     ("SYSTEMD_OFFLINE=1 rpm -U", "rpm -U", "once"),
     ('|| systemctl start "$u" || true', "|| true", "once"),

@@ -297,7 +297,15 @@ runs() {
     for u in $list; do counts="$counts $u=$(again "$u")"; done  # from here on, not from the unit's life before
     restarted=$(date +%s)
     bad=
-    theia-tree reload || bad="$bad Theia's-tree"
+    # The folder read again. "Does not answer" (exit 3) is a supervisor that is starting anew, as on a car with much to do: asked again
+    # when it answers, until the time is up. Any other no is the folder's own.
+    until=$(($(date +%s) + WAIT))
+    while :; do
+        rc=0; theia-tree reload || rc=$?
+        [ "$rc" = 3 ] && [ "$(date +%s)" -lt "$until" ] || break
+        until theia-tree list >/dev/null 2>&1 || [ "$(date +%s)" -ge "$until" ]; do sleep 1; done
+    done
+    [ "$rc" = 0 ] || bad="$bad Theia's-tree"
     rm -f "$AT"/.fails.*
     # Each is started anew and watched for ten seconds, one a little after the other. Asked for all at once, Theia's supervisor up to
     # 0.3.4 hears no heartbeat until the last has been stopped, a second each: it takes its services for dead, ends them and gives up.
