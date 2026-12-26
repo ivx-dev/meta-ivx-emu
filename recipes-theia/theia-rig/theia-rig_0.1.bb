@@ -4,7 +4,9 @@ done at image build time for a single head unit (role master, IVX-PLT-003 base):
 the supervisor's systemd unit and launcher, the master executor tree and per-FC \
 config, the releases/<ver> and current links, TIPC at boot, a local etcd, and \
 the Mender update modules that install Theia releases and software packages. \
-The device's identity (/etc/theia/pki) is not in the image: provisioning adds it."
+The device's identity is not in the image: its key is made in the security zone \
+(ivx-zone), a station lays its certificate there, and com's entry in the executor tree \
+points com at them (com-zone-env.py)."
 LICENSE = "Apache-2.0"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
 
@@ -13,6 +15,7 @@ THEIA_RELEASE ??= "runtime-0.3.4"
 
 SRC_URI = "file://theia-supervisor.service \
            file://tipc.conf \
+           file://com-zone-env.py \
            file://${THEIA_DIST}/ota;subdir=dist \
            file://${THEIA_DIST}/manifest;subdir=dist"
 S = "${UNPACKDIR}"
@@ -35,6 +38,9 @@ do_install() {
     install -d $t/bin $t/config $t/releases $t/dbbackup
     install -m 0755 ${DIST}/ota/theia-run.sh $t/bin/theia-run
     install -m 0644 ${DIST}/manifest/master/config/*.json $t/config/
+    # com's TLS from the security zone: its key's URI form, the station's certificate, the fleet's CA, OpenSSL with
+    # pkcs11-provider for com alone. The supervisor's env for com stands above theia-run's exports.
+    python3 ${S}/com-zone-env.py $t/config/executor.json
     # What Theia's supervisor starts of IVX is a file for each group beside Theia's tree, which an update of Theia leaves
     # alone (Theia 0.3.3 or later). Every package brings its own: a plugin (ivx-hmi 3e45ff3 or later, plugins/tree.cmake), a stand-in.
     install -d ${D}/usr/lib/theia/tree.d
@@ -43,9 +49,6 @@ do_install() {
     ln -s /opt/theia $t/releases/${THEIA_RELEASE}
     ln -s releases/${THEIA_RELEASE} $t/current
     chown -R theia:theia $t
-
-    install -d -m 0750 ${D}${sysconfdir}/theia/pki
-    chgrp theia ${D}${sysconfdir}/theia/pki
 
     install -D -m 0644 ${S}/theia-supervisor.service ${D}${systemd_system_unitdir}/theia-supervisor.service
     install -D -m 0644 ${S}/tipc.conf ${D}${sysconfdir}/modules-load.d/tipc.conf

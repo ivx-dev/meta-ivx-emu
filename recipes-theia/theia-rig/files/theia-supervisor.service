@@ -4,9 +4,10 @@
 # instance 0, node-scope TIPC).
 #
 # It waits for the device's identity: com serves mutual TLS only, with the
-# fleet certificate in /etc/theia/pki, and a missing certificate would make the
-# supervisor restart com forever. Provisioning writes the certificate and
-# starts this unit; every boot after that starts it here.
+# certificate in the security zone (/security-zone/certs/device.crt, its key in
+# the zone's token), and a missing certificate would make the supervisor restart
+# com forever. A station lays the certificate; the zone's ivx-zone-theia-cert
+# checks it and starts this unit; every boot after that starts it here.
 #
 # It also waits until etcd answers; After= alone does not cover an etcd that
 # failed to start. If etcd is not healthy in time, this unit fails and systemd
@@ -19,7 +20,7 @@
 Description=Theia supervisor (master): the execution manager
 After=network-online.target etcd.service
 Wants=network-online.target etcd.service
-ConditionPathExists=/etc/theia/pki/device.crt
+ConditionPathExists=/security-zone/certs/device.crt
 StartLimitIntervalSec=0
 
 [Service]
