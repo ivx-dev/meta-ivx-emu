@@ -85,7 +85,8 @@ ivx_bare() {
 IVX_BUNDLE_LIST := "${@os.path.normpath(d.getVar('THISDIR') + '/../../recipes-mender/ivx-update-modules/files/ivx-bundle-list')}"
 do_rootfs[file-checksums] += "${IVX_BUNDLE_LIST}:True"
 ROOTFS_POSTPROCESS_COMMAND:append = " ivx_own_bundle;"
-ivx_bundle_folder() {       # NAME FOLDER: a bundle of what is in the image now
+# ivx_bundle_folder NAME FOLDER: a bundle of what is in the image now
+ivx_bundle_folder() {
     ask="rpm --root ${IMAGE_ROOTFS} --dbpath ${localstatedir}/lib/rpm -q --qf"
     install -d $2
     for one in $($ask '%{NAME}/%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm\n' -a | grep -E '^(ivx-(audiod|system-ui|nina-view|vehicle-domains|vehicle-standin|plugin-[a-z-]*)|nina-car-[a-z]*)/' | grep -v '^ivx-plugin-tool/'); do
