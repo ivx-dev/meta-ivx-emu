@@ -13,6 +13,7 @@ asks for. A package group that asks for one of those goes too, and what else it 
 import collections, re, subprocess, sys
 
 QT = re.compile(r"(lib)?qt([a-z]|6)|openvirtualkeyboard$|maplibre-native-qt")
+SYSTEM = re.compile(r"glibc|locale-base-")      # the C library's: the image keeps its locales in one archive, the packages are only names
 
 
 def ask(root, form):
@@ -38,7 +39,7 @@ def split(names, wants, application, also):
         return seen
 
     asked = set().union(*needs.values(), *likes.values())
-    roots = {n for n in names if n not in asked}
+    roots = {n for n in names if n not in asked or SYSTEM.match(n)}
     roots |= {m for g in out if group(g) for m in needs[g] | likes[g]}
     gone = set(names) - reach(roots, out)
     first = gone & (reach(mine) | set(also))
