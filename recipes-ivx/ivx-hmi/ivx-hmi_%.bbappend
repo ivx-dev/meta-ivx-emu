@@ -68,3 +68,12 @@ do_install:append() {
 do_install:append() {
     printf '%s\n' "# The emulator has a mouse." "IVX_POINTER=1" >> ${D}${sysconfdir}/ivx/system-ui.env
 }
+
+# Where on the monitor the two fingers of the dials' stand-in go: the mode and the slice that the compositor has (meta-ivx,
+# weston-ini-conf). Empty: the whole of 1280x400.
+IVX_DISPLAY_MODE ??= ""
+IVX_DISPLAY_SLICE ??= ""
+do_install:append() {
+    sed -i '/^ExecStart=/i Environment="IVX_DIALS_STANDIN_SCREEN=${IVX_DISPLAY_MODE}" "IVX_DIALS_STANDIN_SLICE=${IVX_DISPLAY_SLICE}"' ${D}${systemd_system_unitdir}/ivx-dials-standin.service
+    grep -q 'IVX_DIALS_STANDIN_SLICE=' ${D}${systemd_system_unitdir}/ivx-dials-standin.service || bbfatal "the dials' stand-in is not told of the screen"
+}
