@@ -67,7 +67,7 @@ def main():
         at = pathlib.Path(tmp)
 
         # --- com's entry in the executor tree
-        script = RIG / "files/com-zone-env.py"
+        script = RIG.parent.parent / "scripts/com-zone-env.py"
         ex = at / "executor.json"
         shutil.copy(executor, ex)
         done = subprocess.run([sys.executable, script, ex], capture_output=True, text=True)
@@ -97,7 +97,7 @@ def main():
             check(f"refused, nothing changed: {what}", done.returncode != 0 and json.loads(f.read_text()) == tree, done.stderr)
         recipe = (RIG / "theia-rig_0.1.bb").read_text()
         check("theia-rig runs it on the installed tree, and lays no /etc/theia/pki any more",
-              "com-zone-env.py $t/config/executor.json" in recipe and "file://com-zone-env.py" in recipe and "theia/pki" not in recipe)
+              "python3 ${COM_ZONE_ENV} $t/config/executor.json" in recipe and "/../../scripts/com-zone-env.py" in recipe and "theia/pki" not in recipe)
         unit = (RIG / "files/theia-supervisor.service").read_text()
         check("Theia's supervisor waits for the zone's certificate, not for /etc/theia/pki",
               "ConditionPathExists=/security-zone/certs/device.crt" in unit and "/etc/theia/pki" not in unit)

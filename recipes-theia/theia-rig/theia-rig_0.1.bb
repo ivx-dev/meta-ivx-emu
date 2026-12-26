@@ -15,7 +15,6 @@ THEIA_RELEASE ??= "runtime-0.3.4"
 
 SRC_URI = "file://theia-supervisor.service \
            file://tipc.conf \
-           file://com-zone-env.py \
            file://${THEIA_DIST}/ota;subdir=dist \
            file://${THEIA_DIST}/manifest;subdir=dist"
 S = "${UNPACKDIR}"
@@ -33,6 +32,10 @@ DEPENDS = "theia-runtime"
 # an absolute file:// keeps its whole path under subdir=
 DIST = "${UNPACKDIR}/dist${THEIA_DIST}"
 
+# A tool of the build, in no package: it stands with the layer's scripts.
+COM_ZONE_ENV := "${@os.path.normpath(d.getVar('THISDIR') + '/../../scripts/com-zone-env.py')}"
+do_install[file-checksums] += "${COM_ZONE_ENV}:True"
+
 do_install() {
     t=${D}/opt/theia
     install -d $t/bin $t/config $t/releases $t/dbbackup
@@ -40,7 +43,7 @@ do_install() {
     install -m 0644 ${DIST}/manifest/master/config/*.json $t/config/
     # com's TLS from the security zone: its key's URI form, the station's certificate, the fleet's CA, OpenSSL with
     # pkcs11-provider for com alone. The supervisor's env for com stands above theia-run's exports.
-    python3 ${S}/com-zone-env.py $t/config/executor.json
+    python3 ${COM_ZONE_ENV} $t/config/executor.json
     # What Theia's supervisor starts of IVX is a file for each group beside Theia's tree, which an update of Theia leaves
     # alone (Theia 0.3.3 or later). Every package brings its own: a plugin (ivx-hmi 3e45ff3 or later, plugins/tree.cmake), a stand-in.
     install -d ${D}/usr/lib/theia/tree.d
