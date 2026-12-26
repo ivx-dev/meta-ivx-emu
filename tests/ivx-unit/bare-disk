@@ -1,0 +1,59 @@
+#!/bin/bash
+# bare-disk IMAGE.wic OUT.wic: a copy of the emulator's image without Nina, her view and every plugin, for a first start that is already
+# bare. A stand-in until the image's own build makes one. Nothing of the car's system starts: the kernel runs the script below as its
+# only program, so there is no identity, no key of a first start, no journal in OUT. No window, no network, no root on this machine.
+set -euo pipefail
+[ $# = 2 ] && [ ! -e "$2" ] || { echo "bare-disk IMAGE.wic OUT.wic (which is not there yet)" >&2; exit 2; }
+here=$(cd "$(dirname "$0")" && pwd)
+kernel=$(dirname "$1")/bzImage-qemux86-64.bin
+work=$(mktemp -d)
+umask 077
+{
+    cat <<'IN'
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin SYSTEMD_OFFLINE=1
+end() { echo "bare-disk: $1"; sync; mount -o remount,ro /; echo o > /proc/sysrq-trigger; while :; do :; done; }
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t tmpfs tmpfs /tmp
+mount -t tmpfs tmpfs /var/volatile; mkdir -p /var/volatile/tmp /var/volatile/log
+(
+set -e
+cd /var/lib/ivx/bundles
+now=$(sed -n 's/^current //p' state)
+gone=$(rpm -qa --qf '%{NAME}\n' | grep -E '^(nina-car-[a-z]+|ivx-nina-view|ivx-plugin-[a-z-]+)$' | grep -v -x ivx-plugin-tool | sort)
+[ -n "$gone" ]
+# The car's own bundle, which it goes back to: of the packages that stay.
+mkdir bare
+sed 's/^name .*/name bare/' $now/bundle > bare/bundle
+for p in $gone; do sed -i "/^package $p /d" bare/bundle; done
+for f in $(sed -n 's/^package .* //p' bare/bundle); do cp $now/$f bare/; done
+printf 'current bare\nformer -\n' > state
+find /var/lib/ivx/bundles -mindepth 1 -maxdepth 2 -path '/var/lib/ivx/bundles/image-*' -delete
+systemctl --root=/ disable nina-car-core.service
+rpm -e --nodeps $gone
+find /etc/ivx/vehicle -name 'ivx-cabin*.token' -delete
+find /etc/ivx/vehicle -name 'ivx-climate*.token' -delete
+find /etc/ivx/vehicle -name 'ivx-car-manual.token' -delete
+find /etc/ivx/vehicle -name 'ivx-diagnostics.token' -delete
+find /etc/ivx/vehicle -name 'ivx-navigation.token' -delete
+[ ! -e /var/lib/ivx-plugin-state ]                 # made at a first start, and there was none
+userdel nina
+base64 -d > /usr/share/mender/modules/v3/ivx-bundle <<'MODULE'
+IN
+    base64 "$here/../../recipes-mender/ivx-update-modules/files/ivx-bundle"
+    cat <<'IN'
+MODULE
+for p in $gone; do ! rpm -q $p; done
+[ -z "$(ls /usr/share/ivx/plugins 2>/dev/null)" ]
+! grep -q '^nina:' /etc/passwd
+echo "gone: $(echo $gone)"
+)
+[ $? = 0 ] && end DONE || end FAILED
+IN
+} > "$work/script"
+truncate -s 1M "$work/script"
+cp --sparse=always --reflink=auto --no-preserve=mode "$1" "$2.new"
+timeout 300 qemu-system-x86_64 -enable-kvm -cpu host -m 2048 -smp 2 -display none -nic none -kernel "$kernel" \
+    -append "root=/dev/vda2 rw rootwait console=ttyS0 panic=-1 init=/bin/sh -- /dev/vdb" -no-reboot \
+    -drive "file=$2.new,if=virtio,format=raw" -drive "file=$work/script,if=virtio,format=raw,readonly=on" -serial "file:$work/log" -monitor none
+grep -a -E 'bare-disk:|gone:|rror' "$work/log" || true
+grep -a -q 'bare-disk: DONE' "$work/log" || { tail -30 "$work/log"; echo "not made; what was begun is $2.new" >&2; exit 1; }
+mv "$2.new" "$2"
