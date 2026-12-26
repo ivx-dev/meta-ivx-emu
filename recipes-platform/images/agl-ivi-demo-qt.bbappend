@@ -50,9 +50,16 @@ ivx_theia_tree_check() {
         /usr/lib/theia/tree.d ${IMAGE_ROOTFS} 2>&1) || bbfatal "Theia refuses a file of its tree: $out"
     taken=$(echo "$out" | grep -c '^taken *ivx-' || true)
     [ "$files" -gt 0 ] && [ "$files" = "$taken" ] || bbfatal "$files plugins' files, $taken taken: $out"
-    # A plugin with a process and no file would be in the car and never start.
+    # A plugin with a process and nothing that starts it would be in the car and never run: its file of the tree, or a unit of
+    # systemd that runs a program of the plugin's own folder and is enabled (Google's, which has a user of its own).
     for d in ${IMAGE_ROOTFS}${libexecdir}/ivx/*/; do
-        [ -f ${IMAGE_ROOTFS}/usr/lib/theia/tree.d/ivx-$(basename $d).json ] || bbfatal "nothing starts the plugin in $d"
+        plugin=$(basename $d)
+        [ ! -f ${IMAGE_ROOTFS}/usr/lib/theia/tree.d/ivx-$plugin.json ] || continue
+        started=
+        for unit in $(grep -l "^ExecStart=${libexecdir}/ivx/$plugin/" ${IMAGE_ROOTFS}${systemd_system_unitdir}/*.service || true); do
+            [ -z "$(find ${IMAGE_ROOTFS}${sysconfdir}/systemd/system -path "*.wants/$(basename $unit)")" ] || started=$unit
+        done
+        [ -n "$started" ] || bbfatal "nothing starts the plugin in $d"
     done
     bbnote "$out"
 }
