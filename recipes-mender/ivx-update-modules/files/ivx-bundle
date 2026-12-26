@@ -309,6 +309,7 @@ tokens() {
 
 # What starts of the bundle in $1: systemd's units, and the groups of Theia's tree.
 units() { (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^.*/systemd/system/\([^/@]*[.]service\)$,\1,p' | sort -u; }
+all_units() { (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^.*/systemd/system/\([^/@]*[.]\(service\|path\|socket\|timer\)\)$,\1,p' | sort -u; }
 groups() { (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^/usr/lib/theia/tree[.]d/\([^/]*\)[.]json$,\1,p' | sort -u; }
 
 # The packages of $1 in one transaction, all or those that changed ($3, see `parts`); what only $2 has is taken out first, for it
@@ -316,6 +317,10 @@ groups() { (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^/usr/lib/theia
 lay() {
     rpm -qa >/dev/null 2>&1 || rpm --rebuilddb || return 1
     if [ -f "$2/bundle" ]; then
+        # A unit whose package goes would run on until the car starts anew: the packages' scripts are not let stop it (below).
+        for u in $(all_units "$2"); do
+            all_units "$1" | grep -q -x -F -e "$u" || systemctl stop "$u" 2>/dev/null || true
+        done
         for former_only in $(names "$2"); do             # a shell function has no names of its own: not `name`
             names "$1" | grep -q -x -F -e "$former_only" || ! rpm -q "$former_only" >/dev/null 2>&1 || rpm -e --nodeps "$former_only" || return 1
         done
