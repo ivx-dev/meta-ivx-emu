@@ -39,10 +39,10 @@ def unpack(rpms, names, into):
         subprocess.run(["cpio", "-idmu", "--quiet"], cwd=into, input=cpio, check=True, stderr=subprocess.DEVNULL)
 
 
-def unit_root(rpms, at, socket_after_zone=False, theia_before_zone=False, p11_socket_after_zone=False):
+def unit_root(rpms, at, socket_after_zone=False, theia_before_zone=False, p11_socket_after_zone=False, cert_before_theia=False):
     """the image's units and the layer's, with their drop-ins and the image's enabling, under one root"""
     r = at / ("root-control" if socket_after_zone else "root-theia-control" if theia_before_zone
-              else "root-p11-control" if p11_socket_after_zone else "root")
+              else "root-p11-control" if p11_socket_after_zone else "root-cert-control" if cert_before_theia else "root")
     unpack(rpms, UNITS, r)
     u = r / "usr/lib/systemd/system"
     shutil.copy(LAYER / "recipes-ivx/ivx-unit/files/ivx-unit.service", u)
@@ -65,13 +65,22 @@ def unit_root(rpms, at, socket_after_zone=False, theia_before_zone=False, p11_so
         p11 = p11.replace("[Unit]\n", "[Unit]\nAfter=ivx-zone-theia.service\n")
     (u / "p11-kit-theia.socket").write_text(p11)
     shutil.copy(ZONE / "p11-kit-theia.service", u)
+    shutil.copy(ZONE / "ivx-zone-theia-cert.path", u)
+    (r / "usr/libexec/ivx").mkdir(parents=True, exist_ok=True)       # verifying a unit by name looks at its program too
+    shutil.copy(ZONE / "ivx-zone", r / "usr/libexec/ivx/ivx-zone")
+    (r / "usr/libexec/ivx/ivx-zone").chmod(0o755)
+    cert = (ZONE / "ivx-zone-theia-cert.service").read_text()
+    if cert_before_theia:
+        cert = cert.replace("After=ivx-zone-theia.service", "After=ivx-zone-theia.service\nBefore=ivx-zone.service")
+    (u / "ivx-zone-theia-cert.service").write_text(cert)
     (u / "theia-supervisor.service.d").mkdir()
     shutil.copy(ZONE / "theia-supervisor-zone.conf", u / "theia-supervisor.service.d/ivx-zone.conf")
     e = r / "etc/systemd/system"
     for target, names in (("multi-user.target.wants", ("ivx-unit.service", "ivx-zone.service", "mender-authd.service",
                                                        "mender-updated.service", "ivx-zone-theia.service",
                                                        "theia-supervisor.service")),
-                          ("sockets.target.wants", ("sshd.socket", "p11-kit-theia.socket"))):
+                          ("sockets.target.wants", ("sshd.socket", "p11-kit-theia.socket")),
+                          ("paths.target.wants", ("ivx-zone-theia-cert.path",))):
         (e / target).mkdir(parents=True, exist_ok=True)
         for n in names:
             (e / target / n).symlink_to(f"../../../../usr/lib/systemd/system/{n}")      # relative: inside the root
@@ -97,8 +106,8 @@ def main():
         version = subprocess.run([*analyze, "--version"], capture_output=True, text=True).stdout.split("\n")[0]
         print(f"{version}, the image's own")
 
-        def verify(root):
-            done = subprocess.run([*analyze, f"--root={root}", "verify", "--man=no", "default.target"],
+        def verify(root, unit="default.target"):
+            done = subprocess.run([*analyze, f"--root={root}", "verify", "--man=no", unit],
                                   capture_output=True, text=True, env={"PATH": os.environ["PATH"], "SYSTEMD_LOG_COLOR": "0"})
             return done.stdout + done.stderr
 
@@ -118,6 +127,16 @@ def main():
               [x for x in said.splitlines() if "ivx-zone" in x])
         check("p11-kit's socket and service for Theia's key load without a complaint", "p11-kit-theia" not in said,
               [x for x in said.splitlines() if "p11-kit-theia" in x])
+        check("the path unit for Theia's certificate and its service are in the root, enabled, and load without a complaint",
+              (u / "ivx-zone-theia-cert.path").exists() and (root / "etc/systemd/system/paths.target.wants/ivx-zone-theia-cert.path").exists()
+              and "theia-cert" not in said, [x for x in said.splitlines() if "theia-cert" in x])
+        said = verify(root, "ivx-zone-theia-cert.service")       # what the path unit starts: its own transaction, after boot or during it
+        check("the certificate's service, started by its path unit: no ordering cycle, no complaint", "cycle" not in said and "theia-cert" not in said,
+              said)
+
+        said = verify(unit_root(rpms, at, cert_before_theia=True), "ivx-zone-theia-cert.service")
+        check("control: with the certificate's service before the zone's first unit, the analyzer finds the cycle",
+              "ordering cycle" in said and "ivx-zone-theia-cert.service" in said, said)
 
         said = verify(unit_root(rpms, at, theia_before_zone=True))
         check("control: with the zone's second unit ordered before its first, the analyzer finds that cycle",

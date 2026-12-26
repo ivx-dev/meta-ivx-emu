@@ -1,0 +1,10 @@
+[Unit]
+Description=IVX: Theia's certificate checked (its key, its unit, its fleet); the enrolment code goes, and Theia starts
+Requires=ivx-zone-theia.service
+After=ivx-zone-theia.service
+RequiresMountsFor=/security-zone
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/ivx/ivx-zone theia-cert

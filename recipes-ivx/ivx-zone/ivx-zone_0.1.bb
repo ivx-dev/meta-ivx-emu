@@ -9,27 +9,31 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7ca
 SRC_URI = "file://ivx-zone file://ivx-zone-token.c file://ivx-zone.service file://openssl-mender-auth.cnf \
            file://mender-authd.conf file://sshd-zone.conf file://sshdgenkeys.conf file://05-ivx-zone.conf \
            file://ivx-zone-theia.service file://openssl-theia.cnf file://theia-supervisor-zone.conf \
-           file://p11-kit-theia.socket file://p11-kit-theia.service file://openssl-com.cnf"
+           file://p11-kit-theia.socket file://p11-kit-theia.service file://openssl-com.cnf \
+           file://ivx-zone-theia-cert.path file://ivx-zone-theia-cert.service"
 S = "${UNPACKDIR}"
 inherit systemd useradd
-SYSTEMD_SERVICE:${PN} = "ivx-zone.service ivx-zone-theia.service p11-kit-theia.socket"
+SYSTEMD_SERVICE:${PN} = "ivx-zone.service ivx-zone-theia.service p11-kit-theia.socket ivx-zone-theia-cert.path"
 # The zone's own user owns Theia's token (p11-kit server serves it as this user); theia owns com's PIN file. Static ids
 # in files/ivx-passwd and files/ivx-group.
 USERADD_PACKAGES = "${PN}"
 GROUPADD_PARAM:${PN} = "--system ivx-zone; --system theia"
 USERADD_PARAM:${PN} = "--system --gid ivx-zone --no-create-home --home-dir /security-zone --shell /sbin/nologin ivx-zone; \
                        --system --gid theia --no-create-home --home-dir /opt/theia --shell /sbin/nologin theia"
-DEPENDS = "p11-kit"
+DEPENDS = "p11-kit openssl"
 do_configure[noexec] = "1"
-# The store's first initialisation, by PKCS#11 itself (no PIN on a command line; nothing of IVX on a unit is Python).
+# The store's first initialisation, and a far pack's key put into Theia's token, by PKCS#11 itself (no PIN on a command
+# line; the key read by libcrypto; nothing of IVX on a unit is Python).
 do_compile() {
-    ${CC} ${CFLAGS} ${LDFLAGS} -I${STAGING_INCDIR}/p11-kit-1 -o ${B}/ivx-zone-token ${S}/ivx-zone-token.c -ldl
+    ${CC} ${CFLAGS} ${LDFLAGS} -I${STAGING_INCDIR}/p11-kit-1 -o ${B}/ivx-zone-token ${S}/ivx-zone-token.c -lcrypto -ldl
 }
 do_install() {
     install -D -m 0755 ${S}/ivx-zone ${D}${libexecdir}/ivx/ivx-zone
     install -D -m 0755 ${B}/ivx-zone-token ${D}${libexecdir}/ivx/ivx-zone-token
     install -D -m 0644 ${S}/ivx-zone.service ${D}${systemd_system_unitdir}/ivx-zone.service
     install -D -m 0644 ${S}/ivx-zone-theia.service ${D}${systemd_system_unitdir}/ivx-zone-theia.service
+    install -D -m 0644 ${S}/ivx-zone-theia-cert.path ${D}${systemd_system_unitdir}/ivx-zone-theia-cert.path
+    install -D -m 0644 ${S}/ivx-zone-theia-cert.service ${D}${systemd_system_unitdir}/ivx-zone-theia-cert.service
     install -D -m 0644 ${S}/theia-supervisor-zone.conf ${D}${systemd_system_unitdir}/theia-supervisor.service.d/ivx-zone.conf
     install -D -m 0644 ${S}/p11-kit-theia.socket ${D}${systemd_system_unitdir}/p11-kit-theia.socket
     install -D -m 0644 ${S}/p11-kit-theia.service ${D}${systemd_system_unitdir}/p11-kit-theia.service

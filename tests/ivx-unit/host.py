@@ -68,19 +68,27 @@ def repack(pack, change, sums=True):
 with tempfile.TemporaryDirectory() as t:
     t = pathlib.Path(t)
     (t / "server.crt").write_text("a certificate\n")
-    make = lambda n: unit.make(n, "192.0.2.10", units=t / "units", pki_dir=t / "pki", server_crt=t / "server.crt", local_ca=True)  # noqa: E731
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(t / "maker-key")], check=True)
+    make = lambda n, far=False: unit.make(n, "192.0.2.10", units=t / "units", pki_dir=t / "pki", server_crt=t / "server.crt",  # noqa: E731
+                                          local_ca=True, far=far, ssh=() if far else [t / "maker-key.pub"])
     ident, other = make("one"), make("two")
     pack = (t / "units/one/ivx-unit.tar").read_bytes()
+    code_one = (t / "units/one/enrol-code").read_bytes()
 
     r = root(t, "good", pack)
     code, said = run(r)
     whole = tree(r)
-    want = {"etc/hosts": 0o644, "etc/theia/pki/ca.crt": 0o644, "etc/theia/pki/device.crt": 0o644, "etc/theia/pki/device.key": 0o640,
-            "var/lib/mender/device-id": 0o644, "var/lib/ivx/made": 0o644, "usr/local/share/ca-certificates/mender/server.crt": 0o444}
+    want = {"etc/hosts": 0o644, "var/lib/mender/device-id": 0o644, "var/lib/ivx/made": 0o644, "etc/ssh/ivx-keys/root": 0o600,
+            "usr/local/share/ca-certificates/mender/server.crt": 0o444, "security-zone/import/enrol-code": 0o400}
     check("a pack is laid, with its modes, and is gone", code == 0 and {k: v[1] for k, v in whole.items()} == want, (code, said, {k: oct(v[1]) for k, v in whole.items()}))
     check("no update key is laid: the unit makes its own in the security zone", not (r / "var/lib/mender/mender-agent.pem").exists())
-    check("the unit is the pack's", whole["var/lib/mender/device-id"][0].decode().strip() == ident)
-    check("no key is said", "PRIVATE" not in said and ident in said, said)
+    check("no key or certificate for Theia is laid: the zone makes its key, a station lays the certificate",
+          not (r / "etc/theia").exists() and not any("theia" in k for k in whole))
+    check("the enrolment code goes to the zone alone, as the pack has it, root-only in a root-only folder",
+          whole.get("security-zone/import/enrol-code", (None,))[0] == code_one and (r / "security-zone/import").is_dir()
+          and stat.S_IMODE((r / "security-zone/import").stat().st_mode) == 0o700)
+    check("the unit is the pack's", whole.get("var/lib/mender/device-id", (b"",))[0].decode().strip() == ident)
+    check("no key and no code is said", "PRIVATE" not in said and code_one.decode().strip() not in said and ident in said, said)
     check("the server's name has the pack's address alone", whole["etc/hosts"][0].decode() ==
           "127.0.0.1\tlocalhost\n127.0.1.1 board\n192.0.2.10 docker.mender.io s3.docker.mender.io\n", whole["etc/hosts"][0])
     check("a second start changes nothing", run(r)[0] == 0 and tree(r) == whole)
@@ -99,9 +107,9 @@ with tempfile.TemporaryDirectory() as t:
     code, said = run(r)
     check("no pack, and a step that fetches one", code == 0 and (r / "var/lib/mender/device-id").read_text().strip() == ident, said)
 
-    def drop(f): f.pop("theia.key")
+    def drop(f): f.pop("server.crt")
     def more(f): f["authorized_keys"] = b"x"
-    def torn(f): f["theia.key"] = f["theia.key"][:-20]
+    def torn(f): f["enrol-code"] = f["enrol-code"][:-5] + b"\n"
     def brought(f): f["mender.pem"] = b"-----BEGIN PRIVATE KEY-----\nnot one\n-----END PRIVATE KEY-----\n"
     def name(f): f["device-id"] = b"x; reboot\n"
     def serv(f): f["server"] = b"192.0.2.10 docker.mender.io\n6.6.6.6 localhost\n"
@@ -115,6 +123,52 @@ with tempfile.TemporaryDirectory() as t:
     r = root(t, "brought-key-why", repack(pack, brought))
     code, said = run(r)
     check("a pack that brings an update key is refused, and says why: the unit makes its own", code == 1 and "update key" in said, said)
+
+    # Theia's identity: the default pack brings an enrolment code and nothing of Theia; a far pack, named so, its key and certificate.
+    far_id = make("far-one", far=True)
+    farp = (t / "units/far-one/ivx-unit.tar").read_bytes()
+    with tarfile.open(fileobj=io.BytesIO(farp)) as tf:
+        far_files = {m.name: tf.extractfile(m).read() for m in tf}
+    r = root(t, "far", farp)
+    code, said = run(r)
+    ft = tree(r)
+    check("far: the pack's key and certificate go to the zone alone, root-only in a root-only folder; no code, nothing in /etc/theia",
+          code == 0 and ft.get("security-zone/import/theia.key") == (far_files["theia.key"], 0o400)
+          and ft.get("security-zone/import/theia.crt") == (far_files["theia.crt"], 0o400)
+          and "security-zone/import/enrol-code" not in ft and not (r / "etc/theia").exists()
+          and stat.S_IMODE((r / "security-zone/import").stat().st_mode) == 0o700, (code, said, sorted(ft)))
+    check("far: the unit is the pack's; no key is said", ft.get("var/lib/mender/device-id", (b"",))[0].decode().strip() == far_id and "PRIVATE" not in said, said)
+    r = root(t, "far-then-default", farp)
+    run(r)
+    (r / "boot/ivx-unit.tar").write_bytes(pack)
+    code, said = run(r)
+    check("a default pack after a far one: no key of the far one is left for the zone",
+          code == 0 and set(k for k in tree(r) if k.startswith("security-zone/")) == {"security-zone/import/enrol-code"}, (code, said, sorted(tree(r))))
+
+    def code_upper(f): f["enrol-code"] = f["enrol-code"].upper()
+    def code_short(f): f["enrol-code"] = f["enrol-code"][1:]
+    def code_two(f): f["enrol-code"] = f["enrol-code"] * 2
+    def code_none(f): f.pop("enrol-code")
+    def unflagged(f): f.update({k: far_files[k] for k in ("theia.key", "theia.crt")})
+    def old_kind(f): f.update({k: far_files[k] for k in ("theia.key", "theia.crt")}); f["theia-ca.crt"] = far_files["theia.crt"]; f.pop("enrol-code")
+    def far_code(f): f["enrol-code"] = code_one
+    def far_other(f): f["far"] = (other + "\n").encode()
+    def far_nocrt(f): f.pop("theia.crt")
+    def far_unflagged(f): f.pop("far")
+    for what, p, needle in (("a default pack without an enrolment code", repack(pack, code_none), "enrolment code"),
+                            ("an enrolment code in capitals", repack(pack, code_upper), "enrolment code"),
+                            ("an enrolment code of 31 digits", repack(pack, code_short), "enrolment code"),
+                            ("an enrolment code of two lines", repack(pack, code_two), "enrolment code"),
+                            ("a key for Theia in a pack that is not named far", repack(pack, unflagged), "far"),
+                            ("a pack of before (theia.key, theia.crt, theia-ca.crt)", repack(pack, old_kind), "far"),
+                            ("a far pack with an enrolment code", repack(farp, far_code), "enrolment code"),
+                            ("a far pack named for another unit", repack(farp, far_other), "far"),
+                            ("a far pack without its certificate", repack(farp, far_nocrt), "theia.crt"),
+                            ("a far pack's key without the name far", repack(farp, far_unflagged), "far")):
+        r = root(t, "theia-" + what.replace(" ", "-").replace("(", "").replace(")", "").replace(",", ""), p)
+        code, said = run(r)
+        check(f"refused, says why, nothing changed: {what}", code == 1 and needle in said and set(tree(r)) == {"etc/hosts", "boot/ivx-unit.tar"}
+              and "PRIVATE" not in said and code_one.decode().strip() not in said, (code, said, sorted(tree(r))))
 
     # The board's own Wi-Fi: laid as ConnMan keeps it, and the wireless switched on where nothing was said yet.
     service = "wifi_020000000001_" + "Invented".encode().hex() + "_managed_psk"
@@ -153,8 +207,8 @@ with tempfile.TemporaryDirectory() as t:
     keyed = lambda *lines: repack(wifi, lambda f: f.update({"ssh-keys": "".join(x + "\n" for x in lines).encode()}))  # noqa: E731
     r = root(t, "keys", keyed(a, b))
     code, said = run(r)
-    check("two keys are laid as they are, 0600", code == 0 and tree(r).get(laid) == (f"{a}\n{b}\n".encode(), 0o600) and set(tree(r)) == set(air) | {laid}, (code, said))
-    (r / "boot/ivx-unit.tar").write_bytes(wifi)
+    check("two keys are laid as they are, 0600", code == 0 and tree(r).get(laid) == (f"{a}\n{b}\n".encode(), 0o600) and set(tree(r)) == set(air), (code, said))
+    (r / "boot/ivx-unit.tar").write_bytes(repack(wifi, lambda f: f.pop("ssh-keys")))
     check("a later pack without keys: nobody enters any more", run(r)[0] == 0 and laid not in tree(r))
     for what, lines in {"a command before the key": (f'command="id" {a}',), "an address before the key": (f'from="192.0.2.0/24" {a}',), "a comment after the key": (a + " somebody",),
                         "an RSA key": (pub("rsa"),), "an ECDSA key": (pub("ecdsa"),), "a good key and one with an option": (a, f"no-pty {b}"),

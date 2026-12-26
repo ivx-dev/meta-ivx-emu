@@ -28,7 +28,7 @@ FILES = LAYER / "recipes-ivx/ivx-zone/files"
 sys.path.insert(0, str(HERE.parent / "ivx-engine"))
 import host as engine_test   # noqa: E402  the engine test's own way of unpacking the image's programs
 
-MORE = ("openssh-keygen", "libz1", "p11-kit-dev")
+MORE = ("openssh-keygen", "libz1", "p11-kit-dev", "openssl-dev")
 UNIT = "0b8f6c1e-2a4d-4c3b-9e7f-1a2b3c4d5e6f"     # a made-up device id
 
 
@@ -52,8 +52,9 @@ class Image(engine_test.Unit):
         self.libexec = at / "libexec"
         self.libexec.mkdir()
         cc = shutil.which("cc") or sys.exit("no C compiler here: nothing was tested")
-        subprocess.run([cc, "-O2", "-Wall", "-Werror", "-I", self.root / "usr/include/p11-kit-1", "-o", at / "ivx-zone-token",
-                        FILES / "ivx-zone-token.c", "-ldl"], check=True)
+        subprocess.run([cc, "-O2", "-Wall", "-Werror", "-I", self.root / "usr/include/p11-kit-1", "-I", self.root / "usr/include",
+                        "-o", at / "ivx-zone-token", FILES / "ivx-zone-token.c", "-L", self.root / "usr/lib", "-lcrypto", "-ldl",
+                        "-Wl,--allow-shlib-undefined"], check=True)
         w = self.libexec / "ivx-zone-token"
         w.write_text(f"#!/bin/sh\nexec {lib}/ld-linux-x86-64.so.2 --library-path {lib} {at}/ivx-zone-token \"$@\"\n")
         w.chmod(0o755)
@@ -141,8 +142,12 @@ def main():
         def start(r, *args, **env):
             e = {"PATH": f"{img.bin}:{os.environ['PATH']}", "IVX_ZONE_ROOT": str(r), "IVX_ZONE_IDENTITY": str(r / "identity"),
                  "IVX_ZONE_OPENSSL_CONF": str(r / "openssl.cnf"), "IVX_ZONE_OPENSSL_THEIA": str(r / "openssl-theia.cnf"),
-                 "IVX_ZONE_SOFTHSM": str(img.engine), "IVX_ZONE_LIBEXEC": str(img.libexec), "IVX_ZONE_CHOWN": str(at / "chown"), **env}
-            done = subprocess.run(["sh", FILES / "ivx-zone", *args], env=e, capture_output=True, text=True)
+                 "IVX_ZONE_SOFTHSM": str(img.engine), "IVX_ZONE_LIBEXEC": str(img.libexec), "IVX_ZONE_CHOWN": str(at / "chown"),
+                 "IVX_ZONE_SYSTEMCTL": str(at / "systemctl"), **env}
+            try:
+                done = subprocess.run(["sh", FILES / "ivx-zone", *args], env=e, capture_output=True, text=True, timeout=120)
+            except subprocess.TimeoutExpired as x:
+                return 124, f"TIMEOUT after 120 s: {x.stdout or ''}{x.stderr or ''}"
             return done.returncode, done.stdout + done.stderr
 
         def theia_engine(r, *args, conf=None):
@@ -230,7 +235,7 @@ def main():
         modes = {p: m for p, m, _ in tree(z)}
         want = {"tokens/theia": "0o700", "tokens/theia/store": "0o700", "tokens/theia/softhsm2.conf": "0o600",
                 "principals": "0o755", "principals/theia": "0o500", "principals/theia/pin": "0o400",
-                "certs/device.pub": "0o644", "certs/device.csr": "0o644", "certs/device.uri.pem": "0o644"}
+                "certs/device.pub": "0o644", "certs/device.csr": "0o400", "certs/device.uri.pem": "0o644"}
         bad = {p: (modes.get(p), m) for p, m in want.items() if modes.get(p) != m}
         check("theia: the layout and every mode", not bad, bad)
         loose = [p for p, m, _ in tree(z) if p.startswith("tokens/theia/store/") and int(m, 8) & 0o077]
@@ -255,6 +260,8 @@ def main():
                    if p.is_file() and p != z / "principals/theia/pin" and tpin and tpin.encode() in p.read_bytes()]
         check("theia: the PIN is in its own file only", not holders, holders)
         check("theia: the PIN is not the update client's", tpin != pin)
+        check("theia: a key made here says so: certs/device.origin is 'zone'",
+              (z / "certs/device.origin").exists() and (z / "certs/device.origin").read_text() == "zone\n")
         code, said = theia_engine(r, "pkey", "-in", f"pkcs11:token=theia;object=device;type=public", "-pubin", "-pubout")
         dpub = (z / "certs/device.pub").read_text() if (z / "certs/device.pub").exists() else ""
         check("theia: certs/device.pub is the token's public half", code == 0 and said.strip() == dpub.strip() and dpub, said)
@@ -276,26 +283,34 @@ def main():
         subprocess.run(["openssl", "x509", "-req", "-in", z / "certs/device.csr", "-CA", z / "trust/fleet-ca.crt", "-CAkey",
                         r / "ca.key", "-days", "1", "-out", r / "device.crt"], env=plain, capture_output=True)
 
-        def serve(conf):
+        def serve(conf, cert=None, zone=None):
+            zz = zone or z           # the unit whose key, PIN store and fleet CA are used
             with socket.socket() as so:
                 so.bind(("127.0.0.1", 0))
                 port = so.getsockname()[1]
             e = {"PATH": f"{img.bin}:{os.environ['PATH']}", "OPENSSL_CONF": str(conf),
-                 "SOFTHSM2_CONF": str(z / "tokens/theia/softhsm2.conf")}
-            srv = subprocess.Popen(["openssl", "s_server", "-accept", f"127.0.0.1:{port}", "-naccept", "1", "-www", "-cert", r / "device.crt",
-                                    "-key", z / "certs/device.uri.pem"], env=e, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                 "SOFTHSM2_CONF": str(zz / "tokens/theia/softhsm2.conf")}
+            srv = subprocess.Popen(["openssl", "s_server", "-accept", f"127.0.0.1:{port}", "-naccept", "1", "-www", "-cert", cert or r / "device.crt",
+                                    "-key", zz / "certs/device.uri.pem"], env=e, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, text=True)
-            first = ""
-            while "ACCEPT" not in first:        # it may say something first; it ends when it has no key
-                line = srv.stdout.readline()
-                if not line:
-                    srv.wait(10)
-                    return first
-                first += line
-            cl = subprocess.run(["openssl", "s_client", "-connect", f"127.0.0.1:{port}", "-CAfile", z / "trust/fleet-ca.crt",
-                                 "-verify_return_error"], env=plain, input="", capture_output=True, text=True, timeout=30)
-            srv.wait(30)
-            return cl.stdout + cl.stderr + "\nSERVER: " + first + srv.stdout.read()
+            try:
+                first = ""
+                while "ACCEPT" not in first:        # it may say something first; it ends when it has no key
+                    line = srv.stdout.readline()
+                    if not line:
+                        srv.wait(10)
+                        return first
+                    first += line
+                cl = subprocess.run(["openssl", "s_client", "-connect", f"127.0.0.1:{port}", "-CAfile", zz / "trust/fleet-ca.crt",
+                                     "-verify_return_error"], env=plain, input="", capture_output=True, text=True, timeout=30)
+                try:
+                    srv.wait(10)    # a failed handshake is no accept: then it waits on, and is ended below
+                except subprocess.TimeoutExpired:
+                    pass
+                return cl.stdout + cl.stderr + "\nSERVER: " + first
+            finally:
+                srv.kill()
+                srv.wait()
         said = serve(r / "com.cnf")
         check("theia: com's TLS with certs/device.uri.pem as its key (the PIN from theia's file): TLSv1.3, the fleet's CA verifies",
               "Verify return code: 0 (ok)" in said and "TLSv1.3" in said, [l for l in said.split("SERVER:")[-1].splitlines() if "error" in l.lower() or "ACCEPT" in l][:4])
@@ -470,6 +485,251 @@ exec {img.bin}/openssl "$@"
         check("theia: a URI form with a private key in it is refused, and none is laid",
               code != 0 and "REFUSED" in said and "PRIVATE KEY" in said and not (uz / "certs/device.uri.pem").exists()
               and not (uz / "certs/device.uri.pem.new").exists(), said)
+
+        # --- the named far path (P6): a key made off the unit, laid once by ivx-unit for the zone, imported into its token
+        other_ca = at / "other-ca"
+        other_ca.mkdir()
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout",
+                        other_ca / "ca.key", "-subj", "/CN=another fleet", "-days", "1", "-out", other_ca / "ca.crt"],
+                       env=plain, check=True, capture_output=True)
+
+        # A unit's certificate as the fleet's vault issues it: its own code (vault-issue.py) when a checkout of ground-station
+        # and a Python with `cryptography` are named; else OpenSSL with the same subject and names (said so below).
+        gs, gs_py = os.environ.get("IVX_ZONE_GROUND_STATION"), os.environ.get("IVX_ZONE_VAULT_PYTHON")
+        print("NOTE the vault's certificates: " + ("ground-station's own code" if gs and gs_py else
+              "OpenSSL in the vault's form (IVX_ZONE_GROUND_STATION and IVX_ZONE_VAULT_PYTHON name the vault's code)"), flush=True)
+        vault_ext = at / "vault.ext"
+
+        def forged(csr, out, ca_crt, ca_key, subj, san):
+            """OpenSSL's certificate with the subject and names given (the vault's form, or one it never writes)"""
+            vault_ext.write_text(f"basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyAgreement\n"
+                                 f"extendedKeyUsage=clientAuth,serverAuth\nsubjectAltName={san}\n")
+            subprocess.run(["openssl", "x509", "-req", "-in", csr, "-CA", ca_crt, "-CAkey", ca_key, "-days", "1", "-subj", subj,
+                            "-extfile", vault_ext, "-out", out], env=plain, check=True, capture_output=True)
+
+        def vault(csr, name, out, ca_crt, ca_key):
+            if gs and gs_py:
+                subprocess.run([gs_py, HERE / "vault-issue.py", gs, ca_key, ca_crt, csr, name, out], check=True, capture_output=True)
+            else:
+                forged(csr, out, ca_crt, ca_key, f"/CN={name}/O=perotheia fleet/OU=rig", f"URI:theia:rig:{name},DNS:{name},DNS:rig.fleet.theia")
+
+        def far_unit(kind="ec", ca=True, cn=UNIT, cert_of_other_key=False):
+            u = unit()
+            imp = u / "security-zone/import"
+            imp.mkdir(parents=True)
+            imp.chmod(0o700)
+            algo = (["-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256"] if kind == "ec"
+                    else ["-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:3072"])         # the vault signs RSA of 3072 bits and more
+            subprocess.run(["openssl", "genpkey", *algo, "-out", imp / "theia.key"], env=plain, check=True, capture_output=True)
+            k = imp / "theia.key"
+            if cert_of_other_key:
+                k = u / "another.key"
+                subprocess.run(["openssl", "genpkey", *algo, "-out", k], env=plain, check=True, capture_output=True)
+            subprocess.run(["openssl", "req", "-new", "-key", k, "-subj", f"/CN={cn}", "-out", u / "far.csr"],
+                           env=plain, check=True, capture_output=True)
+            ca_crt, ca_key = (u / "usr/share/ivx/trust/fleet-ca.crt", u / "ca.key") if ca else (other_ca / "ca.crt", other_ca / "ca.key")
+            vault(u / "far.csr", cn, imp / "theia.crt", ca_crt, ca_key)
+            (imp / "theia.key").chmod(0o400)
+            shutil.copy(imp / "theia.key", u / "pack-theia.key")
+            shutil.copy(imp / "theia.crt", u / "pack-theia.crt")
+            return u
+
+        def pub_of(key):
+            return subprocess.run(["openssl", "pkey", "-in", key, "-pubout"], env=plain, capture_output=True, text=True).stdout
+
+        u = far_unit()
+        uz = u / "security-zone"
+        start(u)
+        code, said = start(u, "theia")
+        check("far: the pack's key is taken into Theia's token, and says so", code == 0 and "from the pack" in said, said)
+        a = attrs(u)
+        ids = re.findall(r"id=([0-9a-f]*)", a)
+        check("far: in the token as a key that came from outside: private, sensitive, not extractable, not made there",
+              "private n=1 private=1 sensitive=1 extractable=0 never_extractable=0 local=0 sign=1" in a, a)
+        check("far: one public half, with the private key's CKA_ID", "public n=1" in a and len(ids) == 2 and ids[0] and ids[0] == ids[1], a)
+        check("far: logged in, its value is refused", "value refused" in a, a)
+        check("far: certs/device.pub is the pack's key's public half",
+              (uz / "certs/device.pub").exists() and (uz / "certs/device.pub").read_text().strip() == pub_of(u / "pack-theia.key").strip())
+        check("far: certs/device.crt is the pack's certificate, and certs/device.origin says 'pack'",
+              (uz / "certs/device.crt").exists() and (uz / "certs/device.crt").read_bytes() == (u / "pack-theia.crt").read_bytes()
+              and (uz / "certs/device.origin").exists() and (uz / "certs/device.origin").read_text() == "pack\n")
+        left = [str(p.relative_to(uz)) for p in uz.rglob("*") if p.is_file() and not str(p.relative_to(uz)).startswith("tokens/")
+                and b"PRIVATE KEY" in p.read_bytes()]
+        check("far: the pack's copy is gone (import/ wiped), no private key outside tokens/", not (uz / "import").exists() and not left,
+              (left, sorted(str(p) for p in (uz / "import").glob("*")) if (uz / "import").exists() else []))
+        said = serve(u / "com.cnf", uz / "certs/device.crt", uz)
+        check("far: com's TLS with the imported key and the pack's certificate: TLSv1.3, verify 0",
+              "Verify return code: 0 (ok)" in said and "TLSv1.3" in said, said.split("SERVER:")[0][-300:])
+        keep = kept(uz)
+        code, said = start(u, "theia")
+        check("far: a second start changes nothing", code == 0 and kept(uz) == keep, said)
+        (uz / "import").mkdir()
+        shutil.copy(u / "pack-theia.key", uz / "import/theia.key")
+        shutil.copy(u / "pack-theia.crt", uz / "import/theia.crt")
+        code, said = start(u, "theia")
+        check("far: the same pack laid again (a card written anew): its copy is wiped, nothing else changes",
+              code == 0 and "wiped" in said and not (uz / "import").exists() and kept(uz) == keep, said)
+        (uz / "import").mkdir()
+        subprocess.run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", uz / "import/theia.key"],
+                       env=plain, check=True, capture_output=True)
+        shutil.copy(u / "pack-theia.crt", uz / "import/theia.crt")
+        code, said = start(u, "theia")
+        check("far: a pack with another key, for a unit that has its key: refused, the token unchanged, the key left for a person",
+              code != 0 and "REFUSED" in said and "another" in said and (uz / "import/theia.key").exists()
+              and [x for x in kept(uz) if x[0] != "import" and not x[0].startswith("import/")] == keep,
+              (said, sorted(set(x[0] for x in kept(uz)) ^ set(x[0] for x in keep)),
+               [a[0] for a, b in zip([x for x in kept(uz) if x[0] != "import" and not x[0].startswith("import/")], keep) if a != b]))
+        for what, kw, needle in (("the certificate is of another key", {"cert_of_other_key": True}, "not the certificate's"),
+                                 ("the certificate is of another fleet", {"ca": False}, "fleet"),
+                                 ("the certificate is of another unit", {"cn": "another-unit"}, "not of this unit"),
+                                 ("the key is RSA", {"kind": "rsa"}, "P-256")):
+            u = far_unit(**kw)
+            start(u)
+            code, said = start(u, "theia")
+            check(f"far: refused, and says why: {what}; no key made", code != 0 and "REFUSED" in said and needle in said
+                  and not (u / "security-zone/certs/device.pub").exists() and not (u / "security-zone/tokens/theia").exists(), said)
+            code, said = start(u)
+            check(f"far: ... and the zone's first unit still starts: {what}", code == 0, said)
+
+        # --- the enrolment code (default pack): signed into the request, which only root reads; gone once the certificate is good
+        (at / "systemctl").write_text(f"#!/bin/sh\necho \"$@\" >> {at}/systemctl.log\n")
+        (at / "systemctl").chmod(0o755)
+        enrol = "0123456789abcdef0123456789abcdef"
+
+        def code_unit(code=enrol):
+            u = unit()
+            imp = u / "security-zone/import"
+            imp.mkdir(parents=True)
+            imp.chmod(0o700)
+            (imp / "enrol-code").write_text(code + "\n")
+            (imp / "enrol-code").chmod(0o400)
+            start(u)
+            return u, u / "security-zone"
+
+        def req_text(uz):
+            return subprocess.run(["openssl", "req", "-in", uz / "certs/device.csr", "-noout", "-text", "-verify", "-subject", "-nameopt", "RFC2253"],
+                                  env=plain, capture_output=True, text=True)
+
+        def sign(uz, u, csr=None, ca=None):
+            ca_crt, ca_key = ca or (uz / "trust/fleet-ca.crt", u / "ca.key")
+            out = u / "station.crt"
+            vault(csr or uz / "certs/device.csr", UNIT, out, ca_crt, ca_key)
+            shutil.copy(out, uz / "certs/device.crt")
+
+        def lay_forged(uz, u, subj, san):
+            forged(uz / "certs/device.csr", u / "station.crt", uz / "trust/fleet-ca.crt", u / "ca.key", subj, san)
+            shutil.copy(u / "station.crt", uz / "certs/device.crt")
+
+        def started():
+            log = at / "systemctl.log"
+            said = log.read_text() if log.exists() else ""
+            log.unlink(missing_ok=True)
+            return said
+
+        u, uz = code_unit()
+        code, said = start(u, "theia")
+        q = req_text(uz)
+        pw = re.findall(r"challengePassword\s*:(.*)", q.stdout)
+        check("enrolment: the request carries the code as its one challengePassword, signed with it", code == 0 and pw == [enrol]
+              and ("verify OK" in q.stdout + q.stderr or "Certificate request self-signature verify OK" in q.stdout + q.stderr), (said, q.stdout[-600:], q.stderr))
+        check("enrolment: the request's subject is CN = the device id, and nothing beside it", f"subject=CN={UNIT}\n" in q.stdout, q.stdout[:300])
+        check("enrolment: the request is root's alone (0400), the code stays root's in import/ (0400 in 0700)",
+              stat.S_IMODE((uz / "certs/device.csr").stat().st_mode) == 0o400
+              and stat.S_IMODE((uz / "import/enrol-code").stat().st_mode) == 0o400 and stat.S_IMODE((uz / "import").stat().st_mode) == 0o700)
+        holders = sorted(str(p.relative_to(uz)) for p in uz.rglob("*") if p.is_file() and enrol.encode() in p.read_bytes())
+        check("enrolment: the code is in no other file of the zone (the request has it in its DER), and not said", holders == ["import/enrol-code"]
+              and enrol not in said, (holders, said))
+        keep = kept(uz)
+        code, said = start(u, "theia")
+        check("enrolment: a second start before the certificate changes nothing", code == 0 and kept(uz) == keep and not started(), said)
+        names = f"URI:theia:rig:{UNIT},DNS:{UNIT},DNS:rig.fleet.theia"
+        for what, how in (("of another key", "key"), ("of another fleet", "ca"),
+                          ("of another unit, in the vault's form", "cn"), ("in the old form, CN alone", "old"),
+                          ("with an attribute more in its subject", "more"), ("with a second CN", "twocn"),
+                          ("with a name more than the vault writes", "san"), ("without the vault's names", "nosan")):
+            other = u / f"other-{how}"
+            other.mkdir()
+            if how == "key":
+                subprocess.run(["openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", other / "k",
+                                "-subj", f"/CN={UNIT}", "-out", other / "csr"], env=plain, check=True, capture_output=True)
+                sign(uz, u, other / "csr")
+            elif how == "ca":
+                sign(uz, u, ca=(other_ca / "ca.crt", other_ca / "ca.key"))
+            elif how == "cn":
+                lay_forged(uz, u, "/CN=another-unit/O=perotheia fleet/OU=rig", "URI:theia:rig:another-unit,DNS:another-unit,DNS:rig.fleet.theia")
+            elif how == "old":
+                lay_forged(uz, u, f"/CN={UNIT}", names)
+            elif how == "more":
+                lay_forged(uz, u, f"/CN={UNIT}/O=perotheia fleet/OU=rig/L=somewhere", names)
+            elif how == "twocn":
+                lay_forged(uz, u, f"/CN={UNIT}/CN=another-unit/O=perotheia fleet/OU=rig", names)
+            elif how == "san":
+                lay_forged(uz, u, f"/CN={UNIT}/O=perotheia fleet/OU=rig", names + ",DNS:elsewhere.example")
+            else:
+                lay_forged(uz, u, f"/CN={UNIT}/O=perotheia fleet/OU=rig", "DNS:rig.fleet.theia")
+            code, said = start(u, "theia-cert")
+            check(f"enrolment: a certificate {what} is refused and set aside; the code and the request stay; Theia is not started",
+                  code != 0 and "REFUSED" in said and not (uz / "certs/device.crt").exists() and (uz / "certs/device.crt.refused").exists()
+                  and (uz / "import/enrol-code").exists() and (uz / "certs/device.csr").exists() and not started(), said)
+        sign(uz, u)
+        crt = (uz / "certs/device.crt").read_bytes()
+        code, said = start(u, "theia-cert")
+        check("enrolment: the station's good certificate: the code and the request are gone, the certificate 0644, Theia started",
+              code == 0 and not (uz / "import").exists() and not (uz / "certs/device.csr").exists()
+              and (uz / "certs/device.crt").read_bytes() == crt and stat.S_IMODE((uz / "certs/device.crt").stat().st_mode) == 0o644
+              and "start --no-block theia-supervisor.service" in started(), said)
+        holders = [str(p.relative_to(uz)) for p in uz.rglob("*") if p.is_file() and enrol.encode() in p.read_bytes()]
+        check("enrolment: then the code is in no file of the zone", not holders, holders)
+        keep = kept(uz)
+        code, said = start(u, "theia")
+        check("enrolment: the next start makes no new request and changes nothing", code == 0 and kept(uz) == keep
+              and not (uz / "certs/device.csr").exists(), said)
+        said = serve(u / "com.cnf", uz / "certs/device.crt", uz)
+        check("enrolment: com's TLS with the zone's key and the station's certificate: TLSv1.3, verify 0",
+              "Verify return code: 0 (ok)" in said and "TLSv1.3" in said, said.split("SERVER:")[0][-300:])
+
+        u, uz = code_unit()
+        start(u, "theia")
+        sign(uz, u)
+        code, said = start(u, "theia")
+        check("enrolment: cut after the certificate was laid, before it was looked at: the next start does the same, without starting Theia itself",
+              code == 0 and not (uz / "import").exists() and not (uz / "certs/device.csr").exists() and (uz / "certs/device.crt").exists()
+              and not started(), said)
+        # the certificate that theia made with the vault's own code (vault-fixture/README): the check takes it as it is
+        u = unit()
+        start(u)
+        uz = u / "security-zone"
+        fx = HERE / "vault-fixture"
+        for f, to in (("device.pub", "certs/device.pub"), ("device.crt", "certs/device.crt"), ("fleet-ca.crt", "trust/fleet-ca.crt")):
+            (uz / to).unlink(missing_ok=True)
+            shutil.copy(fx / f, uz / to)
+        code, said = start(u, "theia-cert")
+        check("enrolment: the vault's own certificate (vault-fixture) is kept, and Theia started", code == 0 and (uz / "certs/device.crt").exists()
+              and "start --no-block theia-supervisor.service" in started(), said)
+
+        u, uz = code_unit("0123456789ABCDEF0123456789ABCDEF")
+        code, said = start(u, "theia")
+        check("enrolment: a code that is not 32 lower-case hex digits is refused, and no request is made", code != 0 and "REFUSED" in said
+              and "enrolment code" in said and not (uz / "certs/device.csr").exists(), said)
+        u = unit()
+        start(u)
+        code, said = start(u, "theia")
+        q = req_text(u / "security-zone")
+        check("enrolment: control: a unit without a code (no pack) makes a request without one", code == 0 and "challengePassword" not in q.stdout
+              and f"subject=CN={UNIT}\n" in q.stdout, q.stdout[:400])
+        code, said = start(u, "theia-cert")
+        check("enrolment: theia-cert before any certificate: nothing to do, nothing started", code == 0 and not started(), said)
+        unit_files = {n: (FILES / n).read_text() for n in ("ivx-zone-theia-cert.path", "ivx-zone-theia-cert.service")} \
+            if all((FILES / n).exists() for n in ("ivx-zone-theia-cert.path", "ivx-zone-theia-cert.service")) else {}
+        check("enrolment: a path unit starts theia-cert when certs/device.crt appears; it runs once, after the zone's second unit",
+              bool(unit_files) and "PathExists=/security-zone/certs/device.crt" in unit_files["ivx-zone-theia-cert.path"]
+              and "Unit=ivx-zone-theia-cert.service" in unit_files["ivx-zone-theia-cert.path"]
+              and "ExecStart=/usr/libexec/ivx/ivx-zone theia-cert" in unit_files["ivx-zone-theia-cert.service"]
+              and "RemainAfterExit=yes" in unit_files["ivx-zone-theia-cert.service"]
+              and "After=ivx-zone-theia.service" in unit_files["ivx-zone-theia-cert.service"], sorted(unit_files))
+        recipe_now = (FILES.parent / "ivx-zone_0.1.bb").read_text()
+        check("enrolment: the recipe installs and enables the path unit", "ivx-zone-theia-cert.path" in recipe_now
+              and "ivx-zone-theia-cert.service ${D}" in recipe_now)
 
         # --- a unit without a pack: the update server knows it by the identity script's whole answer
         u = unit(answer="mac=52:54:00:12:34:56\n")

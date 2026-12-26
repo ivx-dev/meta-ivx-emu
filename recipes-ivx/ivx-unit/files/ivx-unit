@@ -16,9 +16,18 @@ WIFI='wifi/wifi_[0-9a-f]{12}_([0-9a-f]{2}){1,32}_managed_psk/settings'
 # And it may have ssh-keys: who enters by SSH as root, one ed25519 public key a line, bare: no option before it, no comment after it.
 # A pack without it lets nobody in, also where a former pack did.
 KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}'
-KNOWN="device-id made server server.crt theia-ca.crt theia.crt theia.key"
+KNOWN="device-id made server server.crt"
 # The update client's key is no longer brought: the unit makes it in its security zone (ivx-zone). A pack that still has one
 # is refused, and its key is laid nowhere.
+# Theia's identity, one of two kinds of pack, and nothing of it outside the security zone:
+#   a unit reached at its first start: enrol-code (32 lower-case hex digits). The zone makes Theia's key and signs the code into
+#     its certificate request; a station takes the request and lays the certificate. The code proves that the request is this pack's.
+#   a unit named far (P6, nobody reaches it before it is used): far (its device id), theia.key and theia.crt, made off the unit.
+#     The zone takes the key into its token and notes that it came from the pack.
+# Both go to the zone's import/ (root, 0700), each file 0400: the zone's second unit (ivx-zone theia) takes them and wipes them.
+DEFAULT="enrol-code"
+FAR="far theia.crt theia.key"
+IMPORT=$R/security-zone/import
 
 no() { echo "ivx-unit: $*" >&2; exit 1; }
 
@@ -59,11 +68,20 @@ mkdir -p "$W"
 trap 'rm -rf "$W"' EXIT
 tar -x -f "$PACK" -C "$W" --no-same-owner || no "the pack cannot be read"
 [ ! -e "$W/mender.pem" ] || no "the pack brings an update key: the unit makes its own (the security zone), and this pack is refused"
-for f in $KNOWN sums; do [ -f "$W/$f" ] && [ ! -L "$W/$f" ] || no "the pack has no $f"; done
+[ ! -e "$W/theia-ca.crt" ] || no "a pack of before, with theia-ca.crt: a key for Theia comes only in a pack named far, and the fleet's CA with the image"
+if [ -e "$W/far" ]; then
+    [ ! -e "$W/enrol-code" ] || no "a pack named far has no enrolment code: its key and certificate come with it"
+    KIND=$FAR
+else
+    [ ! -e "$W/theia.key" ] && [ ! -e "$W/theia.crt" ] || no "a key or certificate for Theia in a pack that is not named far: the unit makes its key"
+    [ -e "$W/enrol-code" ] || no "the pack has no enrolment code: no station could have this unit's request signed"
+    KIND=$DEFAULT
+fi
+for f in $KNOWN $KIND sums; do [ -f "$W/$f" ] && [ ! -L "$W/$f" ] || no "the pack has no $f"; done
 [ -z "$(find "$W" ! -type f ! -type d)" ] || no "the pack has what is no file"
 has=$(cd "$W" && find . -type f ! -path ./sums | sed 's,^[.]/,,' | sort)
 nets=$(echo "$has" | grep -xE "$WIFI" || true)
-[ "$(echo "$has" | grep -vxE "$WIFI|ssh-keys" | tr '\n' ' ')" = "$KNOWN " ] || no "the pack has more than it should"
+[ "$(echo "$has" | grep -vxE "$WIFI|ssh-keys" | tr '\n' ' ')" = "$(echo $KNOWN $KIND | tr ' ' '\n' | sort | tr '\n' ' ')" ] || no "the pack has more than it should"
 [ "$(sed 's/^[^ ]*  //' "$W/sums" | sort)" = "$has" ] || no "the pack's sums are not of its files"
 (cd "$W" && sha256sum -c sums >/dev/null 2>&1) || no "the pack is not whole"
 id=$(cat "$W/device-id")
@@ -74,13 +92,24 @@ grep -qxE '[0-9.]+( [a-z0-9.-]+)+' "$W/server" && [ "$(wc -l < "$W/server")" = 1
 if [ -e "$W/ssh-keys" ]; then
     [ -s "$W/ssh-keys" ] && ! grep -qvxE "$KEY" "$W/ssh-keys" || no "the pack's ssh-keys has a line that is no bare ed25519 public key"
 fi
+if [ "$KIND" = "$FAR" ]; then
+    [ "$(cat "$W/far")" = "$id" ] && [ "$(wc -l < "$W/far")" = 1 ] || no "the pack's far names another unit than its device id"
+else
+    grep -qxE '[0-9a-f]{32}' "$W/enrol-code" && [ "$(wc -l < "$W/enrol-code")" = 1 ] && [ "$(wc -c < "$W/enrol-code")" = 33 ] \
+        || no "the pack's enrolment code is not 32 lower-case hex digits and a line end"
+fi
 
 not_before "$made"
 lay made /var/lib/ivx/made 644 root
 
-lay theia.key /etc/theia/pki/device.key 640 theia
-lay theia-ca.crt /etc/theia/pki/ca.crt 644 theia
-lay theia.crt /etc/theia/pki/device.crt 644 theia
+# Theia's part, for the zone alone; what a pack of the other kind left there goes first, written over.
+mkdir -p "$IMPORT"
+chmod 0700 "$IMPORT"
+for f in enrol-code theia.key theia.crt; do
+    case " $KIND " in *" $f "*) continue;; esac
+    [ ! -e "$IMPORT/$f" ] || { chmod u+w "$IMPORT/$f"; dd if=/dev/zero of="$IMPORT/$f" bs=1024 count=1 conv=notrunc 2>/dev/null; rm -f "$IMPORT/$f"; }
+done
+for f in $KIND; do [ "$f" = far ] || lay "$f" "/security-zone/import/$f" 400 root; done
 # The server's name stays the image's; the pack says which address it has.
 cp "$R/etc/hosts" "$W/hosts"
 for n in $(cut -d' ' -f2- "$W/server"); do
@@ -105,7 +134,7 @@ fi
 if [ -e "$W/ssh-keys" ]; then lay ssh-keys /etc/ssh/ivx-keys/root 600 root; else rm -f "$R/etc/ssh/ivx-keys/root"; fi
 lay device-id /var/lib/mender/device-id 644 root
 sync
-[ -n "$R" ] || ! command -v restorecon >/dev/null || restorecon -R /etc/theia/pki /var/lib/mender /var/lib/connman /etc/hosts /etc/ssh/ivx-keys 2>/dev/null || true
+[ -n "$R" ] || ! command -v restorecon >/dev/null || restorecon -R /security-zone/import /var/lib/mender /var/lib/connman /etc/hosts /etc/ssh/ivx-keys 2>/dev/null || true
 mv -f "$PACK" "$OLD"       # from here on the pack is no pack any more, whatever happens
 sync
 wipe

@@ -29,7 +29,7 @@ SOFTHSM=${IVX_ZONE_SOFTHSM:-/usr/lib/softhsm/libsofthsm2.so}
 LIBEXEC=${IVX_ZONE_LIBEXEC:-/usr/libexec/ivx}
 
 WHO="the update client and the shell server stay"
-[ "${1:-}" != theia ] || WHO="Theia stays"
+case ${1:-} in theia|theia-cert) WHO="Theia stays";; esac
 no() {
     echo "ivx-zone: REFUSED: $*" >&2
     echo "ivx-zone: $WHO down until this is mended (a new enrolment makes new keys)" >&2
@@ -64,7 +64,13 @@ file_in() {     # text, file, mode: written whole or not at all
 # station, which lays certs/device.crt; certs/device.uri.pem is the key's PKCS#11 URI in the PEM form com's OpenSSL
 # reads as a key file (pkcs11-provider's). The same rules as the update client's key: made once, never destroyed, a
 # lost public file written again from the key, a missing key refused.
-theia_key() {
+#
+# The named far path (P6, a unit that no station can reach before it is used): its pack brought a key made off the
+# unit, with its certificate, and ivx-unit laid both root-only in import/. Checked (EC P-256, the certificate's own
+# key, of this unit, by the fleet's CA), the key goes into the token instead of being made there, certs/device.origin
+# says "pack" (the register knows such units, and the first service station renews them with a key of the zone's),
+# and the copies in import/ are written over and removed.
+theia_vars() {
     [ -s "$Z/id/unit" ] && [ -d "$Z/certs" ] && [ -d "$Z/tokens" ] || no "the zone is not made: its first unit (ivx-zone.service) runs first"
     T=$Z/tokens/theia
     STORE=$T/store
@@ -72,7 +78,60 @@ theia_key() {
     PINF=$P/pin
     URI="pkcs11:token=theia;object=device?pin-source=file:$PINF"
     PUB=$Z/certs/device.pub
+    IMPORT=$Z/import
+    unit=$(cat "$Z/id/unit")
     engine() { SOFTHSM2_CONF=$T/softhsm2.conf OPENSSL_CONF=$OPENSSL_THEIA "$@"; }
+    plain() { OPENSSL_CONF=/dev/null "$@"; }
+    # The fleet's vault names a unit's certificate one way (ground-station vault/gs_vault/certs.py, issue(), role rig): the
+    # subject CN = the device id, O = perotheia fleet, OU = rig and nothing else; the names theia:rig:<id>, <id>, rig.fleet.theia.
+    VAULT_SUBJECT="subject=OU=rig,O=perotheia fleet,CN=$unit"
+    VAULT_SAN="URI:theia:rig:$unit, DNS:$unit, DNS:rig.fleet.theia"
+    vault_named() {
+        [ "$(plain openssl x509 -in "$1" -noout -subject -nameopt RFC2253 2>/dev/null)" = "$VAULT_SUBJECT" ] \
+            && [ "$(plain openssl x509 -in "$1" -noout -ext subjectAltName 2>/dev/null | sed -n '2s/^ *//p')" = "$VAULT_SAN" ] \
+            && [ "$(plain openssl x509 -in "$1" -noout -ext subjectAltName 2>/dev/null | wc -l)" = 2 ]
+    }
+    wipe_import() {
+        for f in "$IMPORT"/*; do
+            [ -f "$f" ] || continue
+            chmod u+w "$f"
+            dd if=/dev/zero of="$f" bs=1024 count=$((($(wc -c < "$f") + 1023) / 1024)) conv=notrunc 2>/dev/null
+            rm -f "$f"
+        done
+        rmdir "$IMPORT" 2>/dev/null || true
+        sync
+    }
+    pack_key_fits() {
+        [ -s "$IMPORT/theia.crt" ] || no "the pack brings a key for Theia without its certificate"
+        plain openssl pkey -in "$IMPORT/theia.key" -noout -text 2>/dev/null | grep -q "ASN1 OID: prime256v1" \
+            || no "the pack's key for Theia is not EC P-256"
+        [ "$(plain openssl pkey -in "$IMPORT/theia.key" -pubout 2>/dev/null)" = \
+          "$(plain openssl x509 -in "$IMPORT/theia.crt" -noout -pubkey 2>/dev/null)" ] || no "the pack's key for Theia is not the certificate's"
+        vault_named "$IMPORT/theia.crt" \
+            || no "the pack's certificate for Theia is not of this unit ($unit) as the fleet's vault names a unit (OU=rig, O=perotheia fleet, its names)"
+        plain openssl verify -CAfile "$Z/trust/fleet-ca.crt" "$IMPORT/theia.crt" >/dev/null 2>&1 \
+            || no "the pack's certificate for Theia is not of this unit's fleet (trust/fleet-ca.crt)"
+    }
+}
+
+# A certificate for Theia, laid by a station (or brought by a far pack): of Theia's key, for this unit alone, of this unit's
+# fleet. Good: the enrolment code and the request (the code stands in it) are gone. Not: it is set aside, and the code and the
+# request stay for the next try.
+theia_cert_good() {
+    C=$Z/certs/device.crt
+    aside() { mv -f "$C" "$C.refused"; no "the certificate laid for Theia is $1: set aside as certs/device.crt.refused"; }
+    [ "$(plain openssl x509 -in "$C" -noout -pubkey 2>/dev/null)" = "$(cat "$PUB" 2>/dev/null)" ] || aside "not of its key (certs/device.pub)"
+    vault_named "$C" || aside "not of this unit ($unit) as the fleet's vault names a unit (OU=rig, O=perotheia fleet, its names)"
+    plain openssl verify -CAfile "$Z/trust/fleet-ca.crt" "$C" >/dev/null 2>&1 || aside "not of this unit's fleet (trust/fleet-ca.crt)"
+    chmod 0644 "$C"
+    wipe_import
+    rm -f "$Z/certs/device.csr"
+    sync
+    say "Theia's certificate is good (its key, this unit, its fleet); the enrolment code and the request are gone"
+}
+
+theia_key() {
+    theia_vars
     public_now() { engine openssl pkey -pubin -in "pkcs11:token=theia;object=device;type=public" -pubout 2>/dev/null; }
 
     if [ -s "$PUB" ]; then
@@ -87,6 +146,11 @@ theia_key() {
         # certificate for it. A request or a certificate means a key that may be the unit's identity: never made anew.
         [ ! -e "$Z/certs/device.csr" ] && [ ! -e "$Z/certs/device.crt" ] \
             || no "Theia's key cannot be read (its public half or PIN is lost) and a certificate may have been asked for it (certs/device.csr or certs/device.crt): it is not made anew; a person looks"
+        origin=zone
+        if [ -s "$IMPORT/theia.key" ]; then
+            pack_key_fits
+            origin=pack
+        fi
         [ ! -d "$P" ] || chmod -R u+w "$P"
         rm -rf "$T" "$P" "$Z/certs/device.csr" "$Z/certs/device.uri.pem"
         dir "$T" 0700 root:root
@@ -99,18 +163,63 @@ slots.mechanisms = -CKM_ECDSA_SHA1,CKM_ECDSA_SHA224,CKM_ECDSA_SHA256,CKM_ECDSA_S
         chmod 0700 "$P"
         file_in "$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$PINF" 0400
         engine "$LIBEXEC/ivx-zone-token" "$SOFTHSM" theia "$PINF" || no "the engine made no store for Theia"
-        engine openssl genpkey -propquery provider=pkcs11 -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
-            -pkeyopt "pkcs11_uri:$URI" -out /dev/null >/dev/null 2>&1 || true      # it cannot write the key out, and says so
+        if [ "$origin" = pack ]; then
+            SOFTHSM2_CONF=$T/softhsm2.conf OPENSSL_CONF=/dev/null "$LIBEXEC/ivx-zone-token" "$SOFTHSM" theia "$PINF" "$IMPORT/theia.key" \
+                || no "the pack's key for Theia did not go into the token"
+        else
+            engine openssl genpkey -propquery provider=pkcs11 -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
+                -pkeyopt "pkcs11_uri:$URI" -out /dev/null >/dev/null 2>&1 || true      # it cannot write the key out, and says so
+        fi
         now=$(public_now) || no "the engine made no key for Theia"
         file_in "$now" "$PUB" 0644
-        say "Theia's key is made in the engine; its public half is certs/device.pub"
+        file_in "$origin" "$Z/certs/device.origin" 0644
+        if [ "$origin" = pack ]; then
+            cp "$IMPORT/theia.crt" "$Z/certs/device.crt.new"
+            chmod 0644 "$Z/certs/device.crt.new"
+            mv -f "$Z/certs/device.crt.new" "$Z/certs/device.crt"
+            say "Theia's key came from the pack (the named far path) and is in the token now; its certificate is certs/device.crt"
+        else
+            say "Theia's key is made in the engine; its public half is certs/device.pub"
+        fi
     fi
-    if [ ! -s "$Z/certs/device.csr" ]; then
-        engine openssl req -new -key "$URI" -subj "/CN=$(cat "$Z/id/unit")" -out "$Z/certs/device.csr.new" 2>/dev/null \
-            || no "no certificate request could be made with Theia's key"
-        chmod 0644 "$Z/certs/device.csr.new"
+    # what is left of a pack's key: the token's own (a card written anew, or a cut before the wipe), or a new identity
+    if [ -e "$IMPORT/theia.key" ]; then
+        [ "$(plain openssl pkey -in "$IMPORT/theia.key" -pubout 2>/dev/null)" = "$(cat "$PUB")" ] \
+            || no "the pack brings a key for Theia, and this unit has another (certs/device.pub): a new identity is a new enrolment"
+        [ -s "$Z/certs/device.origin" ] || file_in pack "$Z/certs/device.origin" 0644
+        wipe_import
+        say "the pack's key for Theia is the token's; the pack's copies are wiped"
+    fi
+    # A pending enrolment that was cut after the certificate was laid: looked at now, as theia-cert would have.
+    if [ -s "$Z/certs/device.crt" ] && { [ -d "$IMPORT" ] || [ -e "$Z/certs/device.csr" ]; }; then
+        theia_cert_good
+    fi
+    # The request: CN = the device id alone, and the pack's enrolment code as its one challengePassword, signed with it (the
+    # station has the request signed only with the code it gave). Only root reads it, for the code stands in it.
+    if [ ! -s "$Z/certs/device.csr" ] && [ ! -e "$Z/certs/device.crt" ]; then
+        code=
+        if [ -e "$IMPORT/enrol-code" ]; then
+            grep -qxE '[0-9a-f]{32}' "$IMPORT/enrol-code" && [ "$(wc -c < "$IMPORT/enrol-code")" = 33 ] \
+                || no "the enrolment code in import/ is not 32 lower-case hex digits and a line end"
+            code=$(cat "$IMPORT/enrol-code")
+        fi
+        RC=$Z/certs/.request.cnf        # 0600 (umask 077), root's: it holds the code a moment. No -subj: it would drop the attributes.
+        {
+            cat "$OPENSSL_THEIA"
+            printf '\n[req]\nprompt = no\ndistinguished_name = req_dn\n'
+            [ -z "$code" ] || printf 'attributes = req_attrs\n'
+            printf '\n[req_dn]\nCN = %s\n' "$unit"
+            [ -z "$code" ] || printf '\n[req_attrs]\nchallengePassword = %s\n' "$code"
+        } > "$RC"
+        if SOFTHSM2_CONF=$T/softhsm2.conf OPENSSL_CONF=$RC openssl req -new -config "$RC" -key "$URI" -out "$Z/certs/device.csr.new" 2>/dev/null; then
+            rm -f "$RC"
+        else
+            rm -f "$RC" "$Z/certs/device.csr.new"
+            no "no certificate request could be made with Theia's key"
+        fi
+        chmod 0400 "$Z/certs/device.csr.new"
         mv -f "$Z/certs/device.csr.new" "$Z/certs/device.csr"
-        say "Theia's certificate request is certs/device.csr, for the unit $(cat "$Z/id/unit")"
+        say "Theia's certificate request is certs/device.csr, for the unit $unit${code:+, with the pack's enrolment code}"
     fi
     if [ ! -s "$Z/certs/device.uri.pem" ]; then
         engine openssl pkey -in "$URI" -out "$Z/certs/device.uri.pem.new" 2>/dev/null \
@@ -131,6 +240,13 @@ slots.mechanisms = -CKM_ECDSA_SHA1,CKM_ECDSA_SHA224,CKM_ECDSA_SHA256,CKM_ECDSA_S
 }
 if [ "${1:-}" = theia ]; then
     theia_key
+    exit 0
+fi
+if [ "${1:-}" = theia-cert ]; then        # ivx-zone-theia-cert.path: a station has laid certs/device.crt
+    theia_vars
+    [ -s "$Z/certs/device.crt" ] || { say "no certificate for Theia yet"; exit 0; }
+    theia_cert_good
+    ${IVX_ZONE_SYSTEMCTL:-systemctl} start --no-block theia-supervisor.service
     exit 0
 fi
 

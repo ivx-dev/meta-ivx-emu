@@ -1,0 +1,9 @@
+A unit certificate as the ground station's vault issues it (ground-station main 79e0b4f, gs_vault.certs.issue, role rig),
+from a request that carries a challengePassword. A throwaway test fleet "test-fixture", made for this alone; no key of main.
+  device.csr     the request: CN = 0b8f6c1e-2a4d-4c3b-9e7f-1a2b3c4d5e6f alone, challengePassword 0123456789abcdef0123456789abcdef
+  device.crt     what the vault gave: subject "OU=rig,O=perotheia fleet,CN=<id>" (RFC2253), SAN theia:rig:<id>, DNS <id>,
+                 DNS rig.fleet.theia; key usage digitalSignature+keyAgreement; EKU clientAuth+serverAuth; no end date
+  device.pub     its public key (device.crt's key equals it)
+  fleet-ca.crt   the test fleet's CA (openssl verify -CAfile fleet-ca.crt device.crt: OK)
+The private key is not here (no private key in a result). For the far path's positive test: send theia a request (CN = the id),
+and theia issues its certificate with the same code.
