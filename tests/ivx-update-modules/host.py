@@ -9,6 +9,7 @@ written yet is not lost by that, as it would be in a car.
 """
 import base64
 import concurrent.futures
+import hashlib
 import json
 import os
 import pathlib
@@ -172,6 +173,7 @@ class Shop:
         self.bundle("qt13", *one, "news1", "qt6.13.0", "view2", start="qt12")
         self.bundle("qt13alone", *one, "news1", "qt6.13.0", "view1", start="qt12")
         self.bundle("withqt", *one, "news1", "qt6.13.0")
+        self.bundle("corescope2", "ui2", "corescope", "radio2", "news2", "set2")
         self.bundle("othertheia", "ui2", "core2", "radio2", "news2", theia="0.4.0")
 
     def bundle(self, name, *parts, theia="0.3.3", qt="6.12.0", start=None, gone=()):
@@ -421,6 +423,70 @@ def sync_script(car):
     assert ask() == 0
     play.write_text("DRIVING\n")
     assert ask() == 21
+
+
+class Station:
+    """What the ground station keeps (scripts/ivx-bundle-fits), and its answer for a car."""
+
+    def __init__(self, car, kept):
+        self.car, self.at = car, car.at / "var/root/states"
+        base = self.at / "base/image"
+        base.mkdir(parents=True)
+        shutil.copy(next((car.at / "var").rglob("rpmdb.sqlite")), base)        # of a car with nothing
+        shutil.copy(car.at / "group", base)
+        (base / "domains").write_text(DOMAINS)
+        for k in kept:
+            d = self.at / "bundles" / ("b" + k)
+            shutil.copytree(car.shop.bundles.get(k + "-whole") or car.shop.bundles[k], d)
+            shutil.copy(car.shop.bundles[k] / "bundle", d)
+
+    def says(self, k, other_list=False, **reported):
+        sent = (self.car.shop.bundles[k] / "bundle").read_bytes() + b"x" * other_list
+        device = dict(x.split("=", 1) for x in self.car.sh("ivx-bundle report").stdout.split()) | reported
+        r = subprocess.run([sys.executable, HERE.parents[1] / "scripts/ivx-bundle-fits"], capture_output=True, text=True, env={**os.environ, "IVX_STATES": str(self.at), "IVX_BUNDLE_MODULE": str(self.car.at / "bin/ivx-bundle")},
+                           input=json.dumps({"artifact": {"name": "b" + k, "updates": [{"files": [{"name": "bundle", "checksum": hashlib.sha256(sent).hexdigest()}]}]}, "device": device}))
+        self.car.said += f"station, {k}: {r.returncode} {r.stdout}{r.stderr}\n"
+        return r.returncode, r.stdout.strip()
+
+
+def station(car):
+    """the ground station says of each bundle what the car itself says, from what the car reports: with nothing, and with a bundle"""
+    empty(car)
+    s = Station(car, ("1", "2", "part", "part2", "mixed", "wider", "others", "alone", "corescope", "corescope2", "othertheia"))
+
+    def both(k, word=""):
+        code, why = s.says(k)
+        car.sh(f"rm -rf /var/work; mkdir -p /var/work; cp -r /shop/bundles/{k} /var/work/files")
+        own = car.sh("ivx-bundle check /var/work")
+        car.module("Cleanup")
+        assert (code == 0) == (own.returncode == 0) == (not word) and code < 2, (k, code, why, own.stderr)
+        assert word in why and word in own.stderr, (k, why, own.stderr)
+    both("1")
+    both("part", "it starts from b1, this car has nothing")
+    both("mixed", "is needed by")
+    both("others", "not its own")
+    both("othertheia", "built for theia 0.4.0")
+    assert car.mender("corescope")
+    (car.at / "var/play/car").write_text("PARKED\n")
+    both("corescope2")                          # what the first one gave her core it keeps
+    assert car.mender("1")
+    for k, word in (("part", ""), ("part2", "it starts from bpart, this car has b1"), ("2", ""), ("mixed", "is needed by"), ("alone", "no new version of nina-car-core"), ("wider", ""), ("others", "not its own"), ("1", "is what runs")):
+        both(k, word)
+    assert car.has() == all_of("1") and car.state()[0] == ["b1", "bcorescope"], "a look changed something"
+
+
+def station_not_known(car):
+    """what the station cannot know it does not send: another list, a car that says nothing, another image, another package"""
+    empty(car)
+    s = Station(car, ("1", "2", "part"))
+    assert car.mender("1") and s.says("part") == (0, "") and s.says("part", other_list=True)[1] == "bpart on Mender's server is not the one that the station has"
+    assert "does not have the packages of bmixed" in s.says("mixed")[1] and "has not reported" in s.says("part", ivx_bundle="")[1]
+    assert "not those of the station's b1" in s.says("part", ivx_bundle_digest="0" * 64)[1]
+    car.sh("rpm -U /shop/rpms/noarch/ivx-plugin-news-1.1-r0.noarch.rpm")
+    assert "not those of its bundle b1" in s.says("part")[1]
+    car.sh("rpm -U --oldpackage /shop/rpms/noarch/ivx-plugin-news-1-r0.noarch.rpm /shop/rpms/noarch/lib1-1-r0.noarch.rpm")
+    code, why = s.says("part")
+    assert code == 1 and "no image with these packages" in why, why
 
 
 def older(car):
@@ -780,7 +846,7 @@ def cut_in_commit(car):
     assert car.module("resume") == 0 and car.has() == all_of("2") and car.state()[:2] == (["b2", "b1"], False)
 
 
-CASES = {f.__name__: f for f in (good, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, older, lacks, lacks_back, not_parked, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (good, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_not_known, older, lacks, lacks_back, not_parked, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"partial_cut_" + p.replace("-", "_").replace(".", "_"): partial_cut(p) for p in ("ivx-plugin-news-1.1", "start")}
@@ -788,6 +854,9 @@ CASES |= {"nothing_cut_" + p.replace("-", "_"): nothing_cut(p) for p in ("ivx-sy
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
+    ('        [ "$STATE" != check ] || was=$(given "$package" "$name")\n', "", "station"),
+    ('[ -z "$(not_as "$AT/$now")" ] || of=changed', "true", "station_not_known"),
+    ('$1 == "is" && !($2 in of)', '$1 == "is"', "station"),
     ('[ -f "$AT/$2/bundle" ] && take_out "$AT/$2"', "true", "nothing"),
     (' || { [ "$(in_state current)" = nothing ] && theia-state --is RUNNING >/dev/null 2>&1; }', "", "nothing"),
     ('[ "$(in_state current)" = nothing ] && theia-state --is RUNNING', "theia-state --is RUNNING", "nothing"),

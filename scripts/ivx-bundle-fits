@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Whether a bundle may be sent to a car, asked before anything is sent: for the ground station (its GS_CHECKS/ivx-bundle).
+
+    ivx-bundle-fits < {"artifact": what Mender's server says of it, "device": {attribute: value of Mender's inventory}}
+    ivx-bundle-fits --base-digest FOLDER        what a car with this image and no bundle reports
+
+Exit 0: it fits. 1: it does not, and why is on stdout. Anything else: it could not be checked.
+
+The car reports three things (ivx-bundle report, sent as inventory): its bundle, that bundle's packages and the image's packages, the
+last two as one number each. What they stand for is here, in IVX_STATES:
+
+    base/ANY/rpmdb.sqlite   rpm's own list of an image; group: its /etc/group; own: the list of the bundle that the image laid, if it did
+    bundles/NAME/           each bundle that was made: ALL its .rpm files, and `bundle`, the list as it was sent
+
+Of these the car's state is made in a folder, and the car's own module looks at the bundle there (ivx-bundle check): rpm solves it, and
+the rights on the vehicle are held against the same ledger. Needs rpm, cpio and sh; IVX_BUNDLE_MODULE is the module, else the one of
+this repository.
+"""
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+STATES = pathlib.Path(os.environ.get("IVX_STATES", "/gs/states"))
+MODULE = os.environ.get("IVX_BUNDLE_MODULE") or str(pathlib.Path(__file__).resolve().parents[1] / "recipes-mender/ivx-update-modules/files/ivx-bundle")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
+NOISE = re.compile(r"Alien|you know what|^warning")
+
+
+class No(Exception):
+    pass
+
+
+def packages(folder):
+    """{package: "NAME VERSION SUM"} of a list."""
+    return {w[1]: " ".join(w[1:4]) for w in (line.split() for line in (folder / "bundle").read_text().splitlines()) if w and w[0] == "package"}
+
+
+def digest(lines):
+    return hashlib.sha256("".join(x + "\n" for x in sorted(lines, key=str.encode)).encode()).hexdigest()
+
+
+def rpm(home, *args):
+    r = subprocess.run(["rpm", *args], env={**os.environ, "HOME": str(home)}, capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError(f"rpm {args[0]}: " + " ".join(x for x in r.stderr.splitlines() if not NOISE.search(x))[-600:])
+    return r.stdout
+
+
+def database(base, home):
+    """A copy of the image's rpm data, which rpm uses when HOME is `home`."""
+    db = home / "rpm"
+    db.mkdir()
+    shutil.copy(base / "rpmdb.sqlite", db)
+    (home / ".rpmmacros").write_text(f"%_dbpath {db}\n%_db_backend sqlite\n")
+
+
+def base_digest(base):
+    with tempfile.TemporaryDirectory() as t:
+        database(base, pathlib.Path(t))
+        rows = [x.split() for x in rpm(t, "-qa", "--qf", "%{NAME} %{VERSION}-%{RELEASE} %{SHA256HEADER}\n").splitlines()]
+    own = {line.split()[1] for line in (base / "own").read_text().splitlines() if line.startswith("package ")} if (base / "own").exists() else set()
+    return digest(" ".join(x) for x in rows if x[0] not in own), own
+
+
+def bundle(name):
+    if not NAME.fullmatch(name or "") or not (STATES / "bundles" / name / "bundle").is_file():
+        raise No(f"the station does not have the packages of {name}")
+    return STATES / "bundles" / name
+
+
+def fits(artifact, device):
+    new = bundle(artifact.get("name"))
+    sent = [f.get("checksum") for u in artifact.get("updates") or [] for f in u.get("files") or [] if f.get("name") == "bundle"]
+    if sent != [hashlib.sha256((new / "bundle").read_bytes()).hexdigest()]:
+        raise No(f"{new.name} on Mender's server is not the one that the station has")
+    now, of, beside = (str(device.get("ivx_" + k) or "") for k in ("bundle", "bundle_digest", "base_digest"))
+    if not now or not beside:
+        raise No("its state is not known: it has not reported its packages")
+    if of == "changed":
+        raise No(f"its packages are not those of its bundle {now}")
+    for base in sorted((STATES / "base").iterdir()):
+        is_, own = base_digest(base)
+        if is_ == beside:
+            break
+    else:
+        raise No("its state is not known: the station has no image with these packages")
+    had = None if now == "nothing" else bundle(now)
+    if had and digest(packages(had).values()) != of:
+        raise No(f"its packages are not those of the station's {now}")
+    with tempfile.TemporaryDirectory() as t:
+        t = pathlib.Path(t)
+        database(base, t)
+        if own:
+            rpm(t, "-e", "--justdb", "--nodeps", "--noscripts", *sorted(own))
+        at = t / "bundles"
+        at.mkdir()
+        (at / "state").write_text(f"current {now}\nformer -\n")
+        domains = b""
+        if had:
+            rpm(t, "-U", "--justdb", "--nodeps", "--noscripts", "--notriggers", "--ignorearch", "--ignoreos", "--replacefiles", *map(str, sorted(had.glob("*.rpm"))))
+            (at / now).mkdir()                      # beside the packages the station may keep the file for Mender there
+            for f in [had / "bundle", *had.glob("*.rpm")]:
+                (at / now / f.name).symlink_to(f.resolve())
+            if (had / "ivx-vehicle-domains.rpm").exists():
+                cpio = subprocess.run(["rpm2cpio", str(had / "ivx-vehicle-domains.rpm")], capture_output=True, check=True).stdout
+                domains = subprocess.run(["cpio", "-i", "--quiet", "--to-stdout", "./usr/share/ivx/vehicle-domains"], input=cpio, capture_output=True).stdout
+        (t / "domains").write_bytes(domains or ((base / "domains").read_bytes() if (base / "domains").exists() else b""))
+        (t / "key").write_text("nothing is signed here\n")
+        (t / "work/tmp").mkdir(parents=True)
+        shutil.copytree(new, t / "work/files", ignore=lambda d, names: [n for n in names if n != "bundle" and not n.endswith(".rpm")])
+        r = subprocess.run(["sh", MODULE, "check", str(t / "work")], capture_output=True, text=True, timeout=300,
+                           env={**os.environ, "HOME": str(t), "IVX_BUNDLES": str(at), "IVX_CHECK_KEY": str(t / "key"), "IVX_CHECK_DOMAINS": str(t / "domains"),
+                                "IVX_CHECK_GROUP": str(base / "group")})
+        if r.returncode:
+            said = [x.strip().removeprefix("ivx-bundle: ").removeprefix("refused: ") for x in r.stderr.splitlines() if x.strip() and not NOISE.search(x)]
+            raise No("; ".join(said)[:1500] or f"the module ended with {r.returncode}")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--base-digest"]:
+        print(base_digest(pathlib.Path(sys.argv[2]))[0])
+        sys.exit(0)
+    try:
+        q = json.load(sys.stdin)
+        fits(q["artifact"], q["device"])
+    except No as why:
+        print(why)
+        sys.exit(1)
+    except Exception as e:  # noqa: BLE001  not checked is not fit, and says so
+        print(f"could not be checked: {type(e).__name__}: {e}"[:800])
+        sys.exit(2)

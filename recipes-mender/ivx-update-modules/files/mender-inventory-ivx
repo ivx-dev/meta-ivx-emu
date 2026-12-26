@@ -1,0 +1,3 @@
+#!/bin/sh
+# What the car has, for the server's inventory: the ground station knows by it what may be sent (scripts/ivx-bundle-fits).
+exec /usr/share/mender/modules/v3/ivx-bundle report

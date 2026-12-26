@@ -37,7 +37,10 @@
 # A program that is no plugin sets nothing, unless the image gave it that; to a car with nothing the first bundle is what the image is
 # to others. A car without the key gives no new right.
 #
-# Mender calls: ivx-bundle STATE [WORK]; the payload is in WORK/files, WORK/tmp stays between the states.
+# Mender calls: ivx-bundle STATE [WORK]; the payload is in WORK/files, WORK/tmp stays between the states. Two more words are ours:
+#   report       what the car has, for the server's inventory: its bundle, and the image's packages beside it, each as one number
+#   check WORK   all that an installation looks at before it begins, and nothing else. The ground station runs it (scripts/ivx-bundle-fits)
+#                on what it knows of a car, before anything is sent: one rule for both. IVX_CHECK_* say where that lies.
 set -eu
 STATE="$1"
 WORK="${2:-.}"
@@ -46,8 +49,11 @@ AT="${IVX_BUNDLES:-/var/lib/ivx/bundles}"
 PLUGINS=/usr/share/ivx/plugins
 ADDED=/var/lib/ivx/plugins
 KEPT=/var/lib/ivx-plugin-state
-KEY=/etc/kuksa-val/jwt.key
-DOMAINS=/usr/share/ivx/vehicle-domains
+KEY="${IVX_CHECK_KEY:-/etc/kuksa-val/jwt.key}"
+DOMAINS="${IVX_CHECK_DOMAINS:-/usr/share/ivx/vehicle-domains}"
+GROUP="${IVX_CHECK_GROUP:-/etc/group}"
+ANY=                                 # check: the station is another machine than the car
+[ "$STATE" != check ] || ANY="--ignorearch --ignoreos"
 WAIT="${IVX_BUNDLE_WAIT_S:-300}"     # until all runs, from when all was started: a slow car is no broken one
 AGAIN=3                              # a unit that systemd had to start again so often is broken: ours have no start limit, so none ever counts as failed
 STABLE="${IVX_BUNDLE_STABLE_S:-10}"  # and then stays
@@ -88,6 +94,13 @@ whole() {
 # The packages of the list in folder $1 as one number.
 digest() { sed -n 's/^package \([^ ]* [^ ]* [^ ]*\) .*/\1/p' "$1/bundle" | LC_ALL=C sort | sha256sum | cut -d' ' -f1; }
 
+# All packages that are installed and not named in list $1, as one number.
+beside() {
+    list="$1"; [ -f "$list" ] || list=/dev/null
+    rpm -qa --qf 'is %{NAME} %{VERSION}-%{RELEASE} %{SHA256HEADER}\n' |
+        awk '$1 == "package" { of[$2] } $1 == "is" && !($2 in of) { print $2, $3, $4 }' "$list" - | LC_ALL=C sort | sha256sum | cut -d' ' -f1
+}
+
 # The files of bundle $1 that bundle $2 does not have the same.
 differ() {
     other="$2/bundle"; [ -f "$other" ] || other=/dev/null
@@ -112,7 +125,7 @@ gather() {
     sed -n 's/^package //p' "$1/bundle" | while read -r package _ sum file; do
         [ ! -e "$AT/.new/$file" ] || continue
         own=$(sed -n "s/^package $package [^ ]* $sum //p" "$AT/$now/bundle")
-        [ -n "$own" ] && ln "$AT/$now/$own" "$AT/.new/$file" || { say "it has no $package, and $now has another" >&2; exit 1; }
+        [ -n "$own" ] && { ln "$AT/$now/$own" "$AT/.new/$file" 2>/dev/null || cp "$AT/$now/$own" "$AT/.new/$file"; } || { say "it has no $package, and $now has another" >&2; exit 1; }
     done
 }
 
@@ -152,6 +165,9 @@ claims() {
 }
 allowed() { claims "$1" | sed -n 's/.*"scope": *"\([^"]*\)".*/\1/p'; }
 
+# What the car's bundle has given package $1 under name $2; the station has no tokens to read.
+given() { [ ! -f "$AT/$now/bundle" ] || lists "$AT/$now" | while read -r package file name; do [ "$package $name" != "$1 $2" ] || words "$AT/$now" "$file" "$name" | tr '\n' ' '; done; }
+
 # The rights in the bundle in $1 that this car does not give: a line for each.
 not_given() {
     all=$(lists "$1")
@@ -159,7 +175,7 @@ not_given() {
     rows=
     if [ -s "$KEY" ]; then
         own=$(sed -n 's/^package ivx-vehicle-domains [^ ]* [^ ]* //p' "$1/bundle")
-        [ -z "$own" ] || rows=$(rpm2cpio "$1/$own" | cpio -i --quiet --to-stdout ".$DOMAINS" 2>/dev/null) || true
+        [ -z "$own" ] || rows=$(rpm2cpio "$1/$own" | cpio -i --quiet --to-stdout ./usr/share/ivx/vehicle-domains 2>/dev/null) || true
         [ -n "$rows" ] || rows=$(cat "$DOMAINS" 2>/dev/null) || true
     fi
     echo "$all" | while read -r package file name; do
@@ -172,11 +188,12 @@ not_given() {
         done
         was=                                    # what the car gave to this same package before, it has
         [ "$(rpm -qf --qf '%{NAME}' "/etc/ivx/vehicle/$name.scope" 2>/dev/null)" != "$package" ] || was=$(allowed "$name")
+        [ "$STATE" != check ] || was=$(given "$package" "$name")
         list=$(words "$1" "$file" "$name") || true
         echo "$list" | grep -v '^group:' | grep -q . || echo "$name: it is empty"
         group=$(echo "$list" | sed -n 's/^group://p')
         [ "$(echo "$list" | grep -c '^group:')" -le 1 ] || echo "$name: more than one group"
-        [ -z "$group" ] || cut -d: -f1 /etc/group | grep -q -x -F -e "$group" || echo "$name: no group $group"
+        [ -z "$group" ] || cut -d: -f1 "$GROUP" | grep -q -x -F -e "$group" || echo "$name: no group $group"
         if [ "$(in_state current)" = nothing ] && [ -z "$(whose "$1" "$package")" ] && [ -s "$KEY" ]; then
             echo "$list" | grep -v -E '^(group:[a-z0-9_-]+|(read|actuate|provide)(:[A-Za-z0-9.*]+)?)?$' | sed "s/^/$name: /" || true
             continue
@@ -356,10 +373,10 @@ against() {
     at="$WORK/tmp/rpm"
     rm -rf "$at" && mkdir -p "$at" && cp -r "$(rpm -E '%{_dbpath}')/." "$at/" || { echo "rpm's database cannot be copied"; return; }
     if [ -n "$2" ] && [ -n "$3" ]; then rpm --dbpath "$at" -e --justdb --nodeps --noscripts $3 >/dev/null 2>&1 || echo "rpm cannot take out: $3"; fi
-    [ -z "$2" ] || (cd "$1" && rpm --dbpath "$at" -U --test --oldpackage --replacepkgs --replacefiles $2 2>&1) || echo "rpm refuses"
+    [ -z "$2" ] || (cd "$1" && rpm --dbpath "$at" -U $ANY --test --oldpackage --replacepkgs --replacefiles $2 2>&1) || echo "rpm refuses"
     if [ -n "$3" ]; then                        # what stays, and what comes, must not need what goes
         rm -rf "$at" && mkdir "$at" && cp -r "$(rpm -E '%{_dbpath}')/." "$at/" || { echo "rpm's database cannot be copied"; return; }
-        [ -z "$2" ] || (cd "$1" && rpm --dbpath "$at" -U --justdb --nodeps --noscripts --notriggers --oldpackage --replacepkgs --replacefiles $2 >/dev/null 2>&1) || echo "rpm cannot try them"
+        [ -z "$2" ] || (cd "$1" && rpm --dbpath "$at" -U $ANY --justdb --nodeps --noscripts --notriggers --oldpackage --replacepkgs --replacefiles $2 >/dev/null 2>&1) || echo "rpm cannot try them"
         rpm --dbpath "$at" -e --test $3 2>&1 || echo "rpm refuses to take out: $3"
     fi
     rm -rf "$at"
@@ -403,7 +420,15 @@ case "$STATE" in
 NeedsArtifactReboot) echo No ;;
 SupportsRollback) echo Yes ;;
 
-ArtifactInstall)
+report)
+    now=$(in_state current)
+    [ -n "$now" ] || { echo ivx_bundle=unknown; exit 0; }
+    of=$( [ ! -f "$AT/$now/bundle" ] || digest "$AT/$now")
+    [ ! -f "$AT/$now/bundle" ] || [ -z "$(not_as "$AT/$now")" ] || of=changed
+    printf 'ivx_bundle=%s\nivx_bundle_digest=%s\nivx_base_digest=%s\n' "$now" "${of:-nothing}" "$(beside "$AT/$now/bundle")"
+    ;;
+
+ArtifactInstall | check)
     NEW="$WORK/files"
     listed "$NEW" || no "refused: the bundle is not whole"
     name=$(field "$NEW" name)
@@ -452,6 +477,7 @@ ArtifactInstall)
     [ -z "$not" ] || { echo "$not" >&2; no "refused: the packages do not go together"; }
     not=$(of_other_qt "$NEW" "$some" "$gone")
     [ -z "$not" ] || no "refused: built with the former Qt, and no new one of them comes: $(echo $not)"
+    [ "$STATE" != check ] || exit 0
     parked || no "not now: the car was not parked"
 
     rm -rf "$AT/$name"
