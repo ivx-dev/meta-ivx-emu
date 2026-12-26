@@ -1,3 +1,5 @@
+# /security-zone is a folder of the root file system while the image has no A/B root partitions (bundles never
+# replace it); it moves to a partition of its own when the disk's layout changes (steps/zone-partition.md).
 [Unit]
 Description=IVX: the security zone (emulated), its identity and the keys of the update client and the shell server
 # The device id comes first (ivx-unit, from the unit's pack, or Mender's identity script).

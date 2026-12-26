@@ -5,16 +5,20 @@ pkcs11-provider) and the shell server's host key. A key is made once on the unit
 enrolment. The zone is emulated: root on the unit can use its keys, and it says so."
 LICENSE = "Apache-2.0"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
-SRC_URI = "file://ivx-zone file://ivx-zone-token file://ivx-zone.service file://openssl-mender-auth.cnf \
+SRC_URI = "file://ivx-zone file://ivx-zone-token.c file://ivx-zone.service file://openssl-mender-auth.cnf \
            file://mender-authd.conf file://sshd-zone.conf file://sshdgenkeys.conf file://05-ivx-zone.conf"
 S = "${UNPACKDIR}"
 inherit systemd
 SYSTEMD_SERVICE:${PN} = "ivx-zone.service"
+DEPENDS = "p11-kit"
 do_configure[noexec] = "1"
-do_compile[noexec] = "1"
+# The store's first initialisation, by PKCS#11 itself (no PIN on a command line; nothing of IVX on a unit is Python).
+do_compile() {
+    ${CC} ${CFLAGS} ${LDFLAGS} -I${STAGING_INCDIR}/p11-kit-1 -o ${B}/ivx-zone-token ${S}/ivx-zone-token.c -ldl
+}
 do_install() {
     install -D -m 0755 ${S}/ivx-zone ${D}${libexecdir}/ivx/ivx-zone
-    install -D -m 0755 ${S}/ivx-zone-token ${D}${libexecdir}/ivx/ivx-zone-token
+    install -D -m 0755 ${B}/ivx-zone-token ${D}${libexecdir}/ivx/ivx-zone-token
     install -D -m 0644 ${S}/ivx-zone.service ${D}${systemd_system_unitdir}/ivx-zone.service
     install -d ${D}${sysconfdir}/ivx/zone
     sed 's,@LIBDIR@,${libdir},g' ${S}/openssl-mender-auth.cnf > ${D}${sysconfdir}/ivx/zone/openssl-mender-auth.cnf
@@ -30,5 +34,4 @@ do_install() {
 FILES:${PN} = "${libexecdir}/ivx ${systemd_system_unitdir} ${sysconfdir}/ivx/zone ${sysconfdir}/ssh/sshd_config.d"
 # The engine (SoftHSM2, pkcs11-provider with the curve by its name, p11-kit), the programs the script calls, and the
 # fleet's public files that it lays into trust/.
-RDEPENDS:${PN} = "softhsm pkcs11-provider p11-kit openssl-bin openssh-keygen python3-core python3-ctypes ivx-fleet-trust \
-                  coreutils"
+RDEPENDS:${PN} = "softhsm pkcs11-provider p11-kit openssl-bin openssh-keygen ivx-fleet-trust coreutils"

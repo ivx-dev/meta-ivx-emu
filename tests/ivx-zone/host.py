@@ -26,7 +26,7 @@ FILES = LAYER / "recipes-ivx/ivx-zone/files"
 sys.path.insert(0, str(HERE.parent / "ivx-engine"))
 import host as engine_test   # noqa: E402  the engine test's own way of unpacking the image's programs
 
-MORE = ("openssh-keygen", "python3-core", "python3-ctypes", "libpython3.14-1.0", "libz1")
+MORE = ("openssh-keygen", "libz1", "p11-kit-dev")
 UNIT = "0b8f6c1e-2a4d-4c3b-9e7f-1a2b3c4d5e6f"     # a made-up device id
 
 
@@ -42,11 +42,19 @@ class Image(engine_test.Unit):
         lib = self.root / "usr/lib"
         self.bin = at / "bin"
         self.bin.mkdir()
-        for program, extra in (("openssl", ""), ("ssh-keygen", ""), ("python3", f"PYTHONHOME={self.root}/usr ")):
+        for program in ("openssl", "ssh-keygen"):
             w = self.bin / program
-            w.write_text(f"#!/bin/sh\n{extra and 'export ' + extra}\nexec {lib}/ld-linux-x86-64.so.2 --library-path {lib} "
-                         f"{self.root}/usr/bin/{program} \"$@\"\n")
+            w.write_text(f"#!/bin/sh\nexec {lib}/ld-linux-x86-64.so.2 --library-path {lib} {self.root}/usr/bin/{program} \"$@\"\n")
             w.chmod(0o755)
+        # the store's initialiser, compiled as the recipe compiles it (against p11-kit's pkcs11.h), run by the image's libc
+        self.libexec = at / "libexec"
+        self.libexec.mkdir()
+        cc = shutil.which("cc") or sys.exit("no C compiler here: nothing was tested")
+        subprocess.run([cc, "-O2", "-Wall", "-Werror", "-I", self.root / "usr/include/p11-kit-1", "-o", at / "ivx-zone-token",
+                        FILES / "ivx-zone-token.c", "-ldl"], check=True)
+        w = self.libexec / "ivx-zone-token"
+        w.write_text(f"#!/bin/sh\nexec {lib}/ld-linux-x86-64.so.2 --library-path {lib} {at}/ivx-zone-token \"$@\"\n")
+        w.chmod(0o755)
 
 
 def tree(z):
@@ -83,7 +91,7 @@ def main():
                        env={**os.environ, "GO111MODULE": "off", "GOTOOLCHAIN": "local", "GOCACHE": str(at / "gocache")})
         n = 0
 
-        def unit(device_id=UNIT, trust=True, private_in_trust=False):
+        def unit(device_id=UNIT, trust=True, private_in_trust=False, answer=None):
             """a unit's root: the image's fleet files, Mender's identity script, the OpenSSL config of the image"""
             nonlocal n
             n += 1
@@ -103,7 +111,8 @@ def main():
                 if private_in_trust:
                     shutil.copy(r / "spare.key", t / "release/spare.pem")
             ident = r / "identity"
-            ident.write_text(f"#!/bin/sh\necho device_id={device_id}\n")
+            ident.write_text("#!/bin/sh\ncat \"$(dirname \"$0\")/answer\"\n")
+            (r / "answer").write_text(f"device_id={device_id}\n" if answer is None else answer)
             ident.chmod(0o755)
             cnf = (FILES / "openssl-mender-auth.cnf").read_text().replace("@LIBDIR@", str(lib)).replace("/security-zone", f"{r}/security-zone")
             (r / "openssl.cnf").write_text(cnf)
@@ -112,7 +121,7 @@ def main():
         def start(r, **env):
             e = {"PATH": f"{img.bin}:{os.environ['PATH']}", "IVX_ZONE_ROOT": str(r), "IVX_ZONE_IDENTITY": str(r / "identity"),
                  "IVX_ZONE_OPENSSL_CONF": str(r / "openssl.cnf"), "IVX_ZONE_SOFTHSM": str(img.engine),
-                 "IVX_ZONE_LIBEXEC": str(FILES), **env}
+                 "IVX_ZONE_LIBEXEC": str(img.libexec), **env}
             done = subprocess.run(["sh", FILES / "ivx-zone"], env=e, capture_output=True, text=True)
             return done.returncode, done.stdout + done.stderr
 
@@ -218,11 +227,40 @@ def main():
         u = unit()
         code, said = start(u)
         check("control: a unit that never had a key gets one", code == 0 and (u / "security-zone/certs/update.pub").exists(), said)
-        # cut off before the public half was written: nobody can have announced it, so it is made anew
-        (u / "security-zone/certs/update.pub").unlink()
+
+        # --- a key that exists is never destroyed: only its public half was lost
+        uz = u / "security-zone"
+        keep = kept(uz)
+        for half in ("certs/update.pub", "certs/ssh_host_ed25519_key.pub"):
+            (uz / half).unlink()
         code, said = start(u)
-        check("cut off before the public half was written: made anew, and taken by Go", code == 0 and
-              subprocess.run([at / "taker", u / "security-zone/certs/update.pub"], capture_output=True).returncode == 0, said)
+        check("the public halves alone lost: written again from the keys, the same as before, and no key made",
+              code == 0 and kept(uz) == keep and "written again" in said and "made" not in said, said)
+        # cut off before the key was made (a store without a key, no public half): nobody can have announced it
+        (uz / "certs/update.pub").unlink()
+        empty_store(uz)
+        code, said = start(u)
+        check("cut off before the key was made: made anew, and taken by Go", code == 0 and "key is made" in said and
+              subprocess.run([at / "taker", uz / "certs/update.pub"], capture_output=True).returncode == 0, said)
+        was = kept(uz)
+        tok = subprocess.run([img.libexec / "ivx-zone-token", img.engine, "mender-auth", uz / "tokens/mender-auth/pin"],
+                             env={"SOFTHSM2_CONF": str(uz / "tokens/mender-auth/softhsm2.conf")}, capture_output=True, text=True)
+        check("the store's initialiser refuses a store that has a token: it is never initialised again",
+              tok.returncode != 0 and "has a token already" in tok.stderr and kept(uz) == was, tok.stderr)
+
+        # --- a unit without a pack: the update server knows it by the identity script's whole answer
+        u = unit(answer="mac=52:54:00:12:34:56\n")
+        code, said = start(u)
+        check("a unit without a pack (mac= only) gets its zone, and its id is that answer", code == 0 and
+              (u / "security-zone/id/unit").read_text().strip() == "mac=52:54:00:12:34:56" and
+              (u / "security-zone/certs/update.pub").exists(), said)
+        (u / "answer").write_text("device_id=" + UNIT + "\n")
+        code, said = start(u)
+        check("... and refused when it answers another identity later", code != 0 and "REFUSED" in said and "is of the unit" in said, said)
+        u = unit(answer="serial=7\nmac=52:54:00:12:34:56\n")
+        start(u)
+        check("an answer of several lines: sorted, joined by ';'",
+              (u / "security-zone/id/unit").read_text().strip() == "mac=52:54:00:12:34:56;serial=7")
 
         # --- the image's side
         code, said = start(unit(trust=False))
@@ -234,8 +272,22 @@ def main():
         (u / "security-zone/id/lifecycle").write_text("production\n")
         code, said = start(u)
         check("a unit in production with no trust/ is not given one from the image", code != 0 and "signed update" in said, said)
+        code, said = start(unit(answer=""))
+        check("an identity script that answers nothing: refused", code != 0 and "answers nothing" in said, said)
         code, said = start(unit(device_id=""))
-        check("no device id: refused", code != 0 and "no device id" in said, said)
+        check("an empty device id and nothing else: refused", code != 0 and "answers nothing" in said, said)
+
+        # --- the unit file: the zone before the programs that need it, and they need it
+        svc = (FILES / "ivx-zone.service").read_text()
+        check("the zone's unit is ordered before the update client and the shell server, after the pack",
+              all(x in svc for x in ("Before=mender-authd.service mender-updated.service sshd.socket sshdgenkeys.service",
+                                     "After=ivx-unit.service")), svc)
+        for f in ("mender-authd.conf", "sshd-zone.conf"):
+            t = (FILES / f).read_text()
+            check(f"{f}: requires the zone", "Requires=ivx-zone.service" in t and "After=ivx-zone.service" in t, t)
+        recipe = (FILES.parent / "ivx-zone_0.1.bb").read_text()
+        check("nothing of the zone on the unit is Python", "python" not in recipe.split("RDEPENDS")[1].lower() and
+              not any(p.read_bytes().startswith(b"#!") and b"python" in p.read_bytes().split(b"\n")[0] for p in FILES.iterdir() if p.is_file()))
     print("ALL GOOD" if not wrong else f"{wrong} WRONG")
     return bool(wrong)
 
