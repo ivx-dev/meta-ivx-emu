@@ -53,7 +53,7 @@ int main(int argc, char **argv)
     }
     for (size_t i = 0; i < sizeof raw; i++)
         snprintf((char *)so + 2 * i, 3, "%02x", raw[i]);
-    memset(raw, 0, sizeof raw);
+    explicit_bzero(raw, sizeof raw);
     memset(label, ' ', sizeof label);
     memcpy(label, argv[2], strnlen(argv[2], sizeof label));
 
@@ -98,8 +98,8 @@ int main(int argc, char **argv)
     CALL(C_InitPIN, s, pin, pinlen);
     CALL(C_Logout, s);
     CALL(C_CloseSession, s);
-    memset(so, 0, sizeof so);
-    memset(pin, 0, sizeof pin);
+    explicit_bzero(so, sizeof so);
+    explicit_bzero(pin, sizeof pin);
     p->C_Finalize(NULL);
     return 0;
 }
