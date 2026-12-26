@@ -63,3 +63,8 @@ do_install:append() {
     install -D -m 0644 ${UNPACKDIR}/ivx-dials-standin.service ${D}${systemd_system_unitdir}/ivx-dials-standin.service
     install -D -m 0644 ${UNPACKDIR}/70-ivx-fingers.rules ${D}${nonarch_libdir}/udev/rules.d/70-ivx-fingers.rules
 }
+
+# The emulator is worked with a mouse: its arrow stays (ivx-hmi, system-ui/README.md). A car has none and shows none.
+do_install:append() {
+    printf '%s\n' "# The emulator has a mouse." "IVX_POINTER=1" >> ${D}${sysconfdir}/ivx/system-ui.env
+}
