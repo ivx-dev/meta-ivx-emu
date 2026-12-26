@@ -16,7 +16,10 @@
 # this script has entered again with KEY and said so. Only public things are carried to the unit.
 # The unit's host key: the one its first answer shows (and, when the unit has a security zone, the same as the zone's
 # certs/ssh_host_ed25519_key.pub, read over that first login) is the only one this run accepts afterwards; whoever
-# else answers at the address later gets no command and cannot fake "closed".
+# else answers at the address later gets no command and cannot fake "closed". Its limit: the zone's copy comes over
+# that same first connection, so a stranger at the first answer could serve its own; this stops a switch during the
+# run, not a stranger from the start. A proof at first contact needs the host key from outside (the station's record
+# after enrolment, or the unit's console).
 set -eu
 export LC_ALL=C          # what the client passes on to the unit
 PORT=22
