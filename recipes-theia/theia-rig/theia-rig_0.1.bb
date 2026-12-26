@@ -65,8 +65,7 @@ do_install() {
 
 FILES:${PN} = "/opt/theia /usr/lib/theia/tree.d ${sysconfdir} ${systemd_system_unitdir} ${datadir}/mender/modules"
 
-# Which climate the image has, by its package's name: ivx-hmi's own, or one of another layer that stands in the same folders.
-# An image has one of them; both together stop the build (RCONFLICTS). Set in the build's local configuration.
+# The climate's package (ivx-hvac-plugin's; ivx-hmi's simple one is removed). Set in the build's local configuration.
 IVX_CLIMATE_PLUGIN ??= "ivx-plugin-hvac"
 RDEPENDS:${PN} = "bash theia-runtime theia-services ivx-etcd etcd-cpp-apiv3 \
     kernel-module-tipc openssl-bin tar zstd"
