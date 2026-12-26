@@ -37,7 +37,7 @@ WAITS = (("/usr/lib/udev/rules.d/90-maps.rules", "# x"), ("/usr/lib/systemd/syst
 
 PLAYED = {
     # A program says in its own file how it does: good, bad (does not run), flaps (another process at each look),
-    # dark (no Home), dies (systemd starts it again and again), failed (systemd gave it up), late (up only after a few looks, and Theia's groups take long).
+    # dark (no Home), dies (systemd starts it again and again), failed (systemd gave it up), falls (a Theia group that restarts and restarts), late (up only after a few looks, and Theia's groups take long).
     "systemctl": r"""#!/bin/sh
 P=/var/play; [ -z "$SYSTEMD_OFFLINE" ] || exit 0
 how() { cat /usr/libexec/ivx/${1%.service} 2>/dev/null || echo gone; }
@@ -65,7 +65,9 @@ echo "$*" >> /var/play/tree
 [ ! -e /var/play/away-again ] || [ "$2" != --check ] || { mv /var/play/away-again /var/play/away; exit 3; }
 [ "$2" = --check ] || exit 0
 ! grep -q late /usr/libexec/ivx/ivx-system-ui || /usr/bin/sleep 3
-[ -e /usr/lib/theia/tree.d/$3.json ] && ! grep -q bad /usr/libexec/ivx/$3
+# theia-tree's own words (platform/supervisor/tree/theia_tree.cc)
+! grep -q falls /usr/libexec/ivx/$3 2>/dev/null || { echo "theia-tree: $3: no 10 s without a restart within 60 s" >&2; exit 1; }
+[ -e /usr/lib/theia/tree.d/$3.json ] && ! grep -q bad /usr/libexec/ivx/$3 || { echo "theia-tree: $3: '$3' does not run within 60 s" >&2; exit 1; }
 """,
 }
 PLAYED["theia-state"] = """#!/bin/sh
@@ -158,7 +160,7 @@ class Shop:
         with concurrent.futures.ThreadPoolExecutor(6) as pool:
             for v, ui, core, radio in (
                     ("1", "good", "good", "good"), ("2", "good", "good", "good"), ("3", "good", "good", "bad"), ("4", "dark", "good", "good"),
-                    ("5", "good", "flaps", "good"), ("6", "good", "bad", "good"), ("7", "late", "good", "good"), ("8", "good", "dies", "good"), ("9", "good", "failed", "good")):
+                    ("5", "good", "flaps", "good"), ("6", "good", "bad", "good"), ("7", "late", "good", "good"), ("8", "good", "dies", "good"), ("9", "good", "failed", "good"), ("10", "good", "good", "falls")):
                 jobs["ui" + v] = pool.submit(package, out, "ivx-system-ui", v, ui, "", [unit("ivx-system-ui")])
                 jobs["core" + v] = pool.submit(package, out, "nina-car-core", v, core, "", [unit("nina-car-core")])
                 jobs["radio" + v] = pool.submit(plugin, out, "radio", v, radio)
@@ -193,6 +195,7 @@ class Shop:
         self.bundles = {}
         for v in "123456789":
             self.bundle(v, *(p + v for p in ("ui", "core", "radio", "news")))
+        self.bundle("falls", *(p + "10" for p in ("ui", "core", "radio", "news")))
         self.bundle("more", "ui2", "core2", "radio2", "news2", "maps2")
         self.bundle("morebad", "ui3", "core3", "radio3", "news3", "maps3")
         self.bundle("less", "ui2", "core2", "news2")
@@ -837,6 +840,17 @@ def does_not_run(car):
         assert car.rolled == 0 and car.has() == all_of("1") and car.state() == ONE, (v, car.has(), car.state())
 
 
+def keeps_falling(car):
+    """a plugin that Theia starts again and again is named so; one that never comes up is not"""
+    car.said = ""
+    assert not car.mender("falls") and car.has() == all_of("1"), car.said
+    assert "does not run:" in car.said, car.said[-3000:]
+    line = car.said.split("does not run:")[1].split("\n")[0]
+    assert "ivx-plugin-radio (keeps falling)" in line, car.said
+    car.said = ""
+    assert not car.mender("3") and "ivx-plugin-radio" in car.said.split("does not run:")[1].split("\n")[0] and "keeps falling" not in car.said, car.said
+
+
 def slow(car):
     """a slow car: the groups alone take longer than all the time there is for the units, and the shell is up a while after: it is good"""
     assert car.mender("7") and car.has() == all_of("7") and "it took:" in car.said
@@ -1008,7 +1022,7 @@ def config_other_target(car):
     assert car.has() == all_of("2") | {"ivx-config-other": "1"}, car.said
 
 
-CASES = {f.__name__: f for f in (config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_not_known, older, lacks, lacks_back, not_parked, once, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_not_known, older, lacks, lacks_back, not_parked, once, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"partial_cut_" + p.replace("-", "_").replace(".", "_"): partial_cut(p) for p in ("ivx-plugin-news-1.1", "start")}
@@ -1016,6 +1030,7 @@ CASES |= {"nothing_cut_" + p.replace("-", "_"): nothing_cut(p) for p in ("ivx-sy
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
+    ('*"without a restart"* | *"was started again"*) bad="$bad $g (keeps falling)" ;;', '*"never so"*) ;;', "keeps_falling"),
     ('    config_fits "$NEW" || no "refused: its configuration is not for this unit"\n', "", "config_kind"),
     ('    [ "$kind" = "$mine" ] ||', "    true ||", "config_kind"),
     ('[ -z "$(rpm -qp --scripts --triggers --filetriggers "$cfile" 2>/dev/null)" ] ||', "true ||", "config_not_data"),
@@ -1026,8 +1041,8 @@ CONTROLS = [
     ('    [ ! -f "$AT/$now/bundle" ] || field "$AT/$now" config', '    true || field "$AT/$now" config', "config_good"),
     ('sleep "$APART"', "true", "apart"),
     ("        theia-tree list >/dev/null 2>&1 || true", "        true", "apart"),
-    ('rc=0; theia-tree reload --check "$g" || rc=$?', "rc=1", "gives_up"),
-    ('            [ "$rc" = 0 ] || bad="$bad $g"', "            true", "gives_up"),
+    ('rc=0; said=$(theia-tree reload --check "$g" 2>&1) || rc=$?', "rc=1; said=", "gives_up"),
+    ('            case "$rc:$said" in', '            case "0:" in', "gives_up"),
     ("                until theia-tree list >/dev/null 2>&1 ||", "                until true ||", "gives_up"),
     ("        until theia-tree list >/dev/null 2>&1 || [ \"$(date +%s)\" -ge \"$until\" ]; do sleep 1; done\n    done", "        until true; do sleep 1; done\n    done", "gives_up"),
     ('        [ "$rc" = 3 ] && [ "$(date +%s)" -lt "$until" ] || break\n        until theia-tree list', '        break\n        until theia-tree list', "gives_up"),

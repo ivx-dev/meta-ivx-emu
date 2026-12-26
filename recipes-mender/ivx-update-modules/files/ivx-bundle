@@ -374,10 +374,16 @@ runs() {
             # asked once more when it answers, until the time is up. Any other no is the group's own.
             while :; do
                 until theia-tree list >/dev/null 2>&1 || [ "$(date +%s)" -ge "$until" ]; do sleep 1; done
-                rc=0; theia-tree reload --check "$g" || rc=$?
+                rc=0; said=$(theia-tree reload --check "$g" 2>&1) || rc=$?
+                [ -z "$said" ] || printf '%s\n' "$said" >&2
                 [ "$rc" = 3 ] && [ "$(date +%s)" -lt "$until" ] || break
             done
-            [ "$rc" = 0 ] || bad="$bad $g"
+            # theia-tree tells a group that keeps falling (restarted again and again) from one that never came up
+            case "$rc:$said" in
+                0:*) ;;
+                *"without a restart"* | *"was started again"*) bad="$bad $g (keeps falling)" ;;
+                *) bad="$bad $g" ;;
+            esac
         done
     fi
     checked=$(date +%s)
