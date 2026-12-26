@@ -56,7 +56,11 @@ esac
 grep -q dark /usr/libexec/ivx/ivx-system-ui || echo "ivx-system-ui: home shown"
 """,
     "theia-tree": r"""#!/bin/sh
+[ "$1" != list ] || echo list >> /var/asked
+[ "$2" != --check ] || echo "$(date +%s%N) $3" >> /var/asked
 echo "$*" >> /var/play/tree
+[ ! -e /var/play/gives-up ] || [ "$2" != --check ] || { mv /var/play/gives-up /var/play/away; exit 1; }
+[ ! -e /var/play/away ] || { [ "$1" != list ] || echo >> /var/play/away; [ $(wc -l < /var/play/away) -lt 5 ] || rm /var/play/away; exit 1; }
 [ "$2" = --check ] || exit 0
 ! grep -q late /usr/libexec/ivx/ivx-system-ui || /usr/bin/sleep 3
 [ -e /usr/lib/theia/tree.d/$3.json ] && ! grep -q bad /usr/libexec/ivx/$3
@@ -794,6 +798,28 @@ def broken(car):
         assert car.rolled == 0 and car.has() == all_of("1") and car.state() == ONE, (v, car.has(), car.state())
 
 
+def apart(car):
+    """the groups of Theia's tree are started anew one after the other: a supervisor that is asked for all at once takes its services for dead"""
+    asked = car.at / "var/asked"
+    asked.write_text("")
+    assert car.mender("2")
+    lines = asked.read_text().splitlines()
+    at = [int(line.split()[0]) for line in lines if line != "list"]
+    assert lines[1::2] == ["list"] * len(at), f"the next one is asked for before the supervisor answers again: {lines}"
+    assert len(at) > 1 and all(b - a > 0.18e9 for a, b in zip(at, at[1:])), asked.read_text()
+
+
+def gives_up(car):
+    """the supervisor ends itself while the groups are started anew and is there again later: a good bundle is looked at once more and stays"""
+    away = car.at / "var/play/gives-up"
+    away.write_text("")
+    assert car.mender("2"), car.said
+    assert "looked at once more:" in car.said and not away.exists() and car.has() == all_of("2")
+    away.write_text("")                                     # and a broken plugin does not get by with it
+    car.said = ""
+    assert not car.mender("3") and "ivx-plugin-radio" in car.said.split("does not run:")[1].split("\n")[0] and car.has() == all_of("2"), car.said
+
+
 def new_plugin_back(car):
     """back from a bundle that brought a plugin more: it is gone again"""
     assert not car.mender("morebad") and car.rolled == 0 and car.has() == all_of("1") and car.state() == ONE, car.has()
@@ -860,7 +886,7 @@ def cut_in_commit(car):
     assert car.module("resume") == 0 and car.has() == all_of("2") and car.state()[:2] == (["b2", "b1"], False)
 
 
-CASES = {f.__name__: f for f in (good, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_not_known, older, lacks, lacks_back, not_parked, once, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_not_known, older, lacks, lacks_back, not_parked, once, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"partial_cut_" + p.replace("-", "_").replace(".", "_"): partial_cut(p) for p in ("ivx-plugin-news-1.1", "start")}
@@ -868,6 +894,11 @@ CASES |= {"nothing_cut_" + p.replace("-", "_"): nothing_cut(p) for p in ("ivx-sy
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
+    ('sleep "$APART"', "true", "apart"),
+    ("        theia-tree list >/dev/null 2>&1 || true", "        true", "apart"),
+    ('        for g in $once_more; do theia-tree reload --check "$g" || bad="$bad $g"; done', '        bad="$bad $once_more"', "gives_up"),
+    ('        for g in $once_more; do theia-tree reload --check "$g" || bad="$bad $g"; done', "        true", "gives_up"),
+    ("until theia-tree list >/dev/null 2>&1 ||", "until true ||", "gives_up"),
     ("udevadm control --reload && udevadm trigger --action=add && udevadm settle -t 20", "true", "once"),
     ("SYSTEMD_OFFLINE=1 rpm -U", "rpm -U", "once"),
     ('|| systemctl start "$u" || true', "|| true", "once"),

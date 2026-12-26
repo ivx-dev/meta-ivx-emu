@@ -57,6 +57,7 @@ ANY=                                 # check: the station is another machine tha
 WAIT="${IVX_BUNDLE_WAIT_S:-300}"     # until all runs, from when all was started: a slow car is no broken one
 AGAIN=3                              # a unit that systemd had to start again so often is broken: ours have no start limit, so none ever counts as failed
 STABLE="${IVX_BUNDLE_STABLE_S:-10}"  # and then stays
+APART="${IVX_BUNDLE_APART_S:-2}"         # between the new start of one group of Theia's tree and the next
 
 PARKED="${IVX_BUNDLE_PARKED_S:-10800}"  # how long it waits for the car to be parked; Mender ends a module after 4 h
 
@@ -298,13 +299,26 @@ runs() {
     bad=
     theia-tree reload || bad="$bad Theia's-tree"
     rm -f "$AT"/.fails.*
-    for g in $(groups "$1"); do                      # each is watched for ten seconds: all at the same time
+    # Each is started anew and watched for ten seconds, one a little after the other. Asked for all at once, Theia's supervisor up to
+    # 0.3.4 hears no heartbeat until the last has been stopped, a second each: it takes its services for dead, ends them and gives up.
+    for g in $(groups "$1"); do
         { theia-tree reload --check "$g" || : > "$AT/.fails.$g"; } &
+        sleep "$APART"
+        theia-tree list >/dev/null 2>&1 || true      # answered when it is done with that one: a slow car gets the time it needs
     done
     wait
+    once_more=
     for g in $(groups "$1"); do
-        [ ! -e "$AT/.fails.$g" ] || { bad="$bad $g"; rm -f "$AT/.fails.$g"; }
+        [ ! -e "$AT/.fails.$g" ] || { once_more="$once_more $g"; rm -f "$AT/.fails.$g"; }
     done
+    # On a car with much to do that supervisor may give up all the same. systemd starts it again, with what the folder says now: so who
+    # did not run is asked for once more, alone, when it answers. What is broken fails here too.
+    if [ -n "$once_more" ]; then
+        say "looked at once more:$once_more"
+        until=$(($(date +%s) + WAIT))
+        until theia-tree list >/dev/null 2>&1 || [ "$(date +%s)" -ge "$until" ]; do sleep 1; done
+        for g in $once_more; do theia-tree reload --check "$g" || bad="$bad $g"; done
+    fi
     checked=$(date +%s)
     until=$((checked + WAIT))
     waiting=$list
