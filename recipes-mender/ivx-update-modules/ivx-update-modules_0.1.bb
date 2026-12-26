@@ -22,6 +22,7 @@ SUMMARY:ivx-vehicle-domains = "Whose each domain of the vehicle's signals is"
 FILES:ivx-vehicle-domains = "${datadir}/ivx/vehicle-domains"
 FILES:${PN} = "${datadir}/mender/modules/v3 ${datadir}/mender/inventory ${sysconfdir}/mender/scripts ${systemd_system_unitdir}"
 # rpm2cpio | cpio reads a package's scope file, openssl signs its token; theia-state says whether the car is parked
-RDEPENDS:${PN} = "rpm mender-update findutils cpio openssl-bin theia-services"
+# mender-artifact checks and opens one plugin's artifact and the marketplace's listing; flock: one change at a time
+RDEPENDS:${PN} = "rpm mender-update mender-artifact util-linux-flock findutils cpio openssl-bin theia-services"
 # an image with nothing of the application gets it with its first bundle
 RRECOMMENDS:${PN} = "ivx-vehicle-domains"
