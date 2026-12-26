@@ -11,7 +11,8 @@ EXTRA_OECMAKE += "-DIVX_VEHICLE_STANDIN=ON -DIVX_VEHICLE_BROKER=ON -DIVX_WEATHER
 IVX_HVAC_VEHICLE = "IVX_VEHICLE_BROKER=127.0.0.1:55555;IVX_VEHICLE_BROKER_CA=/etc/kuksa-val/CA.pem;IVX_VEHICLE_BROKER_NAME=localhost;\
 IVX_VEHICLE_BROKER_TOKEN=/etc/ivx/vehicle/ivx-hvac.token;IVX_VEHICLE_BROKER_ACTUATE=/etc/ivx/vehicle/ivx-hvac-set.token"
 EXTRA_OECMAKE += "'-DIVX_HVAC_VEHICLE=${IVX_HVAC_VEHICLE}'"
-do_install[postfuncs] += "ivx_hvac_vehicle"
+# With ivx-hmi's simple climate alone (PACKAGECONFIG climate, meta-ivx): a climate of its own brings its rights itself.
+do_install[postfuncs] += "${@bb.utils.contains('PACKAGECONFIG', 'climate', 'ivx_hvac_vehicle', '', d)}"
 ivx_hvac_vehicle() {
     for name in BROKER BROKER_CA BROKER_NAME BROKER_TOKEN BROKER_ACTUATE; do
         grep -q "\"IVX_VEHICLE_$name\": \"[^\"]" ${D}${nonarch_libdir}/theia/tree.d/ivx-hvac.json || bbfatal "the climate is not told IVX_VEHICLE_$name: it would know nothing of the vehicle"
@@ -55,7 +56,9 @@ do_install:append() {
     install -D -m 0644 ${UNPACKDIR}/heard-from-standin.conf ${D}${systemd_system_unitdir}/ivx-audiod.service.d/heard-from-standin.conf
     install -D -m 0644 ${UNPACKDIR}/vehicle-standin ${D}${sysconfdir}/ivx/vehicle-standin
     install -D -m 0644 ${UNPACKDIR}/ivx-vehicle-standin.scope ${D}${sysconfdir}/ivx/vehicle/ivx-vehicle-standin.scope
-    install -m 0644 ${UNPACKDIR}/ivx-hvac.scope ${UNPACKDIR}/ivx-hvac-set.scope ${D}${sysconfdir}/ivx/vehicle/
+    if ${@bb.utils.contains('PACKAGECONFIG', 'climate', 'true', 'false', d)}; then
+        install -m 0644 ${UNPACKDIR}/ivx-hvac.scope ${UNPACKDIR}/ivx-hvac-set.scope ${D}${sysconfdir}/ivx/vehicle/
+    fi
     # The stand-ins' files of Theia's tree. Their memory: about four times what they used. A group's name is no child's name, or Theia
     # refuses the file; a group gives up alone.
     install -d ${D}${nonarch_libdir}/theia/tree.d
