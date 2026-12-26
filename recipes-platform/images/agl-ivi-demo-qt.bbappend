@@ -59,7 +59,7 @@ ivx_theia_tree_check() {
 
 # What of the image is the application, and comes and goes with a bundle: the shell, the audio service and its settings, Nina, every
 # plugin, the installer, and what plays the car's part for them. ivx-flexgw-sim is not of it: it is the emulator's car itself.
-IVX_APPLICATION = "ivx-(audiod|system-ui|nina-view|vehicle-domains|(vehicle|weather|dials)-standin|(manual|diagnostics)-stand-in|plugin-[a-z-]*)|nina-car-[a-z]*|wireplumber-config-ivx-aud"
+IVX_APPLICATION = "ivx-(audiod|system-ui|nina-view|vehicle-domains|(vehicle|weather|dials)-standin|(manual|diagnostics)-stand-in|plugin-[a-z-]*)|nina-(car|wake)[a-z-]*|wireplumber-config-ivx-aud"
 
 # IVX_BARE = "1": a unit as it leaves the factory's first step, with nothing of the application: AGL with its compositor, KUKSA, Theia,
 # Mender's client. The application comes over the air as its first bundle, with Qt and every library that it alone asks for. The whole
@@ -136,6 +136,8 @@ ivx_own_bundle() {
 ROOTFS_POSTPROCESS_COMMAND:append = " ivx_no_place;"
 ivx_no_place() {
     rm -f ${IMAGE_ROOTFS}${datadir}/mender/inventory/mender-inventory-geo
+    # Mender's own way to write a whole system into a second partition: a unit has none, and an update by it would fail.
+    rm -f ${IMAGE_ROOTFS}${datadir}/mender/modules/v3/rootfs-image
 }
 
 # The clock on the screen shows the hour of the place where the image is built and tried.

@@ -1,7 +1,7 @@
-SUMMARY = "Mender update modules for IVX: a single package, and a bundle of the application with its plugins"
+SUMMARY = "Mender's update module for IVX: a bundle of the application with its plugins"
 LICENSE = "Apache-2.0"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
-SRC_URI = "file://rpm file://ivx-bundle file://ivx-bundle-resume.service file://Sync_Enter_10_parked file://mender-inventory-ivx file://vehicle-domains"
+SRC_URI = "file://ivx-bundle file://ivx-bundle-resume.service file://Sync_Enter_10_parked file://mender-inventory-ivx file://vehicle-domains"
 S = "${UNPACKDIR}"
 inherit allarch systemd
 SYSTEMD_SERVICE:${PN} = "ivx-bundle-resume.service"
@@ -9,7 +9,7 @@ do_configure[noexec] = "1"
 do_compile[noexec] = "1"
 do_install() {
     install -d ${D}${datadir}/mender/modules/v3 ${D}${sysconfdir}/mender/scripts
-    install -m 0755 ${S}/rpm ${S}/ivx-bundle ${D}${datadir}/mender/modules/v3/
+    install -m 0755 ${S}/ivx-bundle ${D}${datadir}/mender/modules/v3/
     install -D -m 0644 ${S}/ivx-bundle-resume.service ${D}${systemd_system_unitdir}/ivx-bundle-resume.service
     install -m 0755 ${S}/Sync_Enter_10_parked ${D}${sysconfdir}/mender/scripts/
     install -D -m 0755 ${S}/mender-inventory-ivx ${D}${datadir}/mender/inventory/mender-inventory-ivx
