@@ -12,7 +12,7 @@ import urllib.request
 
 PUBLIC = "/security-zone/certs/update.pub"
 SIGN = ("OPENSSL_CONF=/etc/ivx/zone/openssl-mender-auth.cnf SOFTHSM2_CONF=/security-zone/tokens/mender-auth/softhsm2.conf "
-        "openssl dgst -sha256 -sign 'pkcs11:token=mender-auth;object=update'")
+        "openssl dgst -sha256 -sign 'pkcs11:token=mender-auth;object=update?pin-source=file:/security-zone/tokens/mender-auth/pin'")
 # A private key for the server in a file, as before the zone; the client's store and the zone's list of what is public are looked at.
 IN_A_FILE = "ls /var/lib/mender/mender-agent.pem 2>/dev/null; grep -l 'PRIVATE KEY' -r /var/lib/mender /security-zone/id /security-zone/certs /security-zone/trust 2>/dev/null; true"
 
