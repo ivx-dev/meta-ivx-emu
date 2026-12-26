@@ -13,6 +13,9 @@ W=$R/var/lib/ivx/unit.new
 OLD=$R/boot/ivx-unit.old                   # a pack that was taken: only to be removed
 # Beside these a pack may have wifi/SERVICE/settings: networks as ConnMan keeps them, each of one board's own wireless address.
 WIFI='wifi/wifi_[0-9a-f]{12}_([0-9a-f]{2}){1,32}_managed_psk/settings'
+# And it may have ssh-keys: who enters by SSH as root, one ed25519 public key a line, bare: no option before it, no comment after it.
+# A pack without it lets nobody in, also where a former pack did.
+KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}'
 KNOWN="device-id made server server.crt theia-ca.crt theia.crt theia.key"
 # The update client's key is no longer brought: the unit makes it in its security zone (ivx-zone). A pack that still has one
 # is refused, and its key is laid nowhere.
@@ -44,7 +47,12 @@ lay() {     # file of the pack, its place, mode, group
     mv -f "$R$2.ivx-new" "$R$2"
 }
 
+# A board without a battery clock starts before its certificates' first day; the pack's time is not after now. The network's comes later.
+not_before() { [ "$(date +%s)" -ge "$1" ] || [ -n "$R" ] || date -s "@$1" >/dev/null; }
+
+[ ! -s "$R/var/lib/ivx/made" ] || not_before "$(cat "$R/var/lib/ivx/made")"
 wipe
+[ -s "$PACK" ] || [ ! -s "$ID" ] || exit 0      # it has its identity
 fetch || { echo "ivx-unit: no pack: this unit goes by its network address"; exit 0; }
 rm -rf "$W"
 mkdir -p "$W"
@@ -55,7 +63,7 @@ for f in $KNOWN sums; do [ -f "$W/$f" ] && [ ! -L "$W/$f" ] || no "the pack has 
 [ -z "$(find "$W" ! -type f ! -type d)" ] || no "the pack has what is no file"
 has=$(cd "$W" && find . -type f ! -path ./sums | sed 's,^[.]/,,' | sort)
 nets=$(echo "$has" | grep -xE "$WIFI" || true)
-[ "$(echo "$has" | grep -vxE "$WIFI" | tr '\n' ' ')" = "$KNOWN " ] || no "the pack has more than it should"
+[ "$(echo "$has" | grep -vxE "$WIFI|ssh-keys" | tr '\n' ' ')" = "$KNOWN " ] || no "the pack has more than it should"
 [ "$(sed 's/^[^ ]*  //' "$W/sums" | sort)" = "$has" ] || no "the pack's sums are not of its files"
 (cd "$W" && sha256sum -c sums >/dev/null 2>&1) || no "the pack is not whole"
 id=$(cat "$W/device-id")
@@ -63,9 +71,12 @@ echo "$id" | grep -qxE '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' || no "the pa
 made=$(cat "$W/made")
 echo "$made" | grep -qxE '[0-9]{10}' || no "the pack's time is none"
 grep -qxE '[0-9.]+( [a-z0-9.-]+)+' "$W/server" && [ "$(wc -l < "$W/server")" = 1 ] || no "the pack's server is none"
+if [ -e "$W/ssh-keys" ]; then
+    [ -s "$W/ssh-keys" ] && ! grep -qvxE "$KEY" "$W/ssh-keys" || no "the pack's ssh-keys has a line that is no bare ed25519 public key"
+fi
 
-# A board without a battery clock may be before its certificates' first day; the network's time comes later.
-[ "$(date +%s)" -ge "$made" ] || [ -n "$R" ] || date -s "@$made" >/dev/null
+not_before "$made"
+lay made /var/lib/ivx/made 644 root
 
 lay theia.key /etc/theia/pki/device.key 640 theia
 lay theia-ca.crt /etc/theia/pki/ca.crt 644 theia
@@ -91,9 +102,10 @@ if [ -n "$nets" ] && [ ! -e "$R/var/lib/connman/settings" ]; then
     printf '[global]\nOfflineMode=false\n\n[Wired]\nEnable=true\n\n[WiFi]\nEnable=true\n' > "$W/connman"
     lay connman /var/lib/connman/settings 600 root
 fi
+if [ -e "$W/ssh-keys" ]; then lay ssh-keys /etc/ssh/ivx-keys/root 600 root; else rm -f "$R/etc/ssh/ivx-keys/root"; fi
 lay device-id /var/lib/mender/device-id 644 root
 sync
-[ -n "$R" ] || ! command -v restorecon >/dev/null || restorecon -R /etc/theia/pki /var/lib/mender /var/lib/connman /etc/hosts 2>/dev/null || true
+[ -n "$R" ] || ! command -v restorecon >/dev/null || restorecon -R /etc/theia/pki /var/lib/mender /var/lib/connman /etc/hosts /etc/ssh/ivx-keys 2>/dev/null || true
 mv -f "$PACK" "$OLD"       # from here on the pack is no pack any more, whatever happens
 sync
 wipe

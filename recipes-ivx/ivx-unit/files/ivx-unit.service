@@ -1,6 +1,7 @@
 [Unit]
 Description=IVX: the unit's own identity, from its pack
-# A pack is there, or what is left of one, or the unit has no identity yet
+# A pack is there, or what is left of one, or the unit has no identity yet; or it has one, and the time before which it cannot be
+ConditionPathExists=|/var/lib/ivx/made
 ConditionPathExists=|/boot/ivx-unit.tar
 ConditionPathExists=|/boot/ivx-unit.old
 ConditionPathExists=|!/var/lib/mender/device-id

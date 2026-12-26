@@ -76,7 +76,7 @@ with tempfile.TemporaryDirectory() as t:
     code, said = run(r)
     whole = tree(r)
     want = {"etc/hosts": 0o644, "etc/theia/pki/ca.crt": 0o644, "etc/theia/pki/device.crt": 0o644, "etc/theia/pki/device.key": 0o640,
-            "var/lib/mender/device-id": 0o644, "usr/local/share/ca-certificates/mender/server.crt": 0o444}
+            "var/lib/mender/device-id": 0o644, "var/lib/ivx/made": 0o644, "usr/local/share/ca-certificates/mender/server.crt": 0o444}
     check("a pack is laid, with its modes, and is gone", code == 0 and {k: v[1] for k, v in whole.items()} == want, (code, said, {k: oct(v[1]) for k, v in whole.items()}))
     check("no update key is laid: the unit makes its own in the security zone", not (r / "var/lib/mender/mender-agent.pem").exists())
     check("the unit is the pack's", whole["var/lib/mender/device-id"][0].decode().strip() == ident)
@@ -143,6 +143,29 @@ with tempfile.TemporaryDirectory() as t:
         code, said = run(r)
         check(f"refused, nothing changed: {what}", code == 1 and set(tree(r)) == {"etc/hosts", "boot/ivx-unit.tar"}, (code, said, sorted(tree(r))))
     whole, pack = air, wifi                                   # the power cuts below are with it
+
+    # Who enters by SSH: the pack's bare ed25519 keys; without them nobody.
+    def pub(kind="ed25519"):
+        k = t / f"key-{len(list(t.glob('key-*')))}"
+        subprocess.run(["ssh-keygen", "-q", "-t", kind, "-N", "", "-C", "", "-f", str(k)], check=True)
+        return k.with_name(k.name + ".pub").read_text().strip()
+    a, b, laid = pub(), pub(), "etc/ssh/ivx-keys/root"
+    keyed = lambda *lines: repack(wifi, lambda f: f.update({"ssh-keys": "".join(x + "\n" for x in lines).encode()}))  # noqa: E731
+    r = root(t, "keys", keyed(a, b))
+    code, said = run(r)
+    check("two keys are laid as they are, 0600", code == 0 and tree(r).get(laid) == (f"{a}\n{b}\n".encode(), 0o600) and set(tree(r)) == set(air) | {laid}, (code, said))
+    (r / "boot/ivx-unit.tar").write_bytes(wifi)
+    check("a later pack without keys: nobody enters any more", run(r)[0] == 0 and laid not in tree(r))
+    for what, lines in {"a command before the key": (f'command="id" {a}',), "an address before the key": (f'from="192.0.2.0/24" {a}',), "a comment after the key": (a + " somebody",),
+                        "an RSA key": (pub("rsa"),), "an ECDSA key": (pub("ecdsa"),), "a good key and one with an option": (a, f"no-pty {b}"),
+                        "an authority": (f"cert-authority {a}",), "an empty line": (a, ""), "no key": ()}.items():
+        r = root(t, what.replace(" ", "-"), keyed(*lines))
+        code, said = run(r)
+        check(f"refused, nothing changed: {what}", code == 1 and set(tree(r)) == {"etc/hosts", "boot/ivx-unit.tar"} and "AAAA" not in said, (code, said, sorted(tree(r))))
+    pack = keyed(a)
+    r = root(t, "whole", pack)
+    assert run(r)[0] == 0
+    whole = tree(r)
 
     # The power goes at the n-th file put in place (mv) or before the pack is removed (rm of it): the next start ends as the first test did.
     real_mv, real_rm = shutil.which("mv"), shutil.which("rm")

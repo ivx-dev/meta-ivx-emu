@@ -140,6 +140,24 @@ ivx_no_place() {
     rm -f ${IMAGE_ROOTFS}${datadir}/mender/modules/v3/rootfs-image
 }
 
+# AGL's demonstration lets root in with no password, at the console and by SSH from anywhere. A unit stands in somebody's network: nobody
+# has a password here, and by SSH enters who has a key that the unit's own pack names (ivx-unit). The build ends if that is not so.
+IMAGE_FEATURES:remove = "allow-empty-password empty-root-password allow-root-login debug-tweaks"
+ROOTFS_POSTPROCESS_COMMAND:append = " ivx_closed_login;"
+ivx_closed_login() {
+    for f in allow-empty-password empty-root-password allow-root-login debug-tweaks; do
+        case " ${IMAGE_FEATURES} " in *" $f "*) bbfatal "an open login: the image's feature $f" ;; esac
+    done
+    open=$(awk -F: '$2 == "" {print $1}' ${IMAGE_ROOTFS}${sysconfdir}/shadow; awk -F: '$2 == "" {print $1}' ${IMAGE_ROOTFS}${sysconfdir}/passwd)
+    [ -z "$open" ] || bbfatal "an account with an empty password:" $open
+    awk -F: '$1 == "root" && $2 ~ /^[*!]/ {n = 1} END {exit !n}' ${IMAGE_ROOTFS}${sysconfdir}/shadow || bbfatal "root has a password"
+    [ -f ${IMAGE_ROOTFS}${sysconfdir}/ssh/sshd_config.d/10-ivx-login.conf ] || bbfatal "SSH has no rule of who enters"
+    wrong=$(grep -rhiE '^[[:space:]]*(PermitEmptyPasswords|PasswordAuthentication|PermitRootLogin)[[:space:]]+yes' ${IMAGE_ROOTFS}${sysconfdir}/ssh || true)
+    [ -z "$wrong" ] || bbfatal "SSH lets in without a key: $wrong"
+    keys=$(find ${IMAGE_ROOTFS} -xdev \( -name authorized_keys -o -path '*/etc/ssh/ivx-keys/*' \) -type f)
+    [ -z "$keys" ] || bbfatal "the image brings a key that enters: $keys"
+}
+
 # The clock on the screen shows the hour of the place where the image is built and tried.
 IVX_ZONE = "${@os.path.realpath('/etc/localtime').partition('/zoneinfo/')[2]}"
 ROOTFS_POSTPROCESS_COMMAND:append = "${@' ivx_zone;' if d.getVar('IVX_ZONE') else ''}"
