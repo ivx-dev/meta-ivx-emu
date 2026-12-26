@@ -47,6 +47,19 @@
 #   report       what the car has, for the server's inventory: its bundle, and the image's packages beside it, each as one number
 #   check WORK   all that an installation looks at before it begins, and nothing else. The ground station runs it (scripts/ivx-bundle-fits)
 #                on what it knows of a car, before anything is sent: one rule for both. IVX_CHECK_* say where that lies.
+#
+# One plugin alone, for the car's marketplace (ivx-hmi, market/README.md: ivx-plugind calls these, and Mender knows nothing of them):
+#   listing FILE   the marketplace's listing out of its artifact, on stdout; nothing is kept
+#   plugin FILE    lays the plugin in this artifact, new or in place of the one that is there
+#   remove NAME    takes a plugin out
+#   mine           what a person changed here: a line each, `added|changed|removed NAME VERSION`
+# FILE is a Mender artifact of a type that Mender's client has no module for, signed by the release key: checked first, by Mender's own
+# tool. The payload of `plugin` is .rpm files and `bundle`, with the lines `plugin NAME VERSION` and `package ...` as above.
+# The car makes a bundle of its own from the one that runs, with that plugin put in, exchanged or left out, and lays it as any other: the
+# same checks, trial and way back. It is called BUNDLE+N, and its list has two kinds of lines more, which no bundle from a server may have:
+#   base BUNDLE DIGEST                              the server's, that it began from
+#   own added|changed|removed NAME VERSION          what a person changed since
+# Each ends with 0: it is laid and runs; or 1: the car is as it was, and the last line on stderr says why.
 set -eu
 STATE="$1"
 WORK="${2:-.}"
@@ -59,6 +72,7 @@ KEY="${IVX_CHECK_KEY:-/etc/kuksa-val/jwt.key}"
 DOMAINS="${IVX_CHECK_DOMAINS:-/usr/share/ivx/vehicle-domains}"
 GROUP="${IVX_CHECK_GROUP:-/etc/group}"
 DEVICE="${IVX_CHECK_DEVICE:-/var/lib/mender/device_type}"   # device_type=KIND
+TRUST=/security-zone/trust/release       # release.pem and spare.pem: whose artifacts this car takes, as Mender's client has it
 APPLY=/usr/libexec/ivx/ivx-target-apply
 CONFIG_PLACES='^/etc/ivx/target[.]d(/[A-Za-z0-9._-]+)*$|^/etc/wireplumber/wireplumber[.]conf[.]d/70-ivx-target-[A-Za-z0-9._-]+[.]conf$'
 CONFIG_DIRS='^/etc(/ivx|/wireplumber(/wireplumber[.]conf[.]d)?)?$'
@@ -83,7 +97,7 @@ in_state() { [ ! -f "$AT/state" ] || sed -n "s/^$1 //p" "$AT/state"; }
 # The list in folder $1 is one.
 listed() {
     [ -f "$1/bundle" ] || { say "$1 has no list" >&2; return 1; }
-    if grep -v -E -q '^(name [A-Za-z0-9][A-Za-z0-9._+-]*|theia [0-9][0-9.]*|qt [0-9][0-9.]*|from [A-Za-z0-9][A-Za-z0-9._+-]* [0-9a-f]{64}|gone [A-Za-z0-9][A-Za-z0-9._+-]*|(package|config) [A-Za-z0-9][A-Za-z0-9._+-]* [A-Za-z0-9][A-Za-z0-9._+~-]* [0-9a-f]{64} [A-Za-z0-9][A-Za-z0-9._+~-]*[.]rpm)$' "$1/bundle"; then
+    if grep -v -E -q '^(name [A-Za-z0-9][A-Za-z0-9._+-]*|theia [0-9][0-9.]*|qt [0-9][0-9.]*|from [A-Za-z0-9][A-Za-z0-9._+-]* [0-9a-f]{64}|gone [A-Za-z0-9][A-Za-z0-9._+-]*|base [A-Za-z0-9][A-Za-z0-9._+-]* [0-9a-f]{64}|own (added|changed|removed) [a-z][a-z0-9-]* [0-9.]+|(package|config) [A-Za-z0-9][A-Za-z0-9._+-]* [A-Za-z0-9][A-Za-z0-9._+~-]* [0-9a-f]{64} [A-Za-z0-9][A-Za-z0-9._+~-]*[.]rpm)$' "$1/bundle"; then
         say "its list has a line that is none" >&2; return 1
     fi
     for one in name theia; do
@@ -509,45 +523,16 @@ back() {
     fi && give_back && put_back && write state "current $1\nformer -\n" && rm -f "$AT/mark" && sync
 }
 
-case "$STATE" in
-NeedsArtifactReboot) echo No ;;
-SupportsRollback) echo Yes ;;
-
-report)
-    now=$(in_state current)
-    [ -n "$now" ] || { echo ivx_bundle=unknown; exit 0; }
-    of=$( [ ! -f "$AT/$now/bundle" ] || digest "$AT/$now")
-    [ ! -f "$AT/$now/bundle" ] || [ -z "$(not_as "$AT/$now")" ] || of=changed
-    printf 'ivx_bundle=%s\nivx_bundle_digest=%s\nivx_base_digest=%s\n' "$now" "${of:-nothing}" "$(beside "$AT/$now/bundle")"
-    [ ! -f "$AT/$now/bundle" ] || field "$AT/$now" config | awk 'NF { print "ivx_config=" $1 " " $2 }'
-    ;;
-
-ArtifactInstall | check)
-    NEW="$WORK/files"
-    listed "$NEW" || no "refused: the bundle is not whole"
-    name=$(field "$NEW" name)
-    from=$(field "$NEW" from)
-    [ ! -f "$AT/mark" ] || no "refused: an update is not at its end yet ($(cat "$AT/mark"))"
-    now=$(in_state current)
-    [ "$name" != nothing ] || no "refused: no bundle is called that"
-    [ "$now" = nothing ] || { [ -n "$now" ] && whole "$AT/$now"; } || no "refused: this car has no bundle of its own to go back to"
-    [ "$name" != "$now" ] || no "refused: $name is what runs"
-    if [ -n "$from" ]; then
-        [ "$now" != nothing ] && [ "${from#* }" = "$(digest "$AT/$now")" ] || no "refused: it starts from ${from% *}, this car has $now"
-        has=$(not_as "$AT/$now" | cut -d' ' -f1)
-        [ -z "$has" ] || no "refused: it starts from ${from% *}, and this car has another $(echo $has)"
-    fi
-    # A package that is there and not of the car's bundle is the image's: the way back could not lay it again.
-    has=$(for p in $(there "$NEW"); do names "$AT/$now" | grep -q -x -F -e "$p" || echo "$p"; done)
-    [ -z "$has" ] || no "refused: this car's bundle is $now, and beside it the car has $(echo $has)"
-    has=$(rpm -q --qf '%{VERSION}' theia-runtime 2>/dev/null) || has=none
-    [ "$(field "$NEW" theia)" = "$has" ] || no "refused: it is built for theia $(field "$NEW" theia), this car has $has"
-    unpacked=$( (cd "$NEW" && rpm -qp --qf '%{SIZE}\n' ./*.rpm 2>/dev/null) | awk '{ s += $1 } END { printf "%d", s / 1024 }')
-    need=$(($(du -sk "$NEW" | cut -f1) + unpacked + 10240))
+# There is room for what is in folder $1.
+room() {
+    unpacked=$( (cd "$1" && rpm -qp --qf '%{SIZE}\n' ./*.rpm 2>/dev/null) | awk '{ s += $1 } END { printf "%d", s / 1024 }')
+    need=$(($(du -sk "$1" | cut -f1) + unpacked + 10240))
     free=$(df -Pk "$AT" | awk 'NR == 2 { print $4 }')
     [ "$free" -gt "$need" ] || no "refused: $free KiB are free, $need are wanted"
-    gather "$NEW" || no "refused: the bundle is not whole"
-    NEW="$AT/.new"
+}
+
+# The whole bundle in $NEW may be laid in place of $now. It sets `some`, what is to be laid of it.
+fits() {
     whole "$NEW" || no "refused: the bundle is not whole"
     config_fits "$NEW" || no "refused: its configuration is not for this unit"
     # Everything of the car's own bundle gets its new version, or was a plugin and goes, or is left out by name. A plugin that came in
@@ -572,15 +557,145 @@ ArtifactInstall | check)
     [ -z "$not" ] || { echo "$not" >&2; no "refused: the packages do not go together"; }
     not=$(of_other_qt "$NEW" "$some" "$gone")
     [ -z "$not" ] || no "refused: built with the former Qt, and no new one of them comes: $(echo $not)"
-    [ "$STATE" != check ] || exit 0
-    parked || no "not now: the car was not parked"
+}
 
+# $NEW, looked at, is the car's bundle $name from here on, until it is committed or taken back.
+begin() {
     rm -rf "$AT/$name"
     sync && mv "$AT/.new" "$AT/$name"
     keep || no "refused: what the plugins keep could not be copied"
     mkdir -p "$WORK/tmp"
     : > "$WORK/tmp/begun"
     write mark "$now $name\n"
+}
+
+# What no bundle of this car's needs any more.
+clean() {
+    rm -rf /var/lib/ivx/plugins/.off
+    rm -rf "$AT/.new" "$AT/.kept" "$AT/.kept.new" "$AT/.moved"
+    for d in "$AT"/*/; do
+        d=$(basename "$d")
+        [ "$d" = "$(in_state current)" ] || [ "$d" = "$(in_state former)" ] || [ "$d" = '*' ] || rm -rf "${AT:?}/$d"
+    done
+}
+
+# ---- one plugin alone
+
+# One at a time: a bundle that is being laid, and a plugin. It ends with this program.
+alone() { mkdir -p "$AT" && exec 9> "$AT/.lock" && flock "$@" 9; }
+
+# The artifact $1 is this fleet's, of type $2, and is called as pattern $3 says: only then its payload is opened, into $WORK/files.
+opened() {
+    ours=
+    for one in release.pem spare.pem; do
+        [ ! -s "$TRUST/$one" ] || ! mender-artifact validate "$1" -k "$TRUST/$one" >/dev/null 2>&1 || ours=$one
+    done
+    [ -n "$ours" ] || no "refused: it is not signed by this fleet's release key"
+    is=$(mender-artifact read --no-progress "$1" 2>/dev/null) || no "refused: it cannot be read"
+    title=$(printf '%s\n' "$is" | sed -n 's/^  Name: //p')
+    [ "$(printf '%s\n' "$is" | sed -n 's/^  - Type: //p')" = "$2" ] || no "refused: it is of another kind"
+    [ "$(printf '%s\n' "$title" | grep -c .)" = 1 ] && printf '%s\n' "$title" | grep -q -x -E -e "$3" || no "refused: it is called $title"
+    mkdir "$WORK/files" && mender-artifact dump --files "$WORK/files" "$1" >/dev/null 2>&1 || no "refused: it cannot be opened"
+}
+
+# The packages of plugin $2 in the bundle in $1: those that are of it and of no other.
+of_plugin() { for p in $(names "$1"); do [ "$(whose "$1" "$p")" != "$2" ] || echo "$p"; done; }
+
+# The version that the plugin $2 says of itself in the bundle in $1.
+version_of() {
+    for p in $(of_plugin "$1" "$2"); do
+        rpm2cpio "$1/$(list_of "$1" | sed -n "s/^package $p [^ ]* [^ ]* //p")" | cpio -i --quiet --to-stdout ".$PLUGINS/$2/plugin.yaml" 2>/dev/null
+    done | sed -n 's/^version: *//p'
+}
+
+# In $AT/.new the bundle that runs, without what plugin $1 has there, and with the packages in folder $2, if it is given; $3: the line `own`.
+compose() {
+    out=$(of_plugin "$AT/$now" "$1")
+    base=$(field "$AT/$now" base)
+    if [ -n "$base" ]; then name="${now%+*}+$((${now##*+} + 1))"; else name="$now+1"; base="$now $(digest "$AT/$now")"; fi
+    rm -rf "$AT/.new" && mkdir "$AT/.new" || return 1
+    {
+        echo "name $name"
+        grep -E '^(theia|qt) ' "$AT/$now/bundle"
+        echo "base $base"
+        sed -n '/^own /p' "$AT/$now/bundle" | grep -v "^own [a-z]* $1 " || true
+        [ -z "$3" ] || echo "own $3"
+        { echo "$out" | sed 's/^/out /'; cat "$AT/$now/bundle"; } | awk '$1 == "out" { out[$2]; next } ($1 == "package" || $1 == "config") && !($2 in out)'
+        [ -z "$2" ] || grep '^package ' "$2/bundle"
+    } > "$AT/.new/bundle"
+    for file in $(list_of "$AT/.new" | sed -n 's/^package .* //p'); do
+        from=$AT/$now
+        [ -z "$2" ] || [ ! -e "$2/$file" ] || from=$2
+        ln "$from/$file" "$AT/.new/$file" 2>/dev/null || cp "$from/$file" "$AT/.new/$file" || return 1
+    done
+}
+
+# What the car composed for $1, a plugin, is laid, or the car is as it was.
+change() {
+    NEW="$AT/.new"
+    fits
+    PARKED=0                                    # a person waits for the answer: now or not at all
+    parked || no "only while the car is parked"
+    ran=$now made=$name before=$(in_state former)       # names that nothing below has: `lay` calls the time `now`
+    begin
+    why=
+    if ! lay "$AT/$made" "$AT/$ran" "$AT/$made"; then why="could not be laid"
+    elif ! runs "$AT/$made"; then why="does not run"; fi
+    if [ -n "$why" ]; then
+        back "$ran" "$made" || no "$1 $why, and the way back failed: a person is needed"
+        [ "${before:--}" = - ] || write state "current $ran\nformer $before\n"        # that way back is as good as it was
+        runs "$AT/$ran" || no "$1 $why, and $ran does not run again: a person is needed"
+        clean
+        no "$1 $why: the car is as it was"
+    fi
+    write state "current $made\nformer $ran\n"
+    rm -f "$AT/mark"
+    clean
+}
+
+case "$STATE" in
+NeedsArtifactReboot) echo No ;;
+SupportsRollback) echo Yes ;;
+
+report)
+    now=$(in_state current)
+    [ -n "$now" ] || { echo ivx_bundle=unknown; exit 0; }
+    of=$( [ ! -f "$AT/$now/bundle" ] || digest "$AT/$now")
+    [ ! -f "$AT/$now/bundle" ] || [ -z "$(not_as "$AT/$now")" ] || of=changed
+    printf 'ivx_bundle=%s\nivx_bundle_digest=%s\nivx_base_digest=%s\n' "$now" "${of:-nothing}" "$(beside "$AT/$now/bundle")"
+    [ ! -f "$AT/$now/bundle" ] || field "$AT/$now" config | awk 'NF { print "ivx_config=" $1 " " $2 }'
+    ;;
+
+ArtifactInstall | check)
+    NEW="$WORK/files"
+    listed "$NEW" || no "refused: the bundle is not whole"
+    name=$(field "$NEW" name)
+    from=$(field "$NEW" from)
+    ! grep -q -E '^(base|own) ' "$NEW/bundle" || no "refused: its list has what only a car writes"
+    [ "$STATE" = check ] || alone -w 900 || no "not now: a plugin is being laid"
+    [ ! -f "$AT/mark" ] || no "refused: an update is not at its end yet ($(cat "$AT/mark"))"
+    now=$(in_state current)
+    [ "$name" != nothing ] || no "refused: no bundle is called that"
+    [ "$now" = nothing ] || { [ -n "$now" ] && whole "$AT/$now"; } || no "refused: this car has no bundle of its own to go back to"
+    [ "$name" != "$now" ] || no "refused: $name is what runs"
+    if [ -n "$from" ]; then
+        [ "$now" != nothing ] && [ "${from#* }" = "$(digest "$AT/$now")" ] || no "refused: it starts from ${from% *}, this car has $now"
+        has=$(not_as "$AT/$now" | cut -d' ' -f1)
+        [ -z "$has" ] || no "refused: it starts from ${from% *}, and this car has another $(echo $has)"
+    fi
+    # A package that is there and not of the car's bundle is the image's: the way back could not lay it again.
+    has=$(for p in $(there "$NEW"); do names "$AT/$now" | grep -q -x -F -e "$p" || echo "$p"; done)
+    [ -z "$has" ] || no "refused: this car's bundle is $now, and beside it the car has $(echo $has)"
+    has=$(rpm -q --qf '%{VERSION}' theia-runtime 2>/dev/null) || has=none
+    [ "$(field "$NEW" theia)" = "$has" ] || no "refused: it is built for theia $(field "$NEW" theia), this car has $has"
+    room "$NEW"
+    gather "$NEW" || no "refused: the bundle is not whole"
+    NEW="$AT/.new"
+    fits
+    [ "$STATE" != check ] || exit 0
+    parked || no "not now: the car was not parked"
+
+    begin
     lay "$AT/$name" "$AT/$now" "$AT/$name" || no "$name: rpm did not get to its end"
     put_aside
     runs "$AT/$name" || no "$name is not good"
@@ -615,12 +730,7 @@ ArtifactRollback)
 Cleanup)
     [ ! -f "$AT/mark" ] || exit 0
     [ -d "$AT" ] || exit 0
-    rm -rf /var/lib/ivx/plugins/.off
-    rm -rf "$AT/.new" "$AT/.kept" "$AT/.kept.new" "$AT/.moved"
-    for d in "$AT"/*/; do
-        d=$(basename "$d")
-        [ "$d" = "$(in_state current)" ] || [ "$d" = "$(in_state former)" ] || [ "$d" = '*' ] || rm -rf "${AT:?}/$d"
-    done
+    clean
     ;;
 
 resume)                                         # at the car's start, before anything of the bundle
@@ -631,6 +741,61 @@ resume)                                         # at the car's start, before any
     else
         back "$former" "$name" || no "back failed: a person is needed"
     fi
+    ;;
+listing)
+    FILE=$(readlink -f "$2") && [ -f "$FILE" ] || no "refused: there is no such file"
+    WORK=$(mktemp -d) && trap 'rm -rf "$WORK"' EXIT
+    opened "$FILE" ivx-marketplace 'marketplace-20[0-9]{6,12}'
+    [ "$(ls -A "$WORK/files")" = marketplace.json ] || no "refused: it is no listing"
+    cat "$WORK/files/marketplace.json"
+    ;;
+
+plugin | remove)
+    alone -n || no "an update is being laid"
+    [ ! -f "$AT/mark" ] || no "an update is being laid"
+    now=$(in_state current)
+    [ -n "$now" ] && [ "$now" != nothing ] && whole "$AT/$now" || no "refused: this car has no bundle of its own to go back to"
+    WORK="$AT/.work"
+    trap 'rm -rf "$AT/.work" "$AT/.new"' EXIT
+    rm -rf "$WORK" && mkdir -p "$WORK/tmp"
+    other=$(not_as "$AT/$now")
+    [ -z "$other" ] || no "refused: this car has another $(echo ${other%% *}) than its bundle"
+    if [ "$STATE" = plugin ]; then
+        FILE=$(readlink -f "$2") && [ -f "$FILE" ] || no "refused: there is no such file"
+        opened "$FILE" ivx-plugin 'ivx-plugin-[a-z][a-z0-9-]*-[0-9]+[.][0-9]+[.][0-9]+'
+        NEW="$WORK/files"
+        [ -f "$NEW/bundle" ] && ! grep -v -E -q '^(plugin [a-z][a-z0-9-]* [0-9]+[.][0-9]+[.][0-9]+|package [A-Za-z0-9][A-Za-z0-9._+-]* [A-Za-z0-9][A-Za-z0-9._+~-]* [0-9a-f]{64} [A-Za-z0-9][A-Za-z0-9._+~-]*[.]rpm)$' "$NEW/bundle" &&
+            [ "$(grep -c '^plugin ' "$NEW/bundle")" = 1 ] || no "refused: its list is none of a plugin"
+        [ "$(sed -n 's/^package .* //p' "$NEW/bundle" | sort)" = "$(cd "$NEW" && ls -A | grep -v '^bundle$' | sort)" ] || no "refused: its files are not those of its list"
+        plugin=$(field "$NEW" plugin); version=${plugin#* }; plugin=${plugin% *}
+        [ "$title" = "ivx-plugin-$plugin-$version" ] || no "refused: it is called $title and has $plugin $version"
+        room "$NEW"
+        did=added
+        if grep -q -E "^own (changed|removed) $plugin " "$AT/$now/bundle"; then did=changed
+        elif [ -n "$(of_plugin "$AT/$now" "$plugin")" ] && ! grep -q "^own added $plugin " "$AT/$now/bundle"; then did=changed; fi
+        compose "$plugin" "$NEW" "$did $plugin $version" || no "refused: it could not be put together"
+        whole "$AT/.new" || no "refused: the plugin's packages are not whole, or belong to the car"
+        for p in $(names "$NEW"); do
+            [ "$(whose "$AT/.new" "$p")" = "$plugin" ] || no "refused: $p is not of the plugin $plugin"
+        done
+        [ "$(version_of "$AT/.new" "$plugin")" = "$version" ] || no "refused: the plugin says another version of itself than $version"
+        change "$plugin $version"
+    else
+        plugin=$2
+        printf '%s\n' "$plugin" | grep -q -x -E -e '[a-z][a-z0-9-]*' || no "refused: that is no plugin's name"
+        [ -n "$(of_plugin "$AT/$now" "$plugin")" ] || no "refused: $plugin is not in this car, or not alone in its package"
+        ! grep -q -E '^removable: *false' "$PLUGINS/$plugin/plugin.yaml" || no "refused: $plugin belongs to the car"
+        version=$(version_of "$AT/$now" "$plugin")
+        did="removed $plugin ${version:-0}"
+        ! grep -q "^own added $plugin " "$AT/$now/bundle" || did=
+        compose "$plugin" "" "$did" || no "refused: it could not be put together"
+        change "$plugin"
+    fi
+    ;;
+
+mine)
+    now=$(in_state current)
+    [ -z "$now" ] || [ ! -f "$AT/$now/bundle" ] || field "$AT/$now" own
     ;;
 *) : ;;
 esac

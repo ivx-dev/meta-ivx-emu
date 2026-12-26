@@ -3,6 +3,7 @@
     python3 host.py            every case; then each rule taken away in turn, and its case must fail
     python3 host.py CASE       one, with what the module said
     IVX=<ivx checkout>         vehicle-domains too, against the ledger there
+    MENDER_ARTIFACT=<file>     where that tool is, if it is not on PATH: the cases of one plugin alone need the real one
 
 Needs bwrap, rpm and rpmbuild. A power cut is kill -9 of all that runs there, out of a package's own scriptlet: what the disk had not
 written yet is not lost by that, as it would be in a car.
@@ -82,10 +83,11 @@ for f in "$@"; do while read -r kind folder more; do [ "$kind" != d ] || mkdir -
 """
 PLAYED["udevadm"] = '#!/bin/sh\necho "udev $1" >> /var/play/begun\n'
 PLAYED["sleep"] = "#!/bin/sh\nexec /usr/bin/sleep 0.2\n"
+ARTIFACT = os.environ.get("MENDER_ARTIFACT") or shutil.which("mender-artifact") or sys.exit("mender-artifact is not here: set MENDER_ARTIFACT")
 CUT = "if [ -e /var/play/%s ]; then rm /var/play/%s; kill -9 -1; fi"
 
 
-def package(out, name, version, how="good", needs="", files=(), gives=""):
+def package(out, name, version, how="good", needs="", files=(), gives="", pre=""):
     """An .rpm with one program, which says how it does, and what a package of its kind has."""
     root = out / f"src-{name}-{version}"
     texts = dict(f for f in files if isinstance(f, tuple))
@@ -101,6 +103,7 @@ def package(out, name, version, how="good", needs="", files=(), gives=""):
                     + "".join(f"Provides: {n}\n" for n in gives.split(",") if n)
                     + ("Provides: /bin/sh\n" if name == "theia-runtime" else "")      # some package of the car has it
                     + f"%description\nx\n%install\nmkdir -p %{{buildroot}}\ncp -r {root}/. %{{buildroot}}/\n"
+                    + (f"%pre\n{pre}\n" if pre else "") +
                     f"%post\n{CUT % (cut, cut)}\n" + (f"/car/systemctl restart {name}.service || true\n" if unit(name) in files else "") + "%files\n" + "\n".join(files) + "\n"
                     + ("/usr/share/ivx/plugins/" + name.removeprefix("ivx-plugin-") + "\n" if name.startswith("ivx-plugin-") and not name.endswith("-set") else ""))
     r = subprocess.run(["rpmbuild", "-bb", "--quiet", "--define", f"_topdir {out}/b-{name}-{version}", "--define", f"_rpmdir {out}/rpms", str(spec)],
@@ -147,6 +150,12 @@ def unit(name):
 def plugin(out, name, version, how="good", *more):      # version 1.x is for the shell 1
     return package(out, f"ivx-plugin-{name}", version, how, f"ivx-system-ui = {version.split('.')[0]}",
                    [f"/usr/share/ivx/plugins/{name}/plugin.yaml", f"/usr/lib/theia/tree.d/ivx-plugin-{name}.json", *more])
+
+
+def shown(out, name, version, how="good", *more, pre="", says=None, shell="1"):
+    """A plugin as the marketplace has it: its plugin.yaml says its version."""
+    return package(out, f"ivx-plugin-{name}", version, how, f"ivx-system-ui = {shell}",
+                   [(f"/usr/share/ivx/plugins/{name}/plugin.yaml", f"name: {name}\nversion: {says or version}"), f"/usr/lib/theia/tree.d/ivx-plugin-{name}.json", *more], pre=pre)
 
 
 class Shop:
@@ -235,6 +244,65 @@ class Shop:
             self.bundle("conf" + k, *two, "cfg" + k)
         self.bundle("confothergone", *two, "cfgother", start="conf", gone=["ivx-config-emu"])
 
+        self.single()
+
+    def single(self):
+        """Artifacts of one plugin, and of the listing."""
+        o = self.out
+        for d in ("one", "trust", "liar"):
+            (o / d / "rpms/noarch").mkdir(parents=True)
+        for k in ("release", "spare", "stranger"):
+            subprocess.run(["openssl", "genrsa", "-out", o / f"{k}.key", "3072"], check=True, capture_output=True)
+        for k in ("release", "spare"):
+            subprocess.run(["openssl", "rsa", "-in", o / f"{k}.key", "-pubout", "-out", o / f"trust/{k}.pem"], check=True, capture_output=True)
+        scope = "/etc/ivx/vehicle/%s.scope"
+        chess = {v: shown(o, "chess", v, "good", ("/usr/lib/tmpfiles.d/ivx-plugin-chess.conf", "d /var/lib/ivx-plugin-state/chess 0750 theia theia -")) for v in ("1.1.0", "1.2.0")}
+        for v, f in chess.items():
+            self.artifact("chess" + v, "chess", v, f)
+        self.artifact("radio", "radio", "1.1.0", shown(o / "one", "radio", "1.1.0"))
+        self.artifact("news", "news", "1.1.0", shown(o / "one", "news", "1.1.0", "good", (scope % "news", RIGHTS.replace(" ", "\n"))))
+        self.artifact("wide", "news", "1.2.0", shown(o / "one", "news", "1.2.0", "good", (scope % "news", WRONG["others"])))
+        self.artifact("elsewhere", "go", "1.1.0", shown(o / "one", "go", "1.1.0", shell="2"))
+        self.artifact("bad2", "go", "1.2.0", shown(o / "one", "go", "1.2.0", "bad", shell="2"))
+        self.artifact("fails2", "go", "1.3.0", shown(o / "one", "go", "1.3.0", shell="2", pre="exit 1"))
+        self.artifact("liar", "chess", "1.1.0", shown(o / "liar", "chess", "1.1.0", says="9.0.0"))
+        self.artifact("notits", "chess", "1.1.0", chess["1.1.0"], self.rpm["lib1"])
+        self.artifact("cars", "core", "1.1.0", self.rpm["core2"])
+        good = chess["1.1.0"]
+        self.artifact("stranger", "chess", "1.1.0", good, key="stranger")
+        self.artifact("unsigned", "chess", "1.1.0", good, key=None)
+        self.artifact("kind", "chess", "1.1.0", good, kind="ivx-bundle")
+        self.artifact("title", "chess", "1.1.0", good, title="ivx-plugin-chess-1.2.0")
+        self.artifact("called", "chess", "1.1.0", good, title="bundle-9")
+        self.artifact("sum", "chess", "1.1.0", good, edit=lambda t: t.replace(hashlib.sha256(good.read_bytes()).hexdigest(), "0" * 64))
+        self.artifact("line", "chess", "1.1.0", good, edit=lambda t: t + "own added chess 1.1.0\n")
+        self.artifact("two", "chess", "1.1.0", good, edit=lambda t: t + "plugin radio 1.1.0\n")
+        self.artifact("more", "chess", "1.1.0", good, more={"else": "x"})
+        spoiled = bytearray((o / "single/chess1.1.0.mender").read_bytes())
+        spoiled[len(spoiled) // 2] ^= 1
+        (o / "single/spoiled.mender").write_bytes(spoiled)
+        name, listing = "marketplace-20261226", {"marketplace.json": '{"schema": 2, "number": 7}\n'}
+        for f, key, title, kind, files in (("list", "release", name, "ivx-marketplace", listing), ("listspare", "spare", name, "ivx-marketplace", listing),
+                                           ("liststranger", "stranger", name, "ivx-marketplace", listing), ("listunsigned", None, name, "ivx-marketplace", listing),
+                                           ("listcalled", "release", "bundle-20261226", "ivx-marketplace", listing), ("listkind", "release", name, "ivx-bundle", listing),
+                                           ("listtwo", "release", name, "ivx-marketplace", listing | {"else": "x"}), ("listother", "release", name, "ivx-marketplace", {"else": "x"})):
+            self.write(f, key, title, kind, files)
+
+    def write(self, file, key, title, kind, files):
+        d = self.out / "single" / file
+        d.mkdir(parents=True)
+        for f, text in files.items():
+            (d / f).write_bytes(text if isinstance(text, bytes) else text.encode())
+        subprocess.run([ARTIFACT, "write", "module-image", "-T", kind, "-n", title, "-t", "ivx-emu", "-o", f"{d}.mender", *(["-k", self.out / f"{key}.key"] if key else []),
+                        *(x for f in files for x in ("-f", d / f))], check=True, capture_output=True)
+
+    def artifact(self, file, name, version, *rpms, key="release", title=None, kind="ivx-plugin", edit=str, more={}):
+        text = f"plugin {name} {version}\n"
+        for f in rpms:
+            is_ = subprocess.run(["rpm", "-qp", "--qf", "%{NAME} %{VERSION}-%{RELEASE}", f], check=True, capture_output=True, text=True).stdout
+            text += f"package {is_} {hashlib.sha256(f.read_bytes()).hexdigest()} {f.name}\n"
+        self.write(file, key, title or f"ivx-plugin-{name}-{version}", kind, {"bundle": edit(text), **{f.name: f.read_bytes() for f in rpms}, **more})
+
     def bundle(self, name, *parts, theia="0.3.3", qt="6.12.0", start=None, gone=()):
         """start: a partial one, from that bundle; what it is as a whole is kept beside it, for a car to have and for the next to start from."""
         if start:
@@ -265,6 +333,7 @@ class Car:
         (at / "group").write_text("root:x:0:\ntheia:x:0:\n")
         (at / "share-ivx/vehicle-domains").write_text(DOMAINS)
         shutil.copy(shop.out / "key", at / "kuksa/jwt.key")
+        shutil.copytree(shop.out / "trust", at / "trust")
         (at / "var/lib/mender").mkdir(parents=True)
         (at / "var/lib/mender/device_type").write_text("device_type=ivx-emu\n")
         (at / "libexec/ivx/ivx-target-apply").write_text(APPLY)
@@ -287,7 +356,7 @@ class Car:
                             "--symlink", "usr/sbin", "/sbin", "--ro-bind", "/etc/alternatives", "/etc/alternatives",
                             "--bind", f"{a}/libexec", "/usr/libexec", "--bind", f"{a}/share-ivx", "/usr/share/ivx", "--bind", f"{a}/theia", "/usr/lib/theia",
                             "--bind", f"{a}/system", "/usr/lib/systemd/system", "--bind", f"{a}/var", "/var", "--bind", f"{a}/etc", "/etc/ivx", "--ro-bind", f"{a}/kuksa", "/etc/kuksa-val", "--ro-bind", f"{a}/group", "/etc/group", "--ro-bind", str(self.shop.out), "/shop",
-                            "--ro-bind", f"{a}/bin", "/car", "--ro-bind", str(FILES), "/files", "--clearenv", "--setenv", "PATH", "/car:/usr/bin:/usr/sbin", "--setenv", "HOME", "/var/root",
+                            "--ro-bind", f"{a}/bin", "/car", "--ro-bind", ARTIFACT, "/tool/mender-artifact", "--ro-bind", f"{a}/trust", "/security-zone/trust/release", "--ro-bind", str(FILES), "/files", "--clearenv", "--setenv", "PATH", "/car:/tool:/usr/bin:/usr/sbin", "--setenv", "HOME", "/var/root",
                             "--setenv", "IVX_BUNDLE_WAIT_S", str(getattr(self, "wait", 2)), "--setenv", "IVX_BUNDLE_STABLE_S", "0", "--setenv", "IVX_BUNDLE_PARKED_S", "3", "sh", "-c", command],
                            capture_output=True, text=True, timeout=60)
         self.said += f"$ {command}\n{r.stdout}{''.join(x + chr(10) for x in r.stderr.splitlines() if 'Alien' not in x and 'you know what' not in x)}-> {r.returncode}\n"
@@ -300,6 +369,14 @@ class Car:
         """What Mender does with a deployment. cut: the name of the place where the power goes. True: installed and committed."""
         self.sh(f"rm -rf /var/work; mkdir -p /var/work; cp -r /shop/bundles/{bundle} /var/work/files")
         return self.go_on(cut, commit)
+
+    def one(self, what, cut=None):
+        """ivx-bundle's own words, as ivx-plugind calls them: (0 or 1, stdout, the last line on stderr)"""
+        if cut:
+            self.sh(f"touch /var/play/cut-{cut}")
+        r = self.sh("ivx-bundle " + " ".join(f"/shop/single/{w[1:]}.mender" if w[0] == "@" else w for w in what.split()))
+        assert not cut or not (self.at / f"var/play/cut-{cut}").exists(), "the power did not go: that place was not passed"
+        return r.returncode, r.stdout, (r.stderr.splitlines() or [""])[-1].removeprefix("ivx-bundle: ")
 
     def go_on(self, cut=None, commit=True):
         if cut:
@@ -1038,14 +1115,170 @@ def config_other_target(car):
     assert car.has() == all_of("2") | {"ivx-config-other": "1"}, car.said
 
 
-CASES = {f.__name__: f for f in (keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
+# ---- one plugin alone
+
+def listing(car):
+    """the marketplace's listing: by either key, and nothing is kept"""
+    for f in ("list", "listspare"):
+        assert car.one("listing @" + f)[:2] == (0, '{"schema": 2, "number": 7}\n'), car.said
+    untouched(car)
+
+
+def listing_refused(car):
+    """a listing of a stranger, unsigned, of another name or kind, or of more than itself: not a byte of it is told"""
+    for f, why in {"liststranger": "not signed", "listunsigned": "not signed", "listcalled": "is called bundle", "listkind": "another kind", "listtwo": "no listing", "listother": "no listing",
+                   "chess1.1.0": "another kind", "nofile": "no such file"}.items():
+        code, out, said = car.one("listing @" + f)
+        assert code == 1 and out == "" and why in said, (f, code, out, said)
+    for k in ("release", "spare"):
+        (car.at / f"trust/{k}.pem").write_text("")
+    assert car.one("listing @list")[::2] == (1, "refused: it is not signed by this fleet's release key"), car.said
+    untouched(car)
+
+
+def plugin_alone(car):
+    """a new plugin, its next version, and out again; what else a person has stays"""
+    d = car.at / "var/lib/ivx/plugins/persona"
+    d.mkdir()
+    assert car.one("mine") == (0, "", "")
+    assert car.one("plugin @chess1.1.0")[0] == 0 and car.has() == all_of("1") | {"chess": "1.1.0"} and car.state() == (["b1+1", "b1"], False, ["b1", "b1+1"]), car.said
+    assert (car.at / "var/lib/ivx-plugin-state/chess").is_dir() and "--check ivx-plugin-chess" in (car.at / "var/play/tree").read_text()
+    assert car.one("mine")[1] == "added chess 1.1.0\n"
+    assert car.one("plugin @chess1.2.0")[0] == 0 and car.has()["chess"] == "1.2.0" and car.state() == (["b1+2", "b1+1"], False, ["b1+1", "b1+2"]), car.said
+    assert car.one("mine")[1] == "added chess 1.2.0\n" and car.station() == "one"
+    assert car.one("remove chess")[0] == 0 and car.has() == all_of("1") and car.one("mine")[1] == "", car.said
+    assert car.rights() == MADE and d.is_dir() and not (car.at / "share-ivx/plugins/chess").exists()
+    base = [x for x in (car.at / "var/lib/ivx/bundles/b1+3/bundle").read_text().splitlines() if x.startswith("base ")]
+    assert len(base) == 1 and base[0].startswith("base b1 "), base
+
+
+def plugin_of_bundle(car):
+    """one that the bundle brought: exchanged, taken out with its rights, and back"""
+    assert car.one("plugin @radio")[0] == 0 and car.has() == all_of("1") | {"radio": "1.1.0"} and car.one("mine")[1] == "changed radio 1.1.0\n", car.said
+    assert car.one("remove news")[0] == 0 and "news" not in car.has() and car.rights() == {}, car.rights()
+    assert car.one("mine")[1] == "changed radio 1.1.0\nremoved news 0\n", car.said       # the bundle's says no version here
+    assert car.one("plugin @news")[0] == 0 and car.rights() == MADE and car.one("mine")[1] == "changed radio 1.1.0\nchanged news 1.1.0\n", car.said
+
+
+def plugin_refused(car):
+    """what is not signed, not what it is called, not whole, not a plugin's alone, or not for this car: refused before anything is laid"""
+    for f, why in {"stranger": "not signed", "unsigned": "not signed", "spoiled": "not signed", "kind": "another kind", "called": "is called bundle-9", "title": "and has chess 1.1.0",
+                   "sum": "not whole", "line": "none of a plugin", "two": "none of a plugin", "more": "not those of its list", "liar": "another version of itself", "notits": "lib1 is not of the plugin",
+                   "cars": "not whole, or belong to the car", "wide": "not its own", "elsewhere": "do not go together", "list": "another kind", "nofile": "no such file"}.items():
+        code, _, said = car.one("plugin @" + f)
+        assert code == 1 and why in said, (f, code, said)
+        untouched(car)
+    assert not (car.at / "var/lib/ivx/bundles/.work").exists()
+
+
+def plugin_bad(car):
+    """one that does not run, and one that rpm cannot lay: the car is as it was, its older way back too"""
+    assert car.mender("2")
+    untouched_two = (["b2", "b1"], False, ["b1", "b2"])
+    code, _, said = car.one("plugin @bad2")
+    assert code == 1 and "does not run: the car is as it was" in said and car.has() == all_of("2") and car.state() == untouched_two, (said, car.state())
+    code, _, said = car.one("plugin @fails2")
+    assert code == 1 and "could not be laid: the car is as it was" in said and car.has() == all_of("2") and car.state() == untouched_two, (said, car.state())
+
+
+def plugin_cut(place):
+    def case(car):
+        """the power goes while a plugin is laid: the car has its bundle again, and takes the plugin the next time"""
+        car.one("plugin @chess1.1.0", cut=place)
+        assert car.module("resume") == 0 and car.has() == all_of("1") and car.state()[:2] == (["b1", "-"], False), car.said
+        assert car.one("plugin @chess1.1.0")[0] == 0 and car.has()["chess"] == "1.1.0", car.said
+    return case
+
+
+def plugin_driving(car):
+    """not while the car drives, and it does not wait for the car to stand"""
+    (car.at / "var/play/car").write_text("RUNNING\n")
+    asked = car.at / "var/play/asked"
+    for what in ("plugin @chess1.1.0", "remove radio"):
+        asked.write_text("")
+        assert car.one(what)[::2] == (1, "only while the car is parked") and asked.read_text() == "x\n", car.said
+    untouched(car)
+
+
+def plugin_busy(car):
+    """one at a time, a bundle among them; `mine` only reads"""
+    r = car.sh("flock /var/lib/ivx/bundles/.lock /usr/bin/sleep 3 & /usr/bin/sleep 0.5; ivx-bundle plugin /shop/single/chess1.1.0.mender; echo $?; ivx-bundle remove radio; echo $?; ivx-bundle mine; echo $?")
+    assert r.stdout.split() == ["1", "1", "0"] and r.stderr.count("an update is being laid") == 2, car.said
+    car.sh("echo 'b1 b2' > /var/lib/ivx/bundles/mark")
+    assert car.one("plugin @chess1.1.0")[::2] == (1, "an update is being laid") == car.one("remove radio")[::2]
+    (car.at / "var/lib/ivx/bundles/mark").unlink()
+    untouched(car)
+
+
+def plugin_waited_for(car):
+    """a bundle from the server waits until the plugin is laid"""
+    car.sh("rm -rf /var/work; mkdir -p /var/work; cp -r /shop/bundles/2 /var/work/files")
+    r = car.sh("(flock 8; /usr/bin/sleep 4; echo first) 8>/var/lib/ivx/bundles/.lock & /usr/bin/sleep 0.3; ivx-bundle ArtifactInstall /var/work")
+    assert r.returncode == 0 and "first" in r.stdout.split("it took")[0], car.said
+
+
+def server_writes_no_own(car):
+    """a bundle from a server that says what a person changed"""
+    car.sh("rm -rf /var/work; mkdir -p /var/work; cp -r /shop/bundles/2 /var/work/files; echo 'own added chess 1.1.0' >> /var/work/files/bundle")
+    assert not car.go_on() and "what only a car writes" in car.said, car.said
+    untouched(car)
+
+
+def remove_refused(car):
+    """what belongs to the car, what is not there, and no name"""
+    (car.at / "share-ivx/plugins/radio/plugin.yaml").open("a").write("removable: false\n")
+    for name, why in {"radio": "belongs to the car", "chess": "not in this car", "../radio": "no plugin's name", "''": "no plugin's name", "nina-car-core": "not in this car"}.items():
+        code, _, said = car.one("remove " + name)
+        assert code == 1 and why in said, (name, said)
+    untouched(car)
+
+
+def plugin_no_way_back(car):
+    """a car whose own bundle is not whole, or that has another package than its bundle"""
+    car.sh("rpm -U --nodeps --force /shop/one/rpms/noarch/ivx-plugin-radio-1.1.0-r0.noarch.rpm")
+    assert "another ivx-plugin-radio" in car.one("plugin @chess1.1.0")[2], car.said
+    car.sh("rm /var/lib/ivx/bundles/b1/ivx-plugin-news*")
+    assert "no bundle of its own" in car.one("plugin @chess1.1.0")[2], car.said
+    assert "chess" not in car.has() and car.state() == ONE
+
+
+CASES = {f.__name__: f for f in (listing, listing_refused, plugin_alone, plugin_of_bundle, plugin_refused, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
+CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("ivx-plugin-chess-1.1.0", "start")}
 CASES |= {"partial_cut_" + p.replace("-", "_").replace(".", "_"): partial_cut(p) for p in ("ivx-plugin-news-1.1", "start")}
 CASES |= {"nothing_cut_" + p.replace("-", "_"): nothing_cut(p) for p in ("ivx-system-ui-2", "ivx-plugin-maps-2", "start")}
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
+    ('[ -n "$ours" ] ||', "true ||", "plugin_refused"),
+    ('[ -n "$ours" ] ||', "true ||", "listing_refused"),
+    ("for one in release.pem spare.pem; do", "for one in release.pem; do", "listing"),
+    ('[ "$(printf \'%s\\n\' "$is" | sed -n \'s/^  - Type: //p\')" = "$2" ] ||', "true ||", "listing_refused"),
+    ('grep -q -x -E -e "$3" ||', "true ||", "listing_refused"),
+    ('[ "$(ls -A "$WORK/files")" = marketplace.json ] ||', "true ||", "listing_refused"),
+    ('[ "$title" = "ivx-plugin-$plugin-$version" ] ||', "true ||", "plugin_refused"),
+    ("[ \"$(grep -c '^plugin ' \"$NEW/bundle\")\" = 1 ] ||", "true ||", "plugin_refused"),
+    ('|| no "refused: its files are not those of its list"', "|| true", "plugin_refused"),
+    ('whole "$AT/.new" || no "refused: the plugin', 'true || no "refused: the plugin', "plugin_refused"),
+    ('[ "$(whose "$AT/.new" "$p")" = "$plugin" ] ||', "true ||", "plugin_refused"),
+    ('[ "$(version_of "$AT/.new" "$plugin")" = "$version" ] ||', "true ||", "plugin_refused"),
+    ('NEW="$AT/.new"\n    fits\n    PARKED', 'NEW="$AT/.new"\n    some=$(parts "$NEW" "$AT/$now" "$NEW")\n    PARKED', "plugin_refused"),
+    ("    PARKED=0 ", "    true ", "plugin_driving"),
+    ('parked || no "only', 'true || no "only', "plugin_driving"),
+    ('        back "$ran" "$made" || no "$1 $why, and the way', '        true || no "$1 $why, and the way', "plugin_bad"),
+    ('[ "${before:--}" = - ] ||', "true ||", "plugin_bad"),
+    ('if ! lay "$AT/$made" "$AT/$ran" "$AT/$made"; then', 'lay "$AT/$made" "$AT/$ran" "$AT/$made" || true; if false; then', "plugin_bad"),
+    ('alone -n ||', "true ||", "plugin_busy"),
+    ('[ ! -f "$AT/mark" ] || no "an update', 'true || no "an update', "plugin_busy"),
+    ('alone -w 900 ||', "true ||", "plugin_waited_for"),
+    ('|| no "refused: its list has what only a car writes"', "|| true", "server_writes_no_own"),
+    ("|| no \"refused: $plugin belongs to the car\"", "|| true", "remove_refused"),
+    ('[ -n "$(of_plugin "$AT/$now" "$plugin")" ] || no', 'true || no', "remove_refused"),
+    ('[ -z "$other" ] ||', "true ||", "plugin_no_way_back"),
+    ('! grep -q "^own added $plugin " "$AT/$now/bundle" || did=\n', "true\n", "plugin_alone"),
+    ('| grep -v "^own [a-z]* $1 "', "", "plugin_alone"),
+    ('elif [ -n "$(of_plugin "$AT/$now" "$plugin")" ] && !', "elif false && !", "plugin_of_bundle"),
     ('*"without a restart"* | *"was started again"*) bad="$bad $g (keeps falling)" ;;', '*"never so"*) ;;', "keeps_falling"),
     ('    config_fits "$NEW" || no "refused: its configuration is not for this unit"\n', "", "config_kind"),
     ('    [ "$kind" = "$mine" ] ||', "    true ||", "config_kind"),
