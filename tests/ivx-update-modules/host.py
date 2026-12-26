@@ -28,6 +28,8 @@ WIDER = "# more\ngroup:theia\nread:Vehicle.Speed read:Vehicle.Cabin.*\nactuate:V
 WRONG = {"others": "actuate:Vehicle.Cabin.Radio.A", "nobodys": "actuate:Vehicle.Cabin.Newspaper", "above": "actuate:Vehicle.Cabin.*", "place": "read:Vehicle.Place.Latitude",
          "aboveplace": "read:Vehicle.*", "hidden": "read:Vehicle.*.Latitude", "all": "read", "provides": "provide:Vehicle.Cabin.News.A", "quote": 'read:Vehicle.A","x":"', "nogroup": "group:others read:Vehicle.A", "empty": "# none"}
 
+FOLDER = ("/usr/lib/tmpfiles.d/ivx-plugin-maps.conf", "# maps\nd /var/lib/ivx-plugin-state 0755 root root -\nd /var/lib/ivx-plugin-state/maps 0750 theia theia -")
+
 PLAYED = {
     # A program says in its own file how it does: good, bad (does not run), flaps (another process at each look),
     # dark (no Home), dies (systemd starts it again and again), failed (systemd gave it up), late (up only after a few looks, and Theia's groups take long).
@@ -58,6 +60,10 @@ echo x >> /var/play/asked
 s=$(cat /var/play/car)
 [ "$s" != later ] || { [ $(wc -l < /var/play/asked) -gt 2 ] && s=PARKED; }
 [ "$s" = "$2" ]
+"""
+PLAYED["systemd-tmpfiles"] = """#!/bin/sh
+[ "$1" = --create ] && shift || exit 1
+for f in "$@"; do while read -r kind folder more; do [ "$kind" != d ] || mkdir -p "$folder"; done < /usr/lib/tmpfiles.d/$f || exit 1; done
 """
 PLAYED["sleep"] = "#!/bin/sh\nexec /usr/bin/sleep 0.2\n"
 CUT = "if [ -e /var/play/%s ]; then rm /var/play/%s; kill -9 -1; fi"
@@ -112,8 +118,8 @@ class Shop:
                 jobs["radio" + v] = pool.submit(plugin, out, "radio", v, radio)
                 jobs["set" + v] = pool.submit(package, out, "ivx-plugin-radio-set", v, "good", "ivx-plugin-radio", [("/etc/ivx/vehicle/radio-set.scope", "group:theia\nactuate:Vehicle.Cabin.Radio.A")])
                 jobs["news" + v] = pool.submit(plugin, out, "news", v, "good", ("/etc/ivx/vehicle/news.scope", RIGHTS.replace(" ", "\n")))
-            jobs["maps3"] = pool.submit(plugin, out, "maps", "3")
-            jobs["maps2"] = pool.submit(plugin, out, "maps", "2")
+            jobs["maps3"] = pool.submit(plugin, out, "maps", "3", "good", FOLDER)
+            jobs["maps2"] = pool.submit(plugin, out, "maps", "2", "good", FOLDER)
             for k, scope in {"wider": WIDER, **WRONG}.items():
                 jobs["news" + k] = pool.submit(plugin, out / k, "news", "2", "good", ("/etc/ivx/vehicle/news.scope", scope))
             jobs["domains"] = pool.submit(package, out, "ivx-vehicle-domains", "2", "good", "", [("/usr/share/ivx/vehicle-domains", DOMAINS + "sets Vehicle.Cabin.Newspaper news")])
@@ -130,6 +136,7 @@ class Shop:
         self.bundle("less", "ui2", "core2", "news2")
         self.bundle("lessbad", "ui4", "core4", "news4")
         self.bundle("alone", "ui2")
+        self.bundle("bare", "ui1")
         self.bundle("mixed", "ui2", "core2", "radio1", "news2")
         for k in ("wider", *WRONG):
             self.bundle(k, "ui2", "core2", "radio2", "news" + k)
@@ -288,6 +295,17 @@ def good(car):
     assert "--check ivx-plugin-radio" in (car.at / "var/play/tree").read_text()
     assert car.mender("more") and car.has() == all_of("2", "maps") and car.state() == (["bmore", "b2"], False, ["b2", "bmore"]), car.state()
     assert car.station() == "one"
+
+
+def bare(car):
+    """a car that has the shell alone gets her and the plugins, with their rights and folders; a bad one leaves it as bare as it was"""
+    car.sh("rpm -e ivx-plugin-radio ivx-plugin-news nina-car-core; cd /var/lib/ivx/bundles; rm -rf b1 /var/lib/ivx-plugin-state /etc/ivx/vehicle/*; "
+           "cp -r /shop/bundles/bare bbare; printf 'current bbare\\nformer -\\n' > state")
+    kept, own = car.at / "var/lib/ivx-plugin-state/maps", {"ivx-system-ui": "1"}
+    assert car.has() == own and not kept.exists()
+    assert not car.mender("3") and car.has() == own and car.rights() == {} and car.state() == (["bbare", "-"], False, ["bbare"]), car.state()
+    assert car.mender("more") and car.has() == all_of("2", "maps") and car.rights() == MADE and kept.is_dir(), car.rights()
+    assert car.state() == (["bmore", "bbare"], False, ["bbare", "bmore"]), car.state()
 
 
 def older(car):
@@ -550,12 +568,13 @@ def cut_in_commit(car):
     assert car.module("resume") == 0 and car.has() == all_of("2") and car.state()[:2] == (["b2", "b1"], False)
 
 
-CASES = {f.__name__: f for f in (good, older, lacks, lacks_back, not_parked, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (good, bare, older, lacks, lacks_back, not_parked, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
+    ('    [ -z "$folders" ] || systemd-tmpfiles --create $folders || return 1\n', "", "bare"),
     ('|| of=$(plugins_of "$1" "$one")', "|| true", "set_package"),
     ('[ "$one" != "$2" ]; then\n        file=$(sed -n "s/^package $2 [^ ]* [^ ]* //p" "$1/bundle")\n        !', '[ "$one" != "$2" ]; then\n        false &&', "set_package"),
     ("own=$(sed -n 's/^package ivx-vehicle-domains", "own=$(sed -n 's/^none", "new_domain"),

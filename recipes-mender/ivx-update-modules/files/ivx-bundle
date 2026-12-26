@@ -194,6 +194,9 @@ lay() {
     fi
     (cd "$1" && rpm -U --oldpackage --replacepkgs --replacefiles ./*.rpm) || return 1
     tokens "$1" "${2:-}" || return 1
+    # The folders that a plugin asks for: systemd makes them at the car's start, and a plugin that is new here starts before that.
+    folders=$( (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^/usr/lib/tmpfiles[.]d/\([^/]*[.]conf\)$,\1,p' | sort -u)
+    [ -z "$folders" ] || systemd-tmpfiles --create $folders || return 1
     sync
 }
 
