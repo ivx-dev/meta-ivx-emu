@@ -728,8 +728,9 @@ ArtifactRollback)
     ;;
 
 Cleanup)
-    [ ! -f "$AT/mark" ] || exit 0
     [ -d "$AT" ] || exit 0
+    alone -n || exit 0                          # a plugin is being laid: it clears up after itself
+    [ ! -f "$AT/mark" ] || exit 0
     clean
     ;;
 

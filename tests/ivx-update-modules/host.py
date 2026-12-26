@@ -1217,6 +1217,14 @@ def plugin_waited_for(car):
     assert r.returncode == 0 and "first" in r.stdout.split("it took")[0], car.said
 
 
+def plugin_cleanup(car):
+    """the end of an update clears nothing away that a plugin is being put together from; without one it does"""
+    r = car.sh("mkdir -p /var/work /var/lib/ivx/bundles/.new; (flock 8; /usr/bin/sleep 2) 8>/var/lib/ivx/bundles/.lock & /usr/bin/sleep 0.5; ivx-bundle Cleanup /var/work; echo $?;"
+               " test -d /var/lib/ivx/bundles/.new; echo $?; wait; ivx-bundle Cleanup /var/work; test -d /var/lib/ivx/bundles/.new; echo $?")
+    assert r.stdout.split() == ["0", "0", "1"], car.said
+    untouched(car)
+
+
 def server_writes_no_own(car):
     """a bundle from a server that says what a person changed"""
     car.sh("rm -rf /var/work; mkdir -p /var/work; cp -r /shop/bundles/2 /var/work/files; echo 'own added chess 1.1.0' >> /var/work/files/bundle")
@@ -1242,7 +1250,7 @@ def plugin_no_way_back(car):
     assert "chess" not in car.has() and car.state() == ONE
 
 
-CASES = {f.__name__: f for f in (listing, listing_refused, plugin_alone, plugin_of_bundle, plugin_refused, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (listing, listing_refused, plugin_alone, plugin_of_bundle, plugin_refused, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("ivx-plugin-chess-1.1.0", "start")}
@@ -1269,9 +1277,10 @@ CONTROLS = [
     ('        back "$ran" "$made" || no "$1 $why, and the way', '        true || no "$1 $why, and the way', "plugin_bad"),
     ('[ "${before:--}" = - ] ||', "true ||", "plugin_bad"),
     ('if ! lay "$AT/$made" "$AT/$ran" "$AT/$made"; then', 'lay "$AT/$made" "$AT/$ran" "$AT/$made" || true; if false; then', "plugin_bad"),
-    ('alone -n ||', "true ||", "plugin_busy"),
+    ('alone -n || no', "true || no", "plugin_busy"),
     ('[ ! -f "$AT/mark" ] || no "an update', 'true || no "an update', "plugin_busy"),
     ('alone -w 900 ||', "true ||", "plugin_waited_for"),
+    ('alone -n || exit 0', "true", "plugin_cleanup"),
     ('|| no "refused: its list has what only a car writes"', "|| true", "server_writes_no_own"),
     ("|| no \"refused: $plugin belongs to the car\"", "|| true", "remove_refused"),
     ('[ -n "$(of_plugin "$AT/$now" "$plugin")" ] || no', 'true || no', "remove_refused"),
