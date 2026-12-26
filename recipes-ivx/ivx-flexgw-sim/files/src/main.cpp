@@ -39,8 +39,9 @@
 //     {"op":"feed","on":false,"period_ms":100}             -> gateway loss (nothing is published) / resume
 //     {"op":"catalog","kind":"dbc"} / {"op":"set","values":{"PT_VehicleSpeed":50}} / {"op":"raw","id":1,"data":"00"}
 // Unsolicited: {"op":"state",...} once a second, {"op":"actuate","values":{...}} on every
-// actuation request, {"op":"hello"} when a link opens. What was set is published again every
-// period, as a gateway repeats its frames, until it is released.
+// actuation request, {"op":"hello"} when a link opens. What is set is published at once, and all
+// that is set again every few seconds (--repeat-ms), until it is released: each update wakes every reader, and a car
+// that stands still has nothing new to say.
 #include <fcntl.h>
 #include <getopt.h>
 #include <netdb.h>
@@ -90,8 +91,8 @@ void merge(Json::Value& into, const Json::Value& from) {
 
 class Gateway {
 public:
-    Gateway(Broker& broker, std::unique_ptr<CanRoute> can, int period_ms, bool actuators)
-        : broker(broker), can(std::move(can)), actuation(broker, events, actuators), period(period_ms) {}
+    Gateway(Broker& broker, std::unique_ptr<CanRoute> can, int period_ms, int repeat_ms, bool actuators)
+        : broker(broker), can(std::move(can)), actuation(broker, events, actuators), period(period_ms), repeat(repeat_ms) {}
 
     void start(const Json::Value& values) { start_ = values; }  // set by themselves once the Databroker is there
     Json::Value handle(const Json::Value& req);
@@ -104,19 +105,21 @@ public:
     Events events;
     std::unique_ptr<CanRoute> can;
     Actuation actuation;
-    std::chrono::milliseconds period;
+    std::chrono::milliseconds period, repeat;
 
 private:
     Json::Value publish(const Json::Value& values);  // {path: error} for what the Databroker refused
     Json::Value vss(const Json::Value& values, int term_ms = 0);
     void expire();
     Json::Value catalog();
+    void again();
     void follow(const Json::Value& moved);   // the car's own word for it from now on
     bool echo_ = true, feed_ = true;
     Moving moving_;
-    Clock::time_point moved_ = Clock::now();
+    Clock::time_point moved_ = Clock::now(), all_{};  // all_: when all values were published last
+    std::weak_ptr<const Connection> told_;            // and to which Databroker
     Json::Value start_{Json::objectValue};
-    Json::Value active_{Json::objectValue};   // path -> value: published every period until released
+    Json::Value active_{Json::objectValue};   // path -> value: published when it changes, and all of them every `repeat` until released
     std::map<std::string, Clock::time_point> terms_;  // of those that are released by themselves
     Json::Value targets_{Json::objectValue};  // actuator -> the last requested value
     Json::UInt64 published_ = 0, errors_ = 0;
@@ -252,9 +255,20 @@ void Gateway::expire() {
     if (over) log("nobody set " + std::to_string(over) + " values again within their term: released");  // no value here: it may be a place
 }
 
+// Whoever sets or moves a value publishes it at once. All of them again only now and then: every update wakes every reader. A
+// Databroker that is new, or was away, has none of them.
+void Gateway::again() {
+    const auto now = Clock::now();
+    if (active_.empty() || (now - all_ < repeat && broker.now() && broker.now() == told_.lock())) return;
+    publish(active_);
+    told_ = broker.now();
+    all_ = now;
+}
+
 void Gateway::cycle() {
     expire();
     if (!feed_) {
+        told_.reset();  // all of them as soon as it is on
         moved_ = Clock::now();
         return;
     }
@@ -268,7 +282,7 @@ void Gateway::cycle() {
             start_ = Json::Value(Json::objectValue);
         }
     }
-    if (!active_.empty()) publish(active_);
+    again();
     if (can) can->cycle();
 }
 
@@ -283,6 +297,7 @@ Json::Value Gateway::state() const {
     b["sha256"] = c->sha;
     out["feed"] = feed_;
     out["period_ms"] = Json::Int64(period.count());
+    out["repeat_ms"] = Json::Int64(repeat.count());
     out["published"] = published_;
     out["errors"] = errors_;
     out["last_error"] = last_error_;
@@ -482,7 +497,7 @@ int listen_on(const std::string& where) {
 struct Options {
     std::string port = PORT, listen, broker = "127.0.0.1:55555", ca = "/etc/kuksa-val/CA.pem", server_name = "localhost",
                 token = "/etc/ivx/vehicle/ivx-flexgw-sim.token", dbc = "/usr/share/dbc/agl-vcar.dbc", can = "can0", start;
-    int period_ms = 100;
+    int period_ms = 100, repeat_ms = 3000;
     bool no_actuators = false, request = false, watch = false;
 };
 
@@ -498,7 +513,8 @@ void usage(FILE* to) {
           "  --token FILE        the token to show it\n"
           "  --dbc FILE          the CAN route's DBC ('' for none)\n"
           "  --can INTERFACE     the CAN route's interface (can0)\n"
-          "  --period-ms N       how often values are published again (100)\n"
+          "  --period-ms N       the beat of what moves and of the CAN frames (100)\n"
+          "  --repeat-ms N       how often all values are published again; what changes, at once (3000)\n"
           "  --start FILE        values to publish from the start, {\"PATH\": VALUE}, until others are set or released\n"
           "  --no-actuators      do not provide the free actuators\n", to);
 }
@@ -507,7 +523,7 @@ Options options(int argc, char** argv) {
     Options o;
     const option names[] = {{"port", 1, nullptr, 'p'}, {"listen", 1, nullptr, 'l'}, {"broker", 1, nullptr, 'b'},
                             {"ca", 1, nullptr, 'c'}, {"server-name", 1, nullptr, 's'}, {"token", 1, nullptr, 't'},
-                            {"dbc", 1, nullptr, 'd'}, {"can", 1, nullptr, 'n'}, {"period-ms", 1, nullptr, 'm'},
+                            {"dbc", 1, nullptr, 'd'}, {"can", 1, nullptr, 'n'}, {"period-ms", 1, nullptr, 'm'}, {"repeat-ms", 1, nullptr, 'e'},
                             {"start", 1, nullptr, 'v'}, {"no-actuators", 0, nullptr, 'x'}, {"request", 0, nullptr, 'r'}, {"watch", 0, nullptr, 'w'}, {"help", 0, nullptr, 'h'}, {}};
     for (int c; (c = getopt_long(argc, argv, "h", names, nullptr)) != -1;) {
         switch (c) {
@@ -520,6 +536,7 @@ Options options(int argc, char** argv) {
             case 'd': o.dbc = optarg; break;
             case 'n': o.can = optarg; break;
             case 'm': o.period_ms = atoi(optarg); break;
+            case 'e': o.repeat_ms = atoi(optarg); break;
             case 'v': o.start = optarg; break;
             case 'x': o.no_actuators = true; break;
             case 'r': o.request = true; break;
@@ -528,7 +545,7 @@ Options options(int argc, char** argv) {
             default: usage(stderr); exit(2);
         }
     }
-    if (o.period_ms <= 0 || (o.watch ? argc == optind : argc - optind != (o.request ? 3 : 0))) usage(stderr), exit(2);
+    if (o.period_ms <= 0 || o.repeat_ms <= 0 || (o.watch ? argc == optind : argc - optind != (o.request ? 3 : 0))) usage(stderr), exit(2);
     return o;
 }
 
@@ -545,7 +562,7 @@ int run(const Options& o) {
     }
     int server = o.listen.empty() ? -1 : listen_on(o.listen);
     // The threads below never end; what they use must outlive the process's exit handlers.
-    auto& gw = *new Gateway(broker, std::move(can), o.period_ms, !o.no_actuators);
+    auto& gw = *new Gateway(broker, std::move(can), o.period_ms, o.repeat_ms, !o.no_actuators);
     if (!o.start.empty()) {
         std::string text;
         Json::Value values;

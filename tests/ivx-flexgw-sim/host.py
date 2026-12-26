@@ -18,6 +18,7 @@ import grpc
 from kuksa.val.v2 import types_pb2, val_pb2, val_pb2_grpc
 
 GATEWAY, BROKER, VSS = sys.argv[1:]
+REPEAT = 3  # seconds: its own default
 AT = "Vehicle.CurrentLocation."
 START = Path(__file__).parents[2] / "recipes-ivx/ivx-flexgw-sim/files/flexgw-start.json"
 
@@ -122,13 +123,10 @@ def run(link, broker_port):
     while time.monotonic() - begin < 2.5:  # set again and again: it outlives its term
         link.ask(op="vss", values={p: 5 for p in paths}, term_ms=1000)
         time.sleep(0.3)
-    a = times(paths)
-    time.sleep(0.3)
-    assert times(paths) != a
+    assert all(p in link.ask(op="get")["vss"] for p in paths)
     assert wait(lambda: not any(p in link.ask(op="get")["vss"] for p in paths), 2)
     a, c = times(paths), times(["Vehicle.Cabin.HVAC.AmbientAirTemperature"])
-    time.sleep(0.5)
-    assert times(paths) == a and times(["Vehicle.Cabin.HVAC.AmbientAirTemperature"]) != c
+    assert wait(lambda: times(["Vehicle.Cabin.HVAC.AmbientAirTemperature"]) != c, REPEAT + 1) and times(paths) == a
     print("PASS a value with a term is released when nobody sets it again; one without stays")
 
     link.ask(op="vss", values={paths[2]: 7}, term_ms=300)
@@ -189,15 +187,83 @@ def moves(link, broker_port):
     print("PASS what does not move is so at once")
 
 
+def quiet(link, broker_port, broker):
+    """A car that stands still: nothing between the repeats; what changes, at once; and all of it for who comes late."""
+    start = json.loads(START.read_text())
+    assert wait(lambda: set(start) <= set(link.ask(op="get")["vss"]))
+    paths, got = sorted(start), []
+
+    def listen():
+        try:
+            for r in stub().Subscribe(val_pb2.SubscribeRequest(signal_paths=paths)):
+                got.append((time.monotonic(), set(r.entries)))
+        except grpc.RpcError:
+            pass
+
+    def stub():
+        return val_pb2_grpc.VALStub(grpc.insecure_channel(f"127.0.0.1:{broker_port}"))
+
+    def there():
+        try:
+            points = stub().GetValues(val_pb2.GetValuesRequest(signal_ids=[types_pb2.SignalID(path=p) for p in paths])).data_points
+            return len(points) == len(paths) and all(d.HasField("value") for d in points)
+        except grpc.RpcError:
+            return False
+
+    assert wait(there, 1), "a client that comes late misses a value"
+    threading.Thread(target=listen, daemon=True).start()
+    assert wait(lambda: got, 2)
+    time.sleep(0.3)
+    got.clear()
+    time.sleep(2 * REPEAT + 1)
+    # What the car is (its brand, the driver's side) the Databroker keeps, and tells its readers only when it changes.
+    fixed = {l["path"] for l in link.ask(op="catalog")["leaves"] if l["type"] == "attribute"}
+    said = {p: sum(p in s for _, s in got) for p in paths if p not in fixed}
+    assert set(said.values()) <= {2, 3}, (len(got), {p: n for p, n in said.items() if n not in (2, 3)})
+    print(f"PASS standing still, each of {len(said)} values is said {min(said.values())} to {max(said.values())} times in {2 * REPEAT + 1} s")
+
+    air = "Vehicle.Cabin.HVAC.AmbientAirTemperature"
+    late = []
+    for n in range(20):
+        got.clear()
+        begin = time.monotonic()
+        link.ask(op="vss", values={air: 15 + n / 2})
+        assert wait(lambda: any(air in s for _, s in got), 1), "a change is not told"
+        late.append(next(t for t, s in got if air in s) - begin)
+        time.sleep(0.03)
+    assert max(late) < 0.1, max(late)
+    print(f"PASS a change is told at once: 20 of them, the slowest after {max(late) * 1000:.0f} ms")
+
+    link.ask(op="feed", on=False)
+    time.sleep(0.4)
+    got.clear()
+    time.sleep(REPEAT + 0.5)
+    assert not got, "the feed is off and something is said"
+    link.ask(op="feed", on=True)
+    assert wait(lambda: set(said) <= set().union(*[s for _, s in got]), 1)
+    print("PASS nothing while the feed is off, and all of it within a second when it is on again")
+
+    broker("again")
+    assert wait(there, REPEAT + 5), "a new Databroker does not get the values"
+    print("PASS a Databroker that was started anew has all values")
+
+
 def between(what, guard, token, *more):
     broker_port, port = free(), free()
     children = []
+
+    def broker(again=""):
+        if again:
+            children[0].kill()
+            children[0].wait()
+        child = subprocess.Popen([BROKER, "--address", "127.0.0.1", "--port", str(broker_port), "--vss", VSS, "--insecure", *guard],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        children[:1] = [child]
     try:
-        children.append(subprocess.Popen([BROKER, "--address", "127.0.0.1", "--port", str(broker_port), "--vss", VSS, "--insecure", *guard],
-                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        broker()
         children.append(subprocess.Popen([GATEWAY, "--port", "", "--listen", f"127.0.0.1:{port}", "--broker", f"127.0.0.1:{broker_port}",
                                           "--ca", "", "--dbc", "", "--token", token, *(more or ["--no-actuators"])]))
-        what(Link(port), broker_port)
+        what(Link(port), broker_port, *([broker] if what is quiet else []))
     finally:
         for c in children:
             c.kill()
@@ -205,6 +271,7 @@ def between(what, guard, token, *more):
 
 between(run, ["--disable-authorization"], "/dev/null")
 between(moves, ["--disable-authorization"], "/dev/null", "--start", str(START))
+between(quiet, ["--disable-authorization"], "/dev/null", "--start", str(START), "--no-actuators")
 with tempfile.TemporaryDirectory() as folder:
     token(folder)
     between(refused, ["--jwt-public-key", f"{folder}/key.pub"], f"{folder}/token")
