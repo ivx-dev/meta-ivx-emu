@@ -102,7 +102,15 @@ def main():
                 check(f"refused, nothing changed: {what}", done.returncode == 2 and open_login() and "ivx_closed" not in rules(),
                       done.stderr)
 
-            # --- closed
+            # --- the unit's host key: the zone's copy must be the key that answers
+            sh("docker", "exec", unit, "sh", "-c", "mkdir -p /security-zone/certs && ssh-keygen -q -t ed25519 -N '' -f /tmp/other "
+               "&& cp /tmp/other.pub /security-zone/certs/ssh_host_ed25519_key.pub")
+            done = close()
+            check("a unit that answers with another host key than its zone's: refused, nothing changed",
+                  done.returncode == 1 and "another host key" in done.stderr and open_login() and "ivx_closed" not in rules(), done.stderr)
+            sh("docker", "exec", unit, "cp", "/etc/ssh/ssh_host_ed25519_key.pub", "/security-zone/certs/ssh_host_ed25519_key.pub")
+
+            # --- closed (the zone's host key is the one that answers)
             done = close()
             check("the script closes the unit and says so", done.returncode == 0 and "closed" in done.stdout, done.stdout + done.stderr)
             check("the open login is refused", not open_login())

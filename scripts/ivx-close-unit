@@ -14,6 +14,9 @@
 # proof; KEY enters, and a shell certificate of the fleet's shell CA, when the zone's trust/ has one.
 # The way back is tried before anything is left closed: the unit undoes the closing by itself after two minutes unless
 # this script has entered again with KEY and said so. Only public things are carried to the unit.
+# The unit's host key: the one its first answer shows (and, when the unit has a security zone, the same as the zone's
+# certs/ssh_host_ed25519_key.pub, read over that first login) is the only one this run accepts afterwards; whoever
+# else answers at the address later gets no command and cannot fake "closed".
 set -eu
 export LC_ALL=C          # what the client passes on to the unit
 PORT=22
@@ -35,7 +38,13 @@ TARGET=$1
 grep -qE '^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/=]+( |$)' "$KEY" && [ "$(wc -l < "$KEY")" -le 1 ] \
     || { echo "ivx-close-unit: $KEY is no single public key" >&2; exit 2; }
 grep -q PRIVATE "$KEY" && { echo "ivx-close-unit: $KEY holds a private key" >&2; exit 2; }
-O="-q -p $PORT -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o BatchMode=yes"
+KNOWN=$(mktemp)
+trap 'rm -f "$KNOWN"' EXIT
+# the first answer's host key is kept (accept-new); from then on only it (yes)
+O="-q -p $PORT -o UserKnownHostsFile=$KNOWN -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519 -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o BatchMode=yes"
+pin() { O=$(printf '%s' "$O" | sed 's/StrictHostKeyChecking=accept-new/StrictHostKeyChecking=yes/'); }
+HOST=${TARGET#*@}
+[ "$PORT" = 22 ] || HOST="[$HOST]:$PORT"
 open_login() { ssh $O -o PubkeyAuthentication=no -o PreferredAuthentications=none,password "$TARGET" "$@"; }
 with_key() { ssh $O -o IdentitiesOnly=yes -o IdentityAgent=none -i "${KEY%.pub}" "$TARGET" "$@"; }
 # the shell server may be restarting for a moment after a change: a few tries, ten seconds in all
@@ -49,6 +58,7 @@ systemctl try-reload-or-restart ssh.service sshd.service 2>/dev/null || true
 rm -f /etc/ivx/ivx-closed-undo.sh /run/ivx-closed.ok'
 
 if [ -n "$UNDO" ]; then
+    again with_key true && pin || { echo "ivx-close-unit: KEY does not enter: the way back is the unit's console" >&2; exit 1; }
     again with_key "$UNDO_SH" || { echo "ivx-close-unit: KEY does not enter: the way back is the unit's console" >&2; exit 1; }
     again open_login true && echo "ivx-close-unit: the unit is open again" || { echo "ivx-close-unit: undone, but the open login does not answer" >&2; exit 1; }
     exit 0
@@ -61,6 +71,12 @@ case "$FROM" in
 esac
 echo "$FROM" | grep -qE '^[0-9a-fA-F:.]+/[0-9]{1,3}$' || { echo "ivx-close-unit: $FROM is no network" >&2; exit 2; }
 open_login true || { echo "ivx-close-unit: the open login does not answer: is the unit closed already?" >&2; exit 1; }
+pin
+ZONE_KEY=$(open_login 'cat /security-zone/certs/ssh_host_ed25519_key.pub 2>/dev/null || true' | cut -d' ' -f1-2)
+if [ -n "$ZONE_KEY" ]; then
+    SEEN=$(ssh-keygen -F "$HOST" -f "$KNOWN" | grep -v '^#' | cut -d' ' -f2-3)
+    [ "$SEEN" = "$ZONE_KEY" ] || { echo "ivx-close-unit: the unit answers with another host key than its zone's: nothing is changed" >&2; exit 1; }
+fi
 
 PUB=$(cut -d' ' -f1-2 "$KEY")      # without its comment, which is free text
 open_login "set -eu
