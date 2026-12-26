@@ -46,7 +46,7 @@ def make(rpm, out, release, requires=(), replace=()):
             if text != "(none)":
                 spec += [f"%{part}", text.replace("%", "%%")]
         (t / "x.spec").write_text("\n".join([*spec, "%files", *files]) + "\n")
-        r = subprocess.run(["rpmbuild", "-bb", "--quiet", "--target", "noarch" if arch == "noarch" else "x86_64", "--define", f"_topdir {t}/b",
+        r = subprocess.run(["rpmbuild", "-bb", "--quiet", "--target", arch, "--define", f"_topdir {t}/b",
                             "--define", f"_rpmdir {t}/out", "--define", "_rpmfilename %{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm",
                             "--define", "__os_install_post %{nil}", "--define", "debug_package %{nil}", "--define", "_build_id_links none",
                             "--define", "_binary_payload w6.gzdio", str(t / "x.spec")], capture_output=True, text=True)
