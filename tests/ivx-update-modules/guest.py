@@ -85,6 +85,8 @@ class Bundles:
             args += ["-f", f"/out/{name}/{f.name}"]
         subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{self.out}:/out", "--entrypoint",
                         "mender-artifact", TOOL, *args], check=True, capture_output=True)
+        if sign := os.environ.get("IVX_SIGN_BUNDLE"):                # a unit with the security zone takes none that the fleet has not signed
+            subprocess.run([sign, str(self.out / f"{name}.mender")], check=True, capture_output=True)
         return self.out / f"{name}.mender"
 
 
