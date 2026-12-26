@@ -341,9 +341,13 @@ units() { live_files "$1" | sed -n 's,^.*/systemd/system/\([^/@]*[.]service\)$,\
 all_units() { live_files "$1" | sed -n 's,^.*/systemd/system/\([^/@]*[.]\(service\|path\|socket\|timer\)\)$,\1,p' | sort -u; }
 groups() { (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^/usr/lib/theia/tree[.]d/\([^/]*\)[.]json$,\1,p' | sort -u; }
 
+# The settings that the sound server reads as it starts, as one number.
+sound() { find /etc/pipewire /etc/wireplumber /usr/share/pipewire /usr/share/wireplumber -type f -exec sha256sum {} + 2>/dev/null | sort | sha256sum; }
+
 # The packages of $1 in one transaction, all or those that changed ($3, see `parts`); what only $2 has is taken out first, for it
 # asks for that build of the others.
 lay() {
+    sound_was=$(sound)
     rpm -qa >/dev/null 2>&1 || rpm --rebuilddb || return 1
     if [ -f "$2/bundle" ]; then
         # A unit whose package goes would run on until the car starts anew: the packages' scripts are not let stop it (below).
@@ -369,9 +373,9 @@ lay() {
 runs() {
     systemctl daemon-reload
     if [ ! -f "$1/bundle" ]; then theia-tree reload; return; fi         # nothing: nothing to start
-    # What the packages' scripts were not let do (see `lay`): the sound server reads its settings anew, and what waits for a file, a
-    # socket or a time does so.
-    ! files_in "$1" | grep -q -E ' (/etc|/usr/share)/(pipewire|wireplumber)/.' || systemctl try-restart pipewire.service || true
+    # What the packages' scripts were not let do (see `lay`): the sound server reads its settings anew, if they are others now (all
+    # sound breaks off with it), and what waits for a file, a socket or a time does so.
+    [ "${sound_was:-}" = "$(sound)" ] || systemctl try-restart pipewire.service || true
     if files_in "$1" | grep -q '/udev/rules[.]d/.'; then            # the devices were there before the rules
         { udevadm control --reload && udevadm trigger --action=add && udevadm settle -t 20; } || true
     fi

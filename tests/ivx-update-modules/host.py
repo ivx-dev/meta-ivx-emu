@@ -425,7 +425,7 @@ class Car:
 
     def __init__(self, shop, module, at, own_bundle=True):
         self.shop, self.at, self.said = shop, at, ""
-        for d in ("libexec/ivx", "share-ivx/plugins", "theia/tree.d", "system", "var/play", "var/lib/ivx/bundles", "var/lib/ivx/plugins",
+        for d in ("libexec/ivx", "share-ivx/plugins", "sound", "theia/tree.d", "system", "var/play", "var/lib/ivx/bundles", "var/lib/ivx/plugins",
                   "var/lib/ivx-plugin-state/radio", "var/root", "bin", "etc/vehicle", "kuksa"):
             (at / d).mkdir(parents=True)
         for name, text in {**PLAYED, "ivx-bundle": module}.items():
@@ -457,7 +457,7 @@ class Car:
                             "--ro-bind", "/usr/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "--ro-bind", "/usr/lib64", "/usr/lib64",
                             "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
                             "--symlink", "usr/sbin", "/sbin", "--ro-bind", "/etc/alternatives", "/etc/alternatives",
-                            "--bind", f"{a}/libexec", "/usr/libexec", "--bind", f"{a}/share-ivx", "/usr/share/ivx", "--bind", f"{a}/theia", "/usr/lib/theia",
+                            "--bind", f"{a}/libexec", "/usr/libexec", "--bind", f"{a}/share-ivx", "/usr/share/ivx", "--bind", f"{a}/sound", "/usr/share/wireplumber", "--bind", f"{a}/theia", "/usr/lib/theia",
                             "--bind", f"{a}/system", "/usr/lib/systemd/system", "--bind", f"{a}/var", "/var", "--bind", f"{a}/etc", "/etc/ivx", "--ro-bind", f"{a}/kuksa", "/etc/kuksa-val", "--ro-bind", f"{a}/group", "/etc/group", "--ro-bind", str(self.shop.out), "/shop",
                             "--ro-bind", f"{a}/bin", "/car", "--ro-bind", ARTIFACT, "/tool/mender-artifact", "--ro-bind", f"{a}/trust", "/security-zone/trust/release", "--ro-bind", str(FILES), "/files", "--clearenv", "--setenv", "PATH", "/car:/tool:/usr/bin:/usr/sbin", "--setenv", "HOME", "/var/root",
                             "--setenv", "IVX_BUNDLE_WAIT_S", str(getattr(self, "wait", 2)), "--setenv", "IVX_BUNDLE_STABLE_S", "0", "--setenv", "IVX_BUNDLE_PARKED_S", "3", "sh", "-c", command],
@@ -837,6 +837,23 @@ def once(car):
     assert car.mender("2") and n() == was + 1 and not (car.at / "var/play/begun").exists(), (was, n())
     assert car.mender("more") and n() == was + 2
     assert (car.at / "var/play/begun").read_text().splitlines() == ["try-restart pipewire.service", "udev control", "udev trigger", "udev settle", "start maps.path"]
+
+
+def sound(car):
+    """the sound server starts anew when a bundle changed its settings or took them away, also on the way back, and not for a plugin that comes or goes"""
+    begun = car.at / "var/play/begun"
+
+    def anew():
+        said = begun.read_text() if begun.exists() else ""
+        begun.unlink(missing_ok=True)
+        return said.count("try-restart pipewire.service")
+
+    assert car.mender("more") and anew() == 1
+    assert car.one("remove news")[0] == 0 and "news" not in car.has() and anew() == 0, "a plugin went"
+    assert car.module("ArtifactRollback") == 0 and "news" in car.has() and anew() == 0, "a plugin came"
+    assert car.mender("2") and anew() == 1, "the settings are gone"
+    assert car.mender("more") and anew() == 1 and car.module("ArtifactRollback") == 0 and anew() == 1, "back to others"
+    assert car.mender("more") and anew() == 1 and not car.mender("lessbad") and "does not run:" in car.said and anew() == 2, "to others and, as they do not run, back at once"
 
 
 def laid(car):
@@ -1474,7 +1491,7 @@ def plugin_no_way_back(car):
     assert "chess" not in car.has() and car.state() == ONE
 
 
-CASES = {f.__name__: f for f in (listing, listing_refused, plugin_alone, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (listing, listing_refused, plugin_alone, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -1483,6 +1500,9 @@ CASES |= {"nothing_cut_" + p.replace("-", "_"): nothing_cut(p) for p in ("ivx-sy
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
+    ('[ "${sound_was:-}" = "$(sound)" ] ||', "", "sound"),
+    ('[ "${sound_was:-}" = "$(sound)" ] ||', "true ||", "sound"),
+    ('[ "${sound_was:-}" = "$(sound)" ] ||', "! files_in \"$1\" | grep -q -E ' (/etc|/usr/share)/(pipewire|wireplumber)/.' ||", "sound"),
     ("""[\\"']*\\([^ \\"'#]*\\).*/""", """\\(.*\\)/""", "person_kept"),
     ("*+*) no", "*+*+*) no", "plus"),
     ('its=$(persons_bad "$AT/$name")', "its=", "person_does_not_run"),
