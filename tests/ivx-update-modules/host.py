@@ -33,15 +33,19 @@ FOLDER = ("/usr/lib/tmpfiles.d/ivx-plugin-maps.conf", "# maps\nd /var/lib/ivx-pl
 
 QT = "libQt6Core.so.6(Qt_6_PRIVATE_API)(64bit)"        # all that rpm knows of it, in every Qt 6
 
+WAITS = (("/usr/lib/udev/rules.d/90-maps.rules", "# x"), ("/usr/lib/systemd/system/maps.path", "[Path]"), ("/usr/share/wireplumber/scripts/ivx/x.lua", "-- x"))
+
 PLAYED = {
     # A program says in its own file how it does: good, bad (does not run), flaps (another process at each look),
     # dark (no Home), dies (systemd starts it again and again), failed (systemd gave it up), late (up only after a few looks, and Theia's groups take long).
     "systemctl": r"""#!/bin/sh
-P=/var/play; how() { cat /usr/libexec/ivx/${1%.service} 2>/dev/null || echo gone; }
+P=/var/play; [ -z "$SYSTEMD_OFFLINE" ] || exit 0
+how() { cat /usr/libexec/ivx/${1%.service} 2>/dev/null || echo gone; }
 for u in "$@"; do :; done
 case "$1" in
 daemon-reload) if [ -e $P/cut-start ]; then rm $P/cut-start; kill -9 -1; fi ;;
 is-enabled) [ "$u" != off.service ] ;;
+start | try-restart) echo "$*" >> $P/begun ;;
 restart) shift; for u in "$@"; do echo $(($(cat $P/$u 2>/dev/null || echo 0) + 1)) > $P/$u; done ;;
 is-active) case "$(how $u)" in *bad*|*dies*|*failed*|gone) exit 3 ;; *late*) echo x >> $P/$u.looks; [ $(wc -l < $P/$u.looks) -gt 3 ] ;; esac ;;
 is-failed) case "$(how $u)" in *failed*) ;; *) exit 1 ;; esac ;;
@@ -68,6 +72,7 @@ PLAYED["systemd-tmpfiles"] = """#!/bin/sh
 [ "$1" = --create ] && shift || exit 1
 for f in "$@"; do while read -r kind folder more; do [ "$kind" != d ] || mkdir -p "$folder"; done < /usr/lib/tmpfiles.d/$f || exit 1; done
 """
+PLAYED["udevadm"] = '#!/bin/sh\necho "udev $1" >> /var/play/begun\n'
 PLAYED["sleep"] = "#!/bin/sh\nexec /usr/bin/sleep 0.2\n"
 CUT = "if [ -e /var/play/%s ]; then rm /var/play/%s; kill -9 -1; fi"
 
@@ -88,7 +93,7 @@ def package(out, name, version, how="good", needs="", files=(), gives=""):
                     + "".join(f"Provides: {n}\n" for n in gives.split(",") if n)
                     + ("Provides: /bin/sh\n" if name == "theia-runtime" else "")      # some package of the car has it
                     + f"%description\nx\n%install\nmkdir -p %{{buildroot}}\ncp -r {root}/. %{{buildroot}}/\n"
-                    f"%post\n{CUT % (cut, cut)}\n%files\n" + "\n".join(files) + "\n"
+                    f"%post\n{CUT % (cut, cut)}\n" + (f"/car/systemctl restart {name}.service || true\n" if unit(name) in files else "") + "%files\n" + "\n".join(files) + "\n"
                     + ("/usr/share/ivx/plugins/" + name.removeprefix("ivx-plugin-") + "\n" if name.startswith("ivx-plugin-") and not name.endswith("-set") else ""))
     r = subprocess.run(["rpmbuild", "-bb", "--quiet", "--define", f"_topdir {out}/b-{name}-{version}", "--define", f"_rpmdir {out}/rpms", str(spec)],
                        capture_output=True, text=True)
@@ -123,7 +128,7 @@ class Shop:
                 jobs["set" + v] = pool.submit(package, out, "ivx-plugin-radio-set", v, "good", "ivx-plugin-radio", [("/etc/ivx/vehicle/radio-set.scope", "group:theia\nactuate:Vehicle.Cabin.Radio.A")])
                 jobs["news" + v] = pool.submit(plugin, out, "news", v, "good", ("/etc/ivx/vehicle/news.scope", RIGHTS.replace(" ", "\n")))
             jobs["maps3"] = pool.submit(plugin, out, "maps", "3", "good", FOLDER)
-            jobs["maps2"] = pool.submit(plugin, out, "maps", "2", "good", FOLDER)
+            jobs["maps2"] = pool.submit(plugin, out, "maps", "2", "good", FOLDER, *WAITS)
             for k, scope in {"wider": WIDER, **WRONG}.items():
                 jobs["news" + k] = pool.submit(plugin, out / k, "news", "2", "good", ("/etc/ivx/vehicle/news.scope", scope))
             jobs["domains"] = pool.submit(package, out, "ivx-vehicle-domains", "2", "good", "", [("/usr/share/ivx/vehicle-domains", DOMAINS + "sets Vehicle.Cabin.Newspaper news")])
@@ -568,6 +573,15 @@ def theia(car):
     untouched(car)
 
 
+def once(car):
+    """each unit starts once, when all is laid, though the packages' scripts want it too; what waits for a file does, and the sound server reads its settings"""
+    n = lambda: int((car.at / "var/play/ivx-system-ui.service").read_text())  # noqa: E731
+    was = n()
+    assert car.mender("2") and n() == was + 1 and not (car.at / "var/play/begun").exists(), (was, n())
+    assert car.mender("more") and n() == was + 2
+    assert (car.at / "var/play/begun").read_text().splitlines() == ["try-restart pipewire.service", "udev control", "udev trigger", "udev settle", "start maps.path"]
+
+
 def laid(car):
     """When each program was laid: another number when it was laid again, though it be the same."""
     return {f.name: (f.stat().st_ino, f.stat().st_ctime_ns) for f in (car.at / "libexec/ivx").iterdir()}
@@ -846,7 +860,7 @@ def cut_in_commit(car):
     assert car.module("resume") == 0 and car.has() == all_of("2") and car.state()[:2] == (["b2", "b1"], False)
 
 
-CASES = {f.__name__: f for f in (good, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_not_known, older, lacks, lacks_back, not_parked, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (good, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_not_known, older, lacks, lacks_back, not_parked, once, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"partial_cut_" + p.replace("-", "_").replace(".", "_"): partial_cut(p) for p in ("ivx-plugin-news-1.1", "start")}
@@ -854,6 +868,9 @@ CASES |= {"nothing_cut_" + p.replace("-", "_"): nothing_cut(p) for p in ("ivx-sy
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
+    ("udevadm control --reload && udevadm trigger --action=add && udevadm settle -t 20", "true", "once"),
+    ("SYSTEMD_OFFLINE=1 rpm -U", "rpm -U", "once"),
+    ('|| systemctl start "$u" || true', "|| true", "once"),
     ('        [ "$STATE" != check ] || was=$(given "$package" "$name")\n', "", "station"),
     ('[ -z "$(not_as "$AT/$now")" ] || of=changed', "true", "station_not_known"),
     ('$1 == "is" && !($2 in of)', '$1 == "is"', "station"),

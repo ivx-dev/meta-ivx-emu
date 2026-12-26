@@ -261,7 +261,9 @@ lay() {
         done
     fi
     some=$(parts "$1" "$2" "$3")
-    [ -z "$some" ] || (cd "$1" && rpm -U --oldpackage --replacepkgs --replacefiles $some) || return 1
+    # The packages' own scripts start each unit anew as soon as it is laid, between packages of two builds, and `runs` does it again:
+    # the screen would go dark twice. Offline, systemctl enables what a script enables and starts nothing.
+    [ -z "$some" ] || (cd "$1" && SYSTEMD_OFFLINE=1 rpm -U --oldpackage --replacepkgs --replacefiles $some) || return 1
     tokens "$1" "${2:-}" || return 1
     # The folders that a plugin asks for: systemd makes them at the car's start, and a plugin that is new here starts before that.
     folders=$( (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^/usr/lib/tmpfiles[.]d/\([^/]*[.]conf\)$,\1,p' | sort -u)
@@ -273,6 +275,15 @@ lay() {
 runs() {
     systemctl daemon-reload
     if [ ! -f "$1/bundle" ]; then theia-tree reload; return; fi         # nothing: nothing to start
+    # What the packages' scripts were not let do (see `lay`): the sound server reads its settings anew, and what waits for a file, a
+    # socket or a time does so.
+    ! files_in "$1" | grep -q -E ' (/etc|/usr/share)/(pipewire|wireplumber)/.' || systemctl try-restart pipewire.service || true
+    if files_in "$1" | grep -q '/udev/rules[.]d/.'; then            # the devices were there before the rules
+        { udevadm control --reload && udevadm trigger --action=add && udevadm settle -t 20; } || true
+    fi
+    for u in $(files_in "$1" | sed -n 's,^[^ ]* .*/systemd/system/\([^/@]*[.]\(path\|socket\|timer\)\)$,\1,p' | sort -u); do
+        ! systemctl is-enabled -q "$u" 2>/dev/null || systemctl start "$u" || true
+    done
     since=$(date +%s)
     list=
     for u in $(units "$1"); do

@@ -327,8 +327,11 @@ class Proof:
 
     def good(self):
         """a good bundle goes in, all of it runs, and the shell alone cannot go in after it"""
+        starts = "journalctl -b -o cat --no-pager _PID=1 | grep -c -e '^Started IVX System UI' -e '^Started Nina.s core'"
+        before = int(self.g.must(starts))
         code, out = self.mender("good")
         assert code == 0 and "good runs" in out, out[-1500:]
+        assert int(self.g.must(starts)) == before + 2, "the shell or her core was started more than once"
         self.is_whole("good")
         self.g.must("mender-update commit")
         assert self.state() == ["current", "good", "former", "image"], self.state()
