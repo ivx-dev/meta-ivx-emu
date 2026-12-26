@@ -506,7 +506,8 @@ class Station:
 
     def says(self, k, other_list=False, **reported):
         sent = (self.car.shop.bundles[k] / "bundle").read_bytes() + b"x" * other_list
-        device = dict(x.split("=", 1) for x in self.car.sh("ivx-bundle report").stdout.split()) | reported
+        device = dict(x.split("=", 1) for x in self.car.sh("ivx-bundle report").stdout.splitlines() if "=" in x)
+        device = device | dict([(self.car.at / "var/lib/mender/device_type").read_text().strip().split("=")]) | reported      # Mender's own attribute
         r = subprocess.run([sys.executable, HERE.parents[1] / "scripts/ivx-bundle-fits"], capture_output=True, text=True, env={**os.environ, "IVX_STATES": str(self.at), "IVX_BUNDLE_MODULE": str(self.car.at / "bin/ivx-bundle")},
                            input=json.dumps({"artifact": {"name": "b" + k, "updates": [{"files": [{"name": "bundle", "checksum": hashlib.sha256(sent).hexdigest()}]}]}, "device": device}))
         self.car.said += f"station, {k}: {r.returncode} {r.stdout}{r.stderr}\n"
@@ -551,6 +552,21 @@ def station_not_known(car):
     car.sh("rpm -U --oldpackage /shop/rpms/noarch/ivx-plugin-news-1-r0.noarch.rpm /shop/rpms/noarch/lib1-1-r0.noarch.rpm")
     code, why = s.says("part")
     assert code == 1 and "no image with these packages" in why, why
+
+
+def station_config(car):
+    """bundles with a configuration: the station counts it as the car does, and knows the car's kind from its inventory"""
+    empty(car)
+    s = Station(car, ("conf", "confonly", "confpi4"))
+    assert s.says("conf") == (0, ""), car.said
+    code, why = s.says("confpi4")
+    assert code == 1 and "is for ivx-pi4, this unit is ivx-emu" in why, why
+    code, why = s.says("conf", device_type="")
+    assert code == 1 and "its kind is not known" in why, why
+    assert car.mender("conf"), car.said
+    assert s.says("confonly") == (0, ""), car.said
+    code, why = s.says("confpi4")
+    assert code == 1 and "ivx-config-emu" in why + car.said, why
 
 
 def older(car):
@@ -1022,7 +1038,7 @@ def config_other_target(car):
     assert car.has() == all_of("2") | {"ivx-config-other": "1"}, car.said
 
 
-CASES = {f.__name__: f for f in (keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_not_known, older, lacks, lacks_back, not_parked, once, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"partial_cut_" + p.replace("-", "_").replace(".", "_"): partial_cut(p) for p in ("ivx-plugin-news-1.1", "start")}

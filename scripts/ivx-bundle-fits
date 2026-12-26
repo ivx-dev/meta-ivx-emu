@@ -36,9 +36,9 @@ class No(Exception):
     pass
 
 
-def packages(folder):
-    """{package: "NAME VERSION SUM"} of a list."""
-    return {w[1]: " ".join(w[1:4]) for w in (line.split() for line in (folder / "bundle").read_text().splitlines()) if w and w[0] == "package"}
+def packages(file):
+    """{package: "NAME VERSION SUM"} of a list; its configuration is one of them, as for the module (list_of)."""
+    return {w[1]: " ".join(w[1:4]) for w in (line.split() for line in file.read_text().splitlines()) if w and w[0] in ("package", "config")}
 
 
 def digest(lines):
@@ -64,7 +64,7 @@ def base_digest(base):
     with tempfile.TemporaryDirectory() as t:
         database(base, pathlib.Path(t))
         rows = [x.split() for x in rpm(t, "-qa", "--qf", "%{NAME} %{VERSION}-%{RELEASE} %{SHA256HEADER}\n").splitlines()]
-    own = {line.split()[1] for line in (base / "own").read_text().splitlines() if line.startswith("package ")} if (base / "own").exists() else set()
+    own = set(packages(base / "own")) if (base / "own").exists() else set()
     return digest(" ".join(x) for x in rows if x[0] not in own), own
 
 
@@ -82,6 +82,9 @@ def fits(artifact, device):
     now, of, beside = (str(device.get("ivx_" + k) or "") for k in ("bundle", "bundle_digest", "base_digest"))
     if not now or not beside:
         raise No("its state is not known: it has not reported its packages")
+    kind = str(device.get("device_type") or "")
+    if not kind:
+        raise No("its kind is not known: Mender's inventory has no device_type")
     if of == "changed":
         raise No(f"its packages are not those of its bundle {now}")
     for base in sorted((STATES / "base").iterdir()):
@@ -91,7 +94,7 @@ def fits(artifact, device):
     else:
         raise No("its state is not known: the station has no image with these packages")
     had = None if now == "nothing" else bundle(now)
-    if had and digest(packages(had).values()) != of:
+    if had and digest(packages(had / "bundle").values()) != of:
         raise No(f"its packages are not those of the station's {now}")
     with tempfile.TemporaryDirectory() as t:
         t = pathlib.Path(t)
@@ -111,11 +114,12 @@ def fits(artifact, device):
                 cpio = subprocess.run(["rpm2cpio", str(had / "ivx-vehicle-domains.rpm")], capture_output=True, check=True).stdout
                 domains = subprocess.run(["cpio", "-i", "--quiet", "--to-stdout", "./usr/share/ivx/vehicle-domains"], input=cpio, capture_output=True).stdout
         (t / "domains").write_bytes(domains or ((base / "domains").read_bytes() if (base / "domains").exists() else b""))
+        (t / "kind").write_text(f"device_type={kind}\n")
         (t / "key").write_text("nothing is signed here\n")
         (t / "work/tmp").mkdir(parents=True)
         shutil.copytree(new, t / "work/files", ignore=lambda d, names: [n for n in names if n != "bundle" and not n.endswith(".rpm")])
         r = subprocess.run(["sh", MODULE, "check", str(t / "work")], capture_output=True, text=True, timeout=300,
-                           env={**os.environ, "HOME": str(t), "IVX_BUNDLES": str(at), "IVX_CHECK_KEY": str(t / "key"), "IVX_CHECK_DOMAINS": str(t / "domains"),
+                           env={**os.environ, "HOME": str(t), "IVX_BUNDLES": str(at), "IVX_CHECK_KEY": str(t / "key"), "IVX_CHECK_DEVICE": str(t / "kind"), "IVX_CHECK_DOMAINS": str(t / "domains"),
                                 "IVX_CHECK_GROUP": str(base / "group")})
         if r.returncode:
             said = [x.strip().removeprefix("ivx-bundle: ").removeprefix("refused: ") for x in r.stderr.splitlines() if x.strip() and not NOISE.search(x)]
