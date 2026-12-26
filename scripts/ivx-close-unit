@@ -1,0 +1,132 @@
+#!/bin/sh
+# Close a test unit's open login before it is enrolled (step 3, line 17): the image keeps root by SSH with an empty
+# password for the tests (the owner's decision); where a test needs a unit that lets nobody in without a proof, it is
+# closed on the unit, by a firewall rule and a changed SSH setting, not by another image. It is a step of S2's scenario.
+#
+#   ivx-close-unit [-p PORT] --key KEY.pub --from NETWORK [--undo] root@UNIT
+#
+#   --key KEY.pub   the one public key that may enter afterwards (the station's or a tester's). Its private half, beside
+#                   it as KEY, is used here only to show that it enters.
+#   --from NETWORK  the network that may reach port 22 (as the unit sees it: QEMU's user network is 10.0.2.2/32).
+#   --undo          take it all back, entering with KEY (the way back; the local console is not closed by any of this).
+#
+# After it, and after every start of the unit: root with the empty password is refused, so is any login without a
+# proof; KEY enters, and a shell certificate of the fleet's shell CA, when the zone's trust/ has one.
+# The way back is tried before anything is left closed: the unit undoes the closing by itself after two minutes unless
+# this script has entered again with KEY and said so. Only public things are carried to the unit.
+set -eu
+export LC_ALL=C          # what the client passes on to the unit
+PORT=22
+KEY=
+FROM=
+UNDO=
+while [ $# -gt 1 ]; do
+    case "$1" in
+        -p) PORT=$2; shift 2 ;;
+        --key) KEY=$2; shift 2 ;;
+        --from) FROM=$2; shift 2 ;;
+        --undo) UNDO=1; shift ;;
+        *) echo "ivx-close-unit: what is $1?" >&2; exit 2 ;;
+    esac
+done
+[ $# -eq 1 ] || { sed -n '6,12p' "$0" >&2; exit 2; }
+TARGET=$1
+[ -n "$KEY" ] && [ -s "$KEY" ] && [ -s "${KEY%.pub}" ] || { echo "ivx-close-unit: --key KEY.pub, with KEY beside it" >&2; exit 2; }
+grep -qE '^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/=]+( |$)' "$KEY" && [ "$(wc -l < "$KEY")" -le 1 ] \
+    || { echo "ivx-close-unit: $KEY is no single public key" >&2; exit 2; }
+grep -q PRIVATE "$KEY" && { echo "ivx-close-unit: $KEY holds a private key" >&2; exit 2; }
+O="-q -p $PORT -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o BatchMode=yes"
+open_login() { ssh $O -o PubkeyAuthentication=no -o PreferredAuthentications=none,password "$TARGET" "$@"; }
+with_key() { ssh $O -o IdentitiesOnly=yes -o IdentityAgent=none -i "${KEY%.pub}" "$TARGET" "$@"; }
+# the shell server may be restarting for a moment after a change: a few tries, ten seconds in all
+again() { n=0; until "$@"; do n=$((n + 1)); [ $n -lt 10 ] || return 1; sleep 1; done; }
+
+UNDO_SH='rm -f /etc/ssh/sshd_config.d/00-ivx-closed.conf /etc/ivx/closed.nft /etc/systemd/system/multi-user.target.wants/ivx-closed-fw.service /etc/systemd/system/ivx-closed-fw.service
+rm -rf /etc/ssh/ivx-closed
+nft delete table inet ivx_closed 2>/dev/null || true
+systemctl daemon-reload
+systemctl try-reload-or-restart ssh.service sshd.service 2>/dev/null || true
+rm -f /etc/ivx/ivx-closed-undo.sh /run/ivx-closed.ok'
+
+if [ -n "$UNDO" ]; then
+    again with_key "$UNDO_SH" || { echo "ivx-close-unit: KEY does not enter: the way back is the unit's console" >&2; exit 1; }
+    again open_login true && echo "ivx-close-unit: the unit is open again" || { echo "ivx-close-unit: undone, but the open login does not answer" >&2; exit 1; }
+    exit 0
+fi
+
+case "$FROM" in
+    *:*) FAMILY=ip6 ;;
+    */*) FAMILY=ip ;;
+    *) echo "ivx-close-unit: --from NETWORK, as 10.0.2.2/32 or fd00::/64" >&2; exit 2 ;;
+esac
+echo "$FROM" | grep -qE '^[0-9a-fA-F:.]+/[0-9]{1,3}$' || { echo "ivx-close-unit: $FROM is no network" >&2; exit 2; }
+open_login true || { echo "ivx-close-unit: the open login does not answer: is the unit closed already?" >&2; exit 1; }
+
+PUB=$(cut -d' ' -f1-2 "$KEY")      # without its comment, which is free text
+open_login "set -eu
+umask 022
+mkdir -p /etc/ssh/ivx-closed/authorized_keys /etc/ivx /etc/systemd/system
+printf '%s\n' '$PUB' > /etc/ssh/ivx-closed/authorized_keys/root
+cat > /etc/ivx/ivx-closed-undo.sh <<'UNDO'
+$UNDO_SH
+UNDO
+chmod 0700 /etc/ivx/ivx-closed-undo.sh
+cat > /etc/ivx/closed.nft <<'NFT'
+table inet ivx_closed
+delete table inet ivx_closed
+table inet ivx_closed {
+    chain input {
+        type filter hook input priority -10; policy accept;
+        tcp dport 22 $FAMILY saddr $FROM accept
+        tcp dport 22 drop
+    }
+}
+NFT
+cat > /etc/systemd/system/ivx-closed-fw.service <<'UNIT'
+[Unit]
+Description=IVX: this test unit's port 22 is reached from one network only (ivx-close-unit)
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target sshd.socket ssh.service sshd.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/ivx/closed.nft
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+mkdir -p /etc/systemd/system/multi-user.target.wants
+ln -sf ../ivx-closed-fw.service /etc/systemd/system/multi-user.target.wants/ivx-closed-fw.service
+{
+  echo '# ivx-close-unit: nobody enters this test unit without a proof'
+  echo 'PermitRootLogin prohibit-password'
+  echo 'PermitEmptyPasswords no'
+  echo 'PasswordAuthentication no'
+  echo 'KbdInteractiveAuthentication no'
+  echo 'AuthenticationMethods publickey'
+  echo 'AuthorizedKeysFile /etc/ssh/ivx-closed/authorized_keys/%u'
+  [ ! -s /security-zone/trust/shell-ca.pub ] || echo 'TrustedUserCAKeys /security-zone/trust/shell-ca.pub'
+} > /etc/ssh/sshd_config.d/00-ivx-closed.conf.new
+mv /etc/ssh/sshd_config.d/00-ivx-closed.conf.new /etc/ssh/sshd_config.d/00-ivx-closed.conf
+sshd -t || { sh /etc/ivx/ivx-closed-undo.sh; echo 'the SSH setting is refused by sshd: nothing is left changed' >&2; exit 1; }
+rm -f /run/ivx-closed.ok
+# the way back, before anything is closed: undone by the unit itself unless KEY entered again within two minutes
+systemd-run --quiet --unit ivx-closed-guard --on-active=120 /bin/sh -c '[ -e /run/ivx-closed.ok ] || sh /etc/ivx/ivx-closed-undo.sh'
+systemctl daemon-reload
+nft -f /etc/ivx/closed.nft
+systemctl try-reload-or-restart ssh.service sshd.service 2>/dev/null || true
+" || { echo "ivx-close-unit: the unit refused the closing; see above" >&2; exit 1; }
+
+if ! again with_key "touch /run/ivx-closed.ok && systemctl stop ivx-closed-guard.timer ivx-closed-guard.service 2>/dev/null; true"; then
+    echo "ivx-close-unit: KEY does not enter: the unit opens itself again within two minutes (its guard)" >&2
+    exit 1
+fi
+if open_login true 2>/dev/null; then
+    echo "ivx-close-unit: the open login still enters: undoing" >&2
+    again with_key "$UNDO_SH" || true
+    exit 1
+fi
+echo "ivx-close-unit: closed: KEY enters, the open login is refused; from $FROM only; it stays so after every start"
