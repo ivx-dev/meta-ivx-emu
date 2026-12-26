@@ -1,4 +1,7 @@
 {
+    "Vehicle.CurrentLocation.Latitude": 46.7712,
+    "Vehicle.CurrentLocation.Longitude": 23.6236,
+    "Vehicle.CurrentLocation.Heading": 0,
     "Vehicle.Cabin.DriverPosition": "LEFT",
     "Vehicle.VehicleIdentification.Brand": "IVX",
     "Vehicle.VehicleIdentification.Model": "Stand-in",
