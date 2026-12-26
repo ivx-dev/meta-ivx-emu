@@ -198,8 +198,17 @@ plugins_of() {
     rpm -qpl "$1/$file" 2>/dev/null | sed -n "s,^$PLUGINS/\([^/]*\)\$,\1,p"
 }
 
+# What only a bundle may bring for the plugin NAME (rights on the vehicle, a unit, a mount): ivx-NAME-system, and ivx-NAME-system-set, what
+# it may set. They stay when a person takes the plugin out or exchanges it, but there is a token for their rights only while the plugin is there.
+of_system() { case "$1" in ivx-*-system | ivx-*-system-set) ;; *) return 1 ;; esac; }
+
 # The plugins that package $2 of the bundle in $1 is of: its own, or, of PACKAGE-set, which has only what PACKAGE may set, that one's.
 whose() {
+    if of_system "$2"; then
+        one=${2#ivx-} && one=${one%-set} && one=${one%-system}
+        plugins_of "$1" "ivx-plugin-$one" | grep -x -F -e "$one" || true
+        return
+    fi
     of=$(plugins_of "$1" "$2")
     one=${2%-set}
     if [ -z "$of" ] && [ "$one" != "$2" ]; then
@@ -213,7 +222,10 @@ whose() {
 lists() {
     { list_of "$1"; files_in "$1"; } | awk '
         $1 == "package" && NF == 5 { file[$2] = $5; next }
-        $2 ~ /^\/etc\/ivx\/vehicle\/[^\/]*[.]scope$/ && NF == 2 { sub(/.*\//, "", $2); sub(/[.]scope$/, "", $2); print $1, file[$1], $2 }'
+        $2 ~ /^\/etc\/ivx\/vehicle\/[^\/]*[.]scope$/ && NF == 2 { sub(/.*\//, "", $2); sub(/[.]scope$/, "", $2); print $1, file[$1], $2 }' |
+        while read -r package file name; do
+            of_system "$package" && [ -z "$(whose "$1" "$package")" ] || echo "$package $file $name"
+        done
 }
 words() { rpm2cpio "$1/$2" | cpio -i --quiet --to-stdout "./etc/ivx/vehicle/$3.scope" 2>/dev/null | sed 's/#.*//' | tr -s ' \t' '\n\n' | grep . | LC_ALL=C sort -u; }
 
@@ -304,6 +316,10 @@ tokens() {
     done || return 1
     [ -z "${2:-}" ] || [ ! -f "$2/bundle" ] || for one in $(lists "$2" | cut -d' ' -f3); do
         echo "$all" | grep -q " $one\$" || rm -f /etc/ivx/vehicle/"$one".token
+    done
+    # rpm laid the lists of a system part too whose plugin is not there: no token, and no list beside it.
+    files_in "$1" | while read -r package path; do
+        case "$path" in /etc/ivx/vehicle/*.scope) ! of_system "$package" || rm -f "$path" ;; esac
     done
 }
 
@@ -547,7 +563,7 @@ fits() {
     for p in $(names "$AT/$now"); do
         names "$NEW" | grep -q -x -F -e "$p" && continue
         ! rpm -q "$p" >/dev/null 2>&1 || gone="$gone $p"
-        [ -n "$(whose "$AT/$now" "$p")" ] || grep -q -x -F -e "gone $p" "$NEW/bundle" || lacks="$lacks $p"
+        of_system "$p" || [ -n "$(whose "$AT/$now" "$p")" ] || grep -q -x -F -e "gone $p" "$NEW/bundle" || lacks="$lacks $p"
     done
     for d in "$PLUGINS"/*/; do
         [ -d "$d" ] || continue
@@ -604,7 +620,7 @@ opened() {
 }
 
 # The packages of plugin $2 in the bundle in $1: those that are of it and of no other.
-of_plugin() { for p in $(names "$1"); do [ "$(whose "$1" "$p")" != "$2" ] || echo "$p"; done; }
+of_plugin() { for p in $(names "$1"); do of_system "$p" || [ "$(whose "$1" "$p")" != "$2" ] || echo "$p"; done; }
 
 # A plugin from the marketplace is a child of Theia's supervisor and nothing else. What rpm does with its packages it does as root, so of the
 # plugin $2 in the folder $1 is taken only: files in its own places, plain ones of root's, that no other package of the car has; no script; no

@@ -252,6 +252,8 @@ class Shop:
                 jobs["news" + k] = pool.submit(plugin, out / k, "news", "2", "good", ("/etc/ivx/vehicle/news.scope", scope))
             jobs["domains"] = pool.submit(package, out, "ivx-vehicle-domains", "2", "good", "", [("/usr/share/ivx/vehicle-domains", DOMAINS + "sets Vehicle.Cabin.Newspaper news")])
             jobs["strayset"] = pool.submit(package, out / "core", "ivx-plugin-radio-set", "2", "good", "", [("/etc/ivx/vehicle/radio-set.scope", "actuate:Vehicle.Cabin.Radio.A")])
+            for k, name, scope in (("sys", "ivx-radio-system", "radio"), ("sysset", "ivx-radio-system-set", "radio-set"), ("othersys", "ivx-news-system", "radio-set")):
+                jobs[k] = pool.submit(package, out, name, "1", "good", "", [(f"/etc/ivx/vehicle/{scope}.scope", "group:theia\nactuate:Vehicle.Cabin.Radio." + ("B" if scope == "radio" else "A"))])
             jobs["corescope"] = pool.submit(package, out / "core", "nina-car-core", "2", "good", "", [unit("nina-car-core"), ("/etc/ivx/vehicle/core.scope", "actuate:Vehicle.Cabin.News.A")])
             jobs["theia"] = pool.submit(package, out, "theia-runtime", "0.3.3")
             for v in ("6.12.0", "6.13.0"):
@@ -301,6 +303,8 @@ class Shop:
         self.bundle("libs", *one, "news1", "lib1", "lib2")
         self.bundle("own", *one, "news1", "own", "ownunit")
         self.bundle("ownless", *one, "news1", start="own", gone=["ivx-plugin-own", "ivx-own-unit"])
+        self.bundle("system", *one, "news1", "sys", "sysset")
+        self.bundle("othersystem", *one, "news1", "othersys")
         self.bundle("nolib", *one, "news1", "lib2", start="libs", gone=["lib1"])
         self.bundle("libswant", *one, "news1", "lib1", "wants")
         self.bundle("nolibwant", *one, "news1", "wants", start="libswant", gone=["lib1"])
@@ -964,6 +968,18 @@ def set_package(car):
     assert car.mender("less") and car.rights() == MADE, car.said
 
 
+def system_part(car):
+    """what only a bundle brings for a plugin: it stays when a person exchanges the plugin or takes it out, its rights are there while the plugin is, and it goes with a bundle"""
+    assert not car.mender("othersystem") and "radio-set: actuate" in car.said                 # of another plugin's name
+    its = {"radio": "actuate:Vehicle.Cabin.Radio.B", "radio-set": "actuate:Vehicle.Cabin.Radio.A"}
+    there = lambda: {n for n in ("ivx-radio-system", "ivx-radio-system-set") if car.sh(f"rpm -q {n} >/dev/null && echo yes || true").stdout.strip() == "yes"}  # noqa: E731
+    assert car.mender("system") and car.rights() == MADE | its and len(there()) == 2, car.said
+    assert car.one("plugin @radio")[0] == 0 and car.has()["radio"] == "1.1.0" and car.rights() == MADE | its and len(there()) == 2, car.said
+    assert car.one("remove radio")[0] == 0 and "radio" not in car.has() and car.rights() == MADE and len(there()) == 2, (car.rights(), car.said)
+    assert car.one("plugin @radio")[0] == 0 and car.rights() == MADE | its, (car.rights(), car.said)
+    assert car.one("remove radio")[0] == 0 and car.mender("2") and not there() and car.rights() == MADE, car.said
+
+
 def new_domain(car):
     """a domain that the car's ledger does not have comes with the bundle, and goes with it"""
     assert not car.mender("nobodys") and car.mender("domains") and car.rights() == {"news": "actuate:Vehicle.Cabin.Newspaper"}, car.said
@@ -1370,7 +1386,7 @@ def plugin_no_way_back(car):
     assert "chess" not in car.has() and car.state() == ONE
 
 
-CASES = {f.__name__: f for f in (listing, listing_refused, plugin_alone, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (listing, listing_refused, plugin_alone, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -1379,6 +1395,11 @@ CASES |= {"nothing_cut_" + p.replace("-", "_"): nothing_cut(p) for p in ("ivx-sy
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
+    ("    if of_system \"$2\"; then\n", "    if false; then\n", "system_part"),
+    ("of_system \"$p\" || [ \"$(whose \"$1\"", "[ \"$(whose \"$1\"", "system_part"),
+    ("of_system \"$p\" || [ -n", "[ -n", "system_part"),
+    ("of_system \"$package\" && [ -z", "false && [ -z", "system_part"),
+    ("! of_system \"$package\" || rm -f \"$path\"", "true", "system_part"),
     ('        own_only "$NEW" "$plugin"\n', "", "plugin_own_only"),
     ("--scripts --triggers --filetriggers \"$f\"", "--scripts \"$f\"", "plugin_own_only"),
     ("--triggers --filetriggers \"$f\"", "--triggers \"$f\"", "plugin_own_only"),
