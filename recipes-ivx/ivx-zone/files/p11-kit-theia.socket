@@ -1,0 +1,15 @@
+# The way to Theia's key: a socket of the zone's user that only theia's group may open. The server behind it checks the
+# caller's uid again (--user theia). It listens early, like every socket; its service waits for the zone's second unit.
+[Unit]
+Description=IVX: the socket to Theia's key in the security zone (p11-kit server, for theia alone)
+
+[Socket]
+ListenStream=/run/ivx-zone/theia.sock
+SocketUser=ivx-zone
+SocketGroup=theia
+SocketMode=0660
+DirectoryMode=0755
+Accept=no
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,23 @@
+# p11-kit server for Theia's key: the token theia of SoftHSM2, served to theia's uid alone (SO_PEERCRED), as the zone's
+# own user, the only one that can read the store. Each connection is a process of its own: SoftHSM2 and the key never
+# run in com. It takes its socket from p11-kit-theia.socket. p11-kit server's code removes the path named by -n at the
+# end of its loop, so -n names a path of its own, never the socket; and the socket's folder is root's. The socket stays
+# for the next start.
+[Unit]
+Description=IVX: p11-kit server for Theia's key in the security zone (the token theia, for theia alone)
+Requires=ivx-zone-theia.service p11-kit-theia.socket
+After=ivx-zone-theia.service p11-kit-theia.socket
+
+[Service]
+User=ivx-zone
+Group=ivx-zone
+Environment=SOFTHSM2_CONF=/security-zone/tokens/theia/softhsm2.conf
+ExecStart=/usr/bin/p11-kit server -f -n /run/ivx-zone/theia.server --user theia --provider /usr/lib/softhsm/libsofthsm2.so pkcs11:token=theia
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/security-zone/tokens/theia
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX

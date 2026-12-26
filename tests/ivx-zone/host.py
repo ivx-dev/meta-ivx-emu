@@ -484,6 +484,9 @@ def main():
               "ivx-zone" in recipe.split("USERADD_PARAM")[-1] if "USERADD_PARAM" in recipe else False)
         check("theia: ... and installs them", all(x in recipe for x in ("ivx-zone-theia.service", "theia-supervisor-zone.conf",
                                                                        "openssl-theia.cnf")), recipe)
+        check("p11-kit server for Theia's key: the recipe installs its socket and service and com's OpenSSL config, and enables the socket",
+              all(x in recipe for x in ("p11-kit-theia.socket ${D}", "p11-kit-theia.service ${D}", "openssl-com.cnf >"))
+              and "p11-kit-theia.socket" in recipe.split("SYSTEMD_SERVICE:${PN} =")[1].split("\n")[0], recipe)
         check("nothing of the zone on the unit is Python", "python" not in recipe.split("RDEPENDS")[1].lower() and
               not any(p.read_bytes().startswith(b"#!") and b"python" in p.read_bytes().split(b"\n")[0] for p in FILES.iterdir() if p.is_file()))
     print("ALL GOOD" if not wrong else f"{wrong} WRONG")

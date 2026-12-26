@@ -8,10 +8,11 @@ LICENSE = "Apache-2.0"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
 SRC_URI = "file://ivx-zone file://ivx-zone-token.c file://ivx-zone.service file://openssl-mender-auth.cnf \
            file://mender-authd.conf file://sshd-zone.conf file://sshdgenkeys.conf file://05-ivx-zone.conf \
-           file://ivx-zone-theia.service file://openssl-theia.cnf file://theia-supervisor-zone.conf"
+           file://ivx-zone-theia.service file://openssl-theia.cnf file://theia-supervisor-zone.conf \
+           file://p11-kit-theia.socket file://p11-kit-theia.service file://openssl-com.cnf"
 S = "${UNPACKDIR}"
 inherit systemd useradd
-SYSTEMD_SERVICE:${PN} = "ivx-zone.service ivx-zone-theia.service"
+SYSTEMD_SERVICE:${PN} = "ivx-zone.service ivx-zone-theia.service p11-kit-theia.socket"
 # The zone's own user owns Theia's token (p11-kit server serves it as this user); theia owns com's PIN file. Static ids
 # in files/ivx-passwd and files/ivx-group.
 USERADD_PACKAGES = "${PN}"
@@ -30,11 +31,15 @@ do_install() {
     install -D -m 0644 ${S}/ivx-zone.service ${D}${systemd_system_unitdir}/ivx-zone.service
     install -D -m 0644 ${S}/ivx-zone-theia.service ${D}${systemd_system_unitdir}/ivx-zone-theia.service
     install -D -m 0644 ${S}/theia-supervisor-zone.conf ${D}${systemd_system_unitdir}/theia-supervisor.service.d/ivx-zone.conf
+    install -D -m 0644 ${S}/p11-kit-theia.socket ${D}${systemd_system_unitdir}/p11-kit-theia.socket
+    install -D -m 0644 ${S}/p11-kit-theia.service ${D}${systemd_system_unitdir}/p11-kit-theia.service
     install -d ${D}${sysconfdir}/ivx/zone
     sed 's,@LIBDIR@,${libdir},g' ${S}/openssl-mender-auth.cnf > ${D}${sysconfdir}/ivx/zone/openssl-mender-auth.cnf
     chmod 0644 ${D}${sysconfdir}/ivx/zone/openssl-mender-auth.cnf
     sed 's,@LIBDIR@,${libdir},g' ${S}/openssl-theia.cnf > ${D}${sysconfdir}/ivx/zone/openssl-theia.cnf
     chmod 0644 ${D}${sysconfdir}/ivx/zone/openssl-theia.cnf
+    sed 's,@LIBDIR@,${libdir},g' ${S}/openssl-com.cnf > ${D}${sysconfdir}/ivx/zone/openssl-com.cnf
+    chmod 0644 ${D}${sysconfdir}/ivx/zone/openssl-com.cnf
     echo "The shell server's host key is made in the security zone (ivx-zone), never in /etc/ssh." \
         > ${D}${sysconfdir}/ivx/zone/ssh-host-key-in-zone
     install -D -m 0644 ${S}/mender-authd.conf ${D}${systemd_system_unitdir}/mender-authd.service.d/ivx-zone.conf

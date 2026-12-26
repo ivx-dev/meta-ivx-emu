@@ -1,0 +1,22 @@
+# OpenSSL for com (Theia's gRPC bridge), user theia: the default provider, and pkcs11-provider in front of p11-kit's
+# client, which reaches the zone's p11-kit server (P11_KIT_SERVER_ADDRESS=unix:path=/run/ivx-zone/theia.sock). That
+# server serves only the token theia, only to theia's uid. com's key file is /security-zone/certs/device.uri.pem, the
+# key's URI in pkcs11-provider's PEM form; the key stays in the token. The PIN is that one token's, in com's own file:
+# it gives no key (not extractable, the store unreadable to theia), only use through that socket.
+openssl_conf = com
+
+[com]
+providers = com_providers
+
+[com_providers]
+default = com_default
+pkcs11 = com_pkcs11
+
+[com_default]
+activate = 1
+
+[com_pkcs11]
+module = @LIBDIR@/ossl-modules/pkcs11.so
+pkcs11-module-path = @LIBDIR@/pkcs11/p11-kit-client.so
+pkcs11-module-token-pin = file:/security-zone/principals/theia/pin
+activate = 1
