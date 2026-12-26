@@ -279,8 +279,10 @@ def main():
 
         # --- the unit file: the zone before the programs that need it, and they need it
         svc = (FILES / "ivx-zone.service").read_text()
-        check("the zone's unit is ordered before the update client and the shell server, after the pack",
-              all(x in svc for x in ("Before=mender-authd.service mender-updated.service sshd.socket sshdgenkeys.service",
+        check("the zone's unit is not ordered before the shell server's socket (sockets.target comes before basic.target)",
+              "sshd.socket" not in [l for l in svc.splitlines() if l.startswith("Before=")][0], svc)
+        check("the zone's unit is ordered before the update client and the shell server's key, after the pack",
+              all(x in svc for x in ("Before=mender-authd.service mender-updated.service sshdgenkeys.service",
                                      "After=ivx-unit.service")), svc)
         for f in ("mender-authd.conf", "sshd-zone.conf"):
             t = (FILES / f).read_text()

@@ -1,0 +1,106 @@
+"""The boot order of the image's units with this layer's: systemd's own analyzer, the image's version, over the image's
+unit files (systemd, the shell server, the update client, ConnMan) and the layer's ivx-unit and ivx-zone, enabled as the
+image enables them.
+
+    python3 host.py RPMS
+
+systemd-analyze verify says an ordering cycle in words and still ends with 0, so its words are read. Every unit and
+link lies inside the test's root and is resolved there (--root): an absolute link would otherwise point at the host's
+own /usr/lib/systemd and hide the image's units. The control puts back what 3b had first, the shell server's socket
+ordered after the zone, and the analyzer must find the cycle that took the unit's shell away.
+"""
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent
+LAYER = HERE.parent.parent
+ZONE = LAYER / "recipes-ivx/ivx-zone/files"
+sys.path.insert(0, str(HERE.parent / "ivx-engine"))
+import host as engine_test   # noqa: E402  the engine test's way of finding the image's packages
+
+ANALYZER = ("libc6", "libgcc1", "systemd", "systemd-analyze", "libsystemd-shared", "libcrypt2")
+UNITS = ("systemd", "openssh-sshd", "mender-auth", "mender-update", "connman")
+DROPINS = {"mender-authd.service.d": "mender-authd.conf", "sshd@.service.d": "sshd-zone.conf",
+           "sshdgenkeys.service.d": "sshdgenkeys.conf"}
+
+
+def unpack(rpms, names, into):
+    into.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        cpio = subprocess.run(["rpm2cpio", engine_test.package([rpms], name)], check=True, capture_output=True).stdout
+        subprocess.run(["cpio", "-idmu", "--quiet"], cwd=into, input=cpio, check=True, stderr=subprocess.DEVNULL)
+
+
+def unit_root(rpms, at, socket_after_zone=False):
+    """the image's units and the layer's, with their drop-ins and the image's enabling, under one root"""
+    r = at / ("root-control" if socket_after_zone else "root")
+    unpack(rpms, UNITS, r)
+    u = r / "usr/lib/systemd/system"
+    shutil.copy(LAYER / "recipes-ivx/ivx-unit/files/ivx-unit.service", u)
+    service = (ZONE / "ivx-zone.service").read_text()
+    if socket_after_zone:
+        service = service.replace("Before=mender-authd.service", "Before=sshd.socket mender-authd.service")
+        (u / "sshd.socket.d").mkdir()
+        shutil.copy(ZONE / "sshd-zone.conf", u / "sshd.socket.d/ivx-zone.conf")
+    (u / "ivx-zone.service").write_text(service)
+    for d, f in DROPINS.items():
+        (u / d).mkdir(exist_ok=True)
+        shutil.copy(ZONE / f, u / d / "ivx-zone.conf")
+    e = r / "etc/systemd/system"
+    for target, names in (("multi-user.target.wants", ("ivx-unit.service", "ivx-zone.service", "mender-authd.service",
+                                                       "mender-updated.service")),
+                          ("sockets.target.wants", ("sshd.socket",))):
+        (e / target).mkdir(parents=True, exist_ok=True)
+        for n in names:
+            (e / target / n).symlink_to(f"../../../../usr/lib/systemd/system/{n}")      # relative: inside the root
+    (e / "default.target").symlink_to("../../../usr/lib/systemd/system/multi-user.target")
+    return r
+
+
+def main():
+    rpms = pathlib.Path(sys.argv[1]).resolve()
+    wrong = 0
+
+    def check(what, good, said=""):
+        nonlocal wrong
+        wrong += not good
+        print(("PASS " if good else "FAIL ") + what + ("" if good else ": " + " ".join(str(said).split())[-500:]), flush=True)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        at = pathlib.Path(tmp)
+        tool = at / "analyzer"
+        unpack(rpms, ANALYZER, tool)
+        lib = tool / "usr/lib"
+        analyze = [lib / "ld-linux-x86-64.so.2", "--library-path", f"{lib}:{lib}/systemd", tool / "usr/bin/systemd-analyze"]
+        version = subprocess.run([*analyze, "--version"], capture_output=True, text=True).stdout.split("\n")[0]
+        print(f"{version}, the image's own")
+
+        def verify(root):
+            done = subprocess.run([*analyze, f"--root={root}", "verify", "--man=no", "default.target"],
+                                  capture_output=True, text=True, env={"PATH": os.environ["PATH"], "SYSTEMD_LOG_COLOR": "0"})
+            return done.stdout + done.stderr
+
+        root = unit_root(rpms, at)
+        u = root / "usr/lib/systemd/system"
+        check("the image's sshd.socket and sshd@.service are in the root, with the zone's drop-in on sshd@ only",
+              (u / "sshd.socket").exists() and (u / "sshd@.service.d/ivx-zone.conf").exists() and not (u / "sshd.socket.d").exists())
+        said = verify(root)
+        check("no ordering cycle from the default target, with ivx-unit and ivx-zone enabled", "ordering cycle" not in said,
+              [x for x in said.splitlines() if "cycle" in x or "deleted" in x])
+        check("no job is deleted to break a cycle", "deleted to break" not in said, said)
+        check("ivx-zone's unit loads without a complaint", "ivx-zone" not in said,
+              [x for x in said.splitlines() if "ivx-zone" in x])
+
+        said = verify(unit_root(rpms, at, socket_after_zone=True))
+        check("control: with the shell server's socket after the zone, the analyzer finds the cycle through sockets.target",
+              "ordering cycle" in said and "sshd.socket" in said and "sockets.target" in said, said)
+    print("ALL GOOD" if not wrong else f"{wrong} WRONG")
+    return bool(wrong)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

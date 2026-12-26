@@ -4,7 +4,9 @@
 Description=IVX: the security zone (emulated), its identity and the keys of the update client and the shell server
 # The device id comes first (ivx-unit, from the unit's pack, or Mender's identity script).
 After=ivx-unit.service local-fs.target
-Before=mender-authd.service mender-updated.service sshd.socket sshdgenkeys.service
+# Not before sshd.socket: a socket belongs before sockets.target, and the zone waits for the pack (ivx-unit) and its
+# mounts. The socket listens early; each connection's sshd@ waits for the zone (and fails if the zone refused).
+Before=mender-authd.service mender-updated.service sshdgenkeys.service
 RequiresMountsFor=/security-zone /var/lib/mender
 DefaultDependencies=no
 Conflicts=shutdown.target

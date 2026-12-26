@@ -26,7 +26,6 @@ do_install() {
     echo "The shell server's host key is made in the security zone (ivx-zone), never in /etc/ssh." \
         > ${D}${sysconfdir}/ivx/zone/ssh-host-key-in-zone
     install -D -m 0644 ${S}/mender-authd.conf ${D}${systemd_system_unitdir}/mender-authd.service.d/ivx-zone.conf
-    install -D -m 0644 ${S}/sshd-zone.conf ${D}${systemd_system_unitdir}/sshd.socket.d/ivx-zone.conf
     install -D -m 0644 ${S}/sshd-zone.conf ${D}${systemd_system_unitdir}/sshd@.service.d/ivx-zone.conf
     install -D -m 0644 ${S}/sshdgenkeys.conf ${D}${systemd_system_unitdir}/sshdgenkeys.service.d/ivx-zone.conf
     install -D -m 0644 ${S}/05-ivx-zone.conf ${D}${sysconfdir}/ssh/sshd_config.d/05-ivx-zone.conf
