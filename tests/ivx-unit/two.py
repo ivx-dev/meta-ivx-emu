@@ -55,6 +55,9 @@ def print_of(public_pem):
 
 
 class Unit:
+    # Of an empty base nobody says that the car is parked: there Theia runs, and that is all.
+    STATE = "case $(PATH=$PATH:/opt/theia/bin theia-state) in PARKED) ;; RUNNING) grep -q '^current nothing$' /var/lib/ivx/bundles/state ;; *) false ;; esac"
+
     def __init__(self, a, unit, fleet, name, port):
         self.unit, self.server, self.name, self.dir = unit, fleet.Mender(), name, a.run / name
         self.ident = unit.make(name, "10.0.2.2")
@@ -81,8 +84,8 @@ class Unit:
 
     def ready(self):
         def look():
-            return self.g.ssh("journalctl -b -u mender-authd -o cat | grep -q 'received new authorization' && [ \"$(PATH=$PATH:/opt/theia/bin theia-state)\" = PARKED ]", timeout=20)[0] == 0
-        until(f"{self.name}: authorized, Theia runs, parked", look, 180)
+            return self.g.ssh("journalctl -b -u mender-authd -o cat | grep -q 'received new authorization' && " + self.STATE, timeout=20)[0] == 0
+        until(f"{self.name}: authorized, Theia runs, parked if it has an application", look, 180)
         check(f"{self.name}: it has the keys and the name of its own pack", self.has_keys() == self.keys, self.keys)
         sets = [x["status"] for x in self.server.find(device_id=self.ident)[0]["auth_sets"]]
         check(f"{self.name}: one key at the server, accepted", sets == ["accepted"], sets)

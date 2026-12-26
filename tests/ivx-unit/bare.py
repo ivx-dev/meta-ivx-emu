@@ -75,7 +75,20 @@ class Standing(two.Unit):
         assert not pid.exists()
 
 
+def is_empty(u):
+    """Nothing of the application at all, and the car says so by itself; that is what the ground station compares."""
+    if u.bundle() != "nothing":
+        return False
+    has = u.g.must("ls -d /usr/share/ivx/plugins /usr/share/nina* /usr/lib/systemd/system/ivx-system-ui.service /usr/lib/systemd/system/nina-car-core.service 2>/dev/null; true").split()
+    check(f"{u.name}: empty: no shell, no Nina, no plugin", not has, has)
+    said = dict(x.split("=") for x in u.g.must("/usr/share/mender/modules/v3/ivx-bundle report").split())
+    check(f"{u.name}: it reports that it has nothing, and which base it is", said.get("ivx_bundle") == "nothing" and len(said.get("ivx_base_digest", "")) == 64, said)
+    return True
+
+
 def shell_is_up(u):
+    if is_empty(u):
+        return
     until(f"{u.name}: Home is shown", lambda: u.g.ssh("systemctl is-active -q ivx-system-ui && journalctl -b -u ivx-system-ui -o cat | grep -q 'home shown'")[0] == 0, 90)
 
 
