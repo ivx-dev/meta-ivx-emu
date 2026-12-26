@@ -155,7 +155,7 @@ def plugin(out, name, version, how="good", *more):      # version 1.x is for the
 def shown(out, name, version, how="good", *more, pre="", says=None, shell="1"):
     """A plugin as the marketplace has it: its plugin.yaml says its version."""
     return package(out, f"ivx-plugin-{name}", version, how, f"ivx-system-ui = {shell}",
-                   [(f"/usr/share/ivx/plugins/{name}/plugin.yaml", f"name: {name}\nversion: {says or version}"), f"/usr/lib/theia/tree.d/ivx-plugin-{name}.json", *more], pre=pre)
+                   [(f"/usr/share/ivx/plugins/{name}/plugin.yaml", f"name: {name}\nversion: {says or version}\ntargets: [ivx]"), f"/usr/lib/theia/tree.d/ivx-plugin-{name}.json", *more], pre=pre)
 
 
 class Shop:
