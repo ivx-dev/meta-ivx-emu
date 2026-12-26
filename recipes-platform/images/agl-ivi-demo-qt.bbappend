@@ -67,7 +67,7 @@ IVX_APPLICATION = "ivx-(audiod|config-[a-z0-9-]*|system-ui|nina-view|vehicle-dom
 # AGL's Qt demonstration goes too, and for good. Beside the image is IMAGE_NAME.first-bundle: that first bundle.
 IVX_BARE ??= "0"
 IVX_BARE_ALSO = "qtgrpc qtgrpc-qmlplugins qtimageformats-plugins"
-IVX_BARE_KEEP = "agl-compositor kuksa-databroker theia-rig theia-services ivx-etcd mender-update mender-auth ivx-update-modules ivx-unit \
+IVX_BARE_KEEP = "agl-compositor kuksa-databroker theia-rig theia-services ivx-etcd mender-update mender-auth ivx-update-modules ivx-unit ivx-zone \
     ivx-flexgw-sim ivx-emu-guest"
 IVX_BARE_SET := "${@os.path.normpath(d.getVar('THISDIR') + '/../../scripts/bare-set')}"
 do_rootfs[file-checksums] += "${IVX_BARE_SET}:True"
