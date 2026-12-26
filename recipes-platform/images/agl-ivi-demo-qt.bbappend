@@ -59,7 +59,7 @@ ivx_theia_tree_check() {
 
 # What of the image is the application, and comes and goes with a bundle: the shell, the audio service and its settings, Nina, every
 # plugin, the installer, and what plays the car's part for them. ivx-flexgw-sim is not of it: it is the emulator's car itself.
-IVX_APPLICATION = "ivx-(audiod|system-ui|nina-view|vehicle-domains|(vehicle|weather|dials)-standin|(manual|diagnostics)-stand-in|plugin-[a-z-]*)|nina-(car|wake)[a-z-]*|wireplumber-config-ivx-aud"
+IVX_APPLICATION = "ivx-(audiod|bench-zone|system-ui|nina-view|vehicle-domains|(vehicle|weather|dials)-standin|(manual|diagnostics)-stand-in|plugin-[a-z-]*)|nina-(car|wake)[a-z-]*|wireplumber-config-ivx-aud"
 
 # IVX_BARE = "1": a unit as it leaves the factory's first step, with nothing of the application: AGL with its compositor, KUKSA, Theia,
 # Mender's client. The application comes over the air as its first bundle, with Qt and every library that it alone asks for. The whole
