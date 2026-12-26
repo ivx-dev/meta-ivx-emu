@@ -606,6 +606,78 @@ opened() {
 # The packages of plugin $2 in the bundle in $1: those that are of it and of no other.
 of_plugin() { for p in $(names "$1"); do [ "$(whose "$1" "$p")" != "$2" ] || echo "$p"; done; }
 
+# A plugin from the marketplace is a child of Theia's supervisor and nothing else. What rpm does with its packages it does as root, so of the
+# plugin $2 in the folder $1 is taken only: files in its own places, plain ones of root's, that no other package of the car has; no script; no
+# word about other packages; its two own folders to be made; one group for the supervisor, with its own programs. What a plugin needs
+# beyond that (a right on the vehicle, a unit, a mount) is a package ivx-NAME-system, which only the car's bundle brings.
+FOLDERS='(/run/ivx-plugins|/var/lib/ivx-plugin-state)'
+own_only() {
+    places="($PLUGINS|/usr/libexec/ivx)/$2(/[A-Za-z0-9._+-]+)*"
+    files="/usr/lib/theia/tree[.]d/ivx-$2[.]json|/usr/lib/tmpfiles[.]d/ivx-plugin-$2[.]conf"
+    above="/usr(/lib(/theia(/tree[.]d)?|/tmpfiles[.]d)?|/libexec(/ivx)?|/share(/ivx(/plugins)?)?)?"
+    its=$(sed -n 's/^package \([^ ]*\) .*/\1/p' "$1/bundle")
+    wrong=$(printf '%s\n' "$its" | grep -v -x -F -e "ivx-plugin-$2" | sed 's/^/the package /'
+    for f in "$1"/*.rpm; do
+        [ -z "$(rpm -qp --scripts --triggers --filetriggers "$f" 2>/dev/null)" ] || echo "a script"
+        rpm -qp --obsoletes --conflicts "$f" 2>/dev/null | sed 's/^/a word against /'
+        # Names of its own and of its libraries alone: of a word `user(NAME)` rpm itself makes a user.
+        rpm -qp --provides "$f" 2>/dev/null | cut -d' ' -f1 | while read -r word; do
+            printf '%s\n' "$word" | grep -q -x -E -e "(config\()?ivx-plugin-$2(\([a-z0-9_-]+\))?\)?|lib[A-Za-z0-9_+-]+[.]so[.0-9]*(\([A-Za-z0-9_.]*\))*" || { echo "the word $word"; continue; }
+            of=$(rpm -q --whatprovides --qf '%{NAME}\n' "$word" 2>/dev/null | grep -v ' ' | grep -v -x -F -e "$its") || continue
+            echo "$word, which is of" $of
+        done
+        rpm -qp --qf '[%{FILEMODES:perms} %{FILEUSERNAME}:%{FILEGROUPNAME}=%{FILECAPS} %{FILENAMES}\n]' "$f" 2>/dev/null | while read -r perms who path; do
+            case "$path" in *..*) echo "$path"; continue ;; esac
+            case "$perms" in
+                *[sStT]* | ?????w* | ????????w*) echo "$path ($perms)" ;;
+                d*) printf '%s\n' "$path" | grep -q -x -E -e "$places|$above" || echo "$path" ;;
+                -*) printf '%s\n' "$path" | grep -q -x -E -e "$places|$files" || echo "$path" ;;
+                *) echo "$path ($perms)" ;;
+            esac
+            case "$who" in root:root= | root:root=\(none\)) ;; *) echo "$path ($who)" ;; esac
+            case "$perms" in d*) ;; *) [ ! -e "$path" ] || rpm -qf --qf '%{NAME}\n' "$path" 2>/dev/null | grep -v ' ' | grep -v -x -F -e "$its" | sed "s,^,$path of ," ;; esac
+        done
+        for path in "/usr/lib/tmpfiles.d/ivx-plugin-$2.conf" "/usr/lib/theia/tree.d/ivx-$2.json"; do
+            sum=$(rpm -qp --qf '[%{FILENAMES} %{FILEDIGESTS}\n]' "$f" 2>/dev/null | sed -n "s,^$path ,,p")
+            [ -n "$sum" ] || continue
+            rpm2cpio "$f" | cpio -i --quiet --to-stdout ".$path" > "$WORK/tmp/its" 2>/dev/null
+            # What is read here must be what rpm lays: of a file that is one with another (a hard link) nothing is read.
+            [ "$(sha256sum < "$WORK/tmp/its" | cut -d' ' -f1)" = "$sum" ] || { echo "$path, which cannot be read"; continue; }
+            case "$path" in
+                *.conf) grep -v -x -E -e '(#.*)?' -e "d $FOLDERS 0755 root root -" -e "d $FOLDERS/$2 07[05]0 theia theia -" "$WORK/tmp/its" | sed 's/^/the folder line /' ;;
+                *) order "$2" < "$WORK/tmp/its" ;;
+            esac
+        done
+    done)
+    [ -z "$wrong" ] || no "refused: the plugin $2 has what a plugin of the marketplace may not have: $(printf '%s\n' "$wrong" | head -5 | paste -sd';' -)"
+}
+
+# What the supervisor is told on stdin (JSON) and may not be by the plugin $1: another group's name, a program that is not the plugin's, a
+# word that is not known here (a processor, a priority), and in a program's surroundings any but Theia's and IVX's own.
+order() {
+    awk -v mine="$1" -v words=" name version strategy max_restarts max_seconds on_limit children type restart shutdown mem_limit_bytes memory_max_bytes start_cmd nodes reporting tipc_type tipc_instance env " '
+        BEGIN { RS = "\001"; FS = "\"" }
+        { if (index($0, "\\")) { print "its group: a \\"; exit }
+          for (i = 1; i <= NF; i++) {
+            if (i % 2) {
+                s = $i; gsub(/[ \t\r\n]/, "", s); $i = s
+                for (c = 1; c <= length(s); c++) { x = substr(s, c, 1)
+                    if (x == "{" || x == "[") { in_[++deep] = key; key = "" } else if (x == "}" || x == "]") deep--
+                    else if (x == ",") key = "" }
+                continue }
+            after = $(i + 1); gsub(/[ \t\r\n]/, "", after)
+            if (substr(after, 1, 1) == ":") {
+                key = $i
+                if (in_[deep] == "env") { if (key !~ /^(THEIA_CONFIG|IVX_[A-Z_]+)$/) print "its group: " key }
+                else if (!index(words, " " key " ")) print "its group: " key
+                if (key == "name" && deep == 1 && (named++ || after != ":" || $(i + 2) != "ivx-" mine)) print "its group: the name"
+                if (key == "type" && (after != ":" || $(i + 2) != "worker")) print "its group: the type"
+                if (key == "env" && after !~ /^:[{]/) print "its group: env"
+                if (key == "start_cmd") { if (after != ":[" || index($(i + 2), "/usr/libexec/ivx/" mine "/") != 1 || index($(i + 2), "..")) print "its group: the program " (after == ":[" ? $(i + 2) : ""); ran++ }
+            } } }
+        END { if (NR && (!named || !ran)) print "its group: no name or no program" }'
+}
+
 # The version that the plugin $2 says of itself in the bundle in $1.
 version_of() {
     for p in $(of_plugin "$1" "$2"); do
@@ -775,6 +847,7 @@ plugin | remove)
         [ "$(sed -n 's/^package .* //p' "$NEW/bundle" | sort)" = "$(cd "$NEW" && ls -A | grep -v '^bundle$' | sort)" ] || no "refused: its files are not those of its list"
         plugin=$(field "$NEW" plugin); version=${plugin#* }; plugin=${plugin% *}
         [ "$title" = "ivx-plugin-$plugin-$version" ] || no "refused: it is called $title and has $plugin $version"
+        own_only "$NEW" "$plugin"
         room "$NEW"
         did=added
         if grep -q -E "^own (changed|removed) $plugin " "$AT/$now/bundle"; then did=changed
