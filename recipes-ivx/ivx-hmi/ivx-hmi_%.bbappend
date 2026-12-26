@@ -5,7 +5,7 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 # The seats and the cabin's air are the emulator's Databroker's (ivx-flexgw-sim publishes them); the stand-in reads the seats, the
 # climate plugin the air, each with tokens of its own, made with the image.
-SRC_URI += "file://vehicle-standin file://ivx-vehicle-standin.scope file://ivx-hvac.scope file://ivx-hvac-set.scope file://ivx-dials-standin.service file://70-ivx-fingers.rules file://heard-from-standin.conf file://page.yaml file://pages-address.conf"
+SRC_URI += "file://vehicle-standin file://ivx-vehicle-standin.scope file://ivx-hvac.scope file://ivx-hvac-set.scope file://ivx-dials-standin.service file://70-ivx-fingers.rules file://heard-from-standin.conf file://page.yaml file://pages-address.conf file://tree.d"
 DEPENDS += "grpc grpc-native protobuf protobuf-native"
 EXTRA_OECMAKE += "-DIVX_VEHICLE_STANDIN=ON -DIVX_VEHICLE_BROKER=ON -DIVX_WEATHER_STANDIN=ON -DIVX_DIALS_STANDIN=ON"
 IVX_HVAC_VEHICLE = "IVX_VEHICLE_BROKER=127.0.0.1:55555;IVX_VEHICLE_BROKER_CA=/etc/kuksa-val/CA.pem;IVX_VEHICLE_BROKER_NAME=localhost;\
@@ -29,7 +29,7 @@ PACKAGECONFIG:append = " pane screen"
 # The plugins whose panels are pages (ivx-hmi ivi-core/web). Its CMake takes the engine where it finds it and says
 # nothing where it does not: here it must be there.
 DEPENDS += "qtwebengine"
-RDEPENDS:ivx-system-ui += "qtwebengine-prebuilt"
+RDEPENDS:ivx-system-ui += "qtwebengine-prebuilt openvirtualkeyboard"
 FILES:ivx-system-ui += "${sysconfdir}/ivx/services.d/page.yaml ${systemd_system_unitdir}/ivx-system-ui.service.d"
 do_configure:append() {
     grep -q '^Qt6WebEngineQuick_DIR:PATH=/' ${B}/CMakeCache.txt || bbfatal "Qt WebEngine was not found: no plugin's page would be shown"
@@ -37,11 +37,11 @@ do_configure:append() {
 PACKAGES =+ "ivx-vehicle-standin ivx-weather-standin ivx-dials-standin"
 SYSTEMD_PACKAGES += "ivx-dials-standin"
 SUMMARY:ivx-vehicle-standin = "The Vehicle Observer's stand-in, for the emulator"
-FILES:ivx-vehicle-standin = "${libexecdir}/ivx/vehicle-standin ${sysconfdir}/ivx/vehicle-standin ${sysconfdir}/ivx/vehicle/ivx-vehicle-standin.scope"
+FILES:ivx-vehicle-standin = "${libexecdir}/ivx/vehicle-standin ${sysconfdir}/ivx/vehicle-standin ${sysconfdir}/ivx/vehicle/ivx-vehicle-standin.scope ${nonarch_libdir}/theia/tree.d/ivx-vehicle-standin.json"
 FILES:ivx-plugin-hvac += "${sysconfdir}/ivx/vehicle/ivx-hvac.scope ${sysconfdir}/ivx/vehicle/ivx-hvac-set.scope"
 CONFFILES:ivx-vehicle-standin = "${sysconfdir}/ivx/vehicle-standin"
 SUMMARY:ivx-weather-standin = "The weather service's stand-in, for the emulator"
-FILES:ivx-weather-standin = "${libexecdir}/ivx/weather-standin"
+FILES:ivx-weather-standin = "${libexecdir}/ivx/weather-standin ${nonarch_libdir}/theia/tree.d/ivx-weather-standin.json"
 SUMMARY:ivx-dials-standin = "Six keys in place of the car's two dials, for the emulator"
 FILES:ivx-dials-standin = "${libexecdir}/ivx/dials-standin ${systemd_system_unitdir}/ivx-dials-standin.service \
                            ${nonarch_libdir}/udev/rules.d/70-ivx-fingers.rules"
@@ -56,6 +56,10 @@ do_install:append() {
     install -D -m 0644 ${UNPACKDIR}/vehicle-standin ${D}${sysconfdir}/ivx/vehicle-standin
     install -D -m 0644 ${UNPACKDIR}/ivx-vehicle-standin.scope ${D}${sysconfdir}/ivx/vehicle/ivx-vehicle-standin.scope
     install -m 0644 ${UNPACKDIR}/ivx-hvac.scope ${UNPACKDIR}/ivx-hvac-set.scope ${D}${sysconfdir}/ivx/vehicle/
+    # The stand-ins' files of Theia's tree. Their memory: about four times what they used. A group's name is no child's name, or Theia
+    # refuses the file; a group gives up alone.
+    install -d ${D}${nonarch_libdir}/theia/tree.d
+    install -m 0644 ${UNPACKDIR}/tree.d/*.json ${D}${nonarch_libdir}/theia/tree.d/
     install -D -m 0644 ${UNPACKDIR}/ivx-dials-standin.service ${D}${systemd_system_unitdir}/ivx-dials-standin.service
     install -D -m 0644 ${UNPACKDIR}/70-ivx-fingers.rules ${D}${nonarch_libdir}/udev/rules.d/70-ivx-fingers.rules
 }

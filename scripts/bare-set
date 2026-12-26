@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""What goes out of a whole image to make a bare one (IVX_BARE), and what of that the application needs again.
+
+    bare-set ROOTFS APPLICATION [ALSO...] -- KEEP...
+
+APPLICATION is a pattern of package names, ALSO are packages that the application uses and no package asks for, KEEP is what must stay: when one of
+those would go it says why and fails. Read from the image's
+own rpm data, nothing is changed. Lines on stdout: "first NAME", taken out and in the application's first bundle; "drop NAME", taken
+out and nowhere else.
+
+Out goes the application, Qt, and whatever asks for one of them (AGL's demonstration programs); then every library that nothing left
+asks for. A package group that asks for one of those goes too, and what else it named stays."""
+import collections, re, subprocess, sys
+
+QT = re.compile(r"(lib)?qt([a-z]|6)|openvirtualkeyboard$|maplibre-native-qt")
+
+
+def ask(root, form):
+    out = subprocess.run(["rpm", "--root", root, "--dbpath", "/var/lib/rpm", "-qa", "--qf", form], check=True, capture_output=True, text=True).stdout
+    return [line.split("\t") for line in out.splitlines()]
+
+
+def split(names, wants, application, also):
+    """names: all packages; wants: {package: those it asks for or recommends, and the ones that it needs}."""
+    needs, likes = wants
+    group = lambda n: n.startswith("packagegroup-")
+    mine = {n for n in names if re.fullmatch(application, n)}
+    out = mine | {n for n in names if QT.match(n)}
+    while more := {n for n in names if n not in out and needs[n] & out}:
+        out |= more
+
+    def reach(start, without=frozenset()):
+        seen, todo = set(), [n for n in start if n not in without]
+        while todo:
+            if (n := todo.pop()) not in seen:
+                seen.add(n)
+                todo += (needs[n] | likes[n]) - without - seen
+        return seen
+
+    asked = set().union(*needs.values(), *likes.values())
+    roots = {n for n in names if n not in asked}
+    roots |= {m for g in out if group(g) for m in needs[g] | likes[g]}
+    gone = set(names) - reach(roots, out)
+    first = gone & (reach(mine) | set(also))
+    return first, gone - first
+
+
+def main(argv):
+    at = argv.index("--")
+    (root, application, *also), keep = argv[:at], argv[at + 1:]
+    names = {n for n, in ask(root, "%{NAME}\n")}
+    gives = collections.defaultdict(set)
+    for form in ("[%{=NAME}\t%{PROVIDENAME}\n]", "[%{=NAME}\t%{FILENAMES}\n]"):
+        for n, what in ask(root, form):
+            gives[what].add(n)
+    wants = []
+    for tag in ("REQUIRENAME", "RECOMMENDNAME"):
+        one = collections.defaultdict(set)
+        for n, what in ask(root, "[%{=NAME}\t%{" + tag + "}\n]"):
+            one[n] |= gives.get(what, set()) - {n}
+        wants.append(one)
+    if lacks := set(also + keep) - names:
+        sys.exit("bare-set: not in the image: " + " ".join(sorted(lacks)))
+    first, drop = split(names, wants, application, also)
+    if lost := set(keep) & (first | drop):
+        sys.exit("bare-set: these must stay, and ask for what goes: " + "; ".join(
+            f"{n} ({', '.join(sorted(wants[0][n] & (first | drop))) or 'nobody asks for it'})" for n in sorted(lost)))
+    for word, those in (("first", first), ("drop", drop)):
+        for n in sorted(those):
+            print(word, n)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

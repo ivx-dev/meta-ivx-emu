@@ -17,6 +17,9 @@ IVX_PLUGIN_INSTALL = "1"
 # on the vehicle (ivx-bundle). Without it such a plugin needs a new image.
 IVX_VEHICLE_KEY_ON_UNIT = "1"
 
+# Nothing is behind the machine's second serial port: a login there is started again for ever.
+SERIAL_CONSOLES:qemux86-64 = "115200;ttyS0"
+
 # Room for software packages installed after the factory image (KB).
 IMAGE_ROOTFS_EXTRA_SPACE = "1048576"
 

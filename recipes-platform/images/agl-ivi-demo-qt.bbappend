@@ -1,3 +1,5 @@
+DESCRIPTION:append = " With ivx-flexgw-sim, which plays the car: for an emulator or a bench, never for a car."
+
 # The emulator image: QtGrpc for the Qt viewer of Nina's panel (panel.v1),
 # USB tools to see the emulated dials, and the WebP image plugin for her scenes.
 # The PipeWire tools (pw-dump, pw-cli; AGL builds PipeWire without pw-cat and so
@@ -55,28 +57,37 @@ ivx_theia_tree_check() {
     bbnote "$out"
 }
 
-# IVX_BARE = "1": a unit as it leaves the factory's first step: the shell and all that the application needs, without Nina and
-# without a plugin; they come over the air as its first bundle. The whole image is made and judged first and they are taken out of
-# it, so that what they ask for (the web engine, Nina's user) is there by itself; whatever in the base asks for one of them ends the
-# build. What was taken out is beside the image, IMAGE_NAME.first-bundle: that first bundle.
+# What of the image is the application, and comes and goes with a bundle: the shell, the audio service and its settings, Nina, every
+# plugin, the installer, and what plays the car's part for them. ivx-flexgw-sim is not of it: it is the emulator's car itself.
+IVX_APPLICATION = "ivx-(audiod|system-ui|nina-view|vehicle-domains|(vehicle|weather|dials)-standin|(manual|diagnostics)-stand-in|plugin-[a-z-]*)|nina-car-[a-z]*|wireplumber-config-ivx-aud"
+
+# IVX_BARE = "1": a unit as it leaves the factory's first step, with nothing of the application: AGL with its compositor, KUKSA, Theia,
+# Mender's client. The application comes over the air as its first bundle, with Qt and every library that it alone asks for. The whole
+# image is made and judged first; then scripts/bare-set says what goes, and whatever of the base still asks for it ends the build.
+# AGL's Qt demonstration goes too, and for good. Beside the image is IMAGE_NAME.first-bundle: that first bundle.
 IVX_BARE ??= "0"
-IVX_APPLICATION = "ivx-nina-view|ivx-plugin-[a-z-]*|nina-car-[a-z]*"
+IVX_BARE_ALSO = "qtgrpc qtgrpc-qmlplugins qtimageformats-plugins"
+IVX_BARE_KEEP = "agl-compositor kuksa-databroker theia-rig theia-services ivx-etcd mender-update mender-auth ivx-update-modules ivx-unit \
+    ivx-flexgw-sim ivx-emu-guest"
+IVX_BARE_SET := "${@os.path.normpath(d.getVar('THISDIR') + '/../../scripts/bare-set')}"
+do_rootfs[file-checksums] += "${IVX_BARE_SET}:True"
 ROOTFS_POSTPROCESS_COMMAND:append = "${@' ivx_bare;' if d.getVar('IVX_BARE') == '1' else ''}"
 ivx_bare() {
     rpm="rpm --root ${IMAGE_ROOTFS} --dbpath ${localstatedir}/lib/rpm"
     first=${IMGDEPLOYDIR}/${IMAGE_NAME}.first-bundle
-    ivx_bundle_folder image-$(echo ${IMAGE_NAME} | sed 's/.*[^0-9]\([0-9]\{14\}\).*/\1/')-first $first
-    gone=$($rpm -qa --qf '%{NAME}\n' | grep -xE '${IVX_APPLICATION}' | grep -vx ivx-plugin-tool)
+    python3 ${IVX_BARE_SET} ${IMAGE_ROOTFS} '${IVX_APPLICATION}' ${IVX_BARE_ALSO} -- ${IVX_BARE_KEEP} > ${T}/bare-set || bbfatal "bare-set does not say what goes"
+    ivx_bundle_folder image-$(echo ${IMAGE_NAME} | sed 's/.*[^0-9]\([0-9]\{14\}\).*/\1/')-first $first $(sed -n 's/^first //p' ${T}/bare-set)
+    gone=$(cut -d' ' -f2 ${T}/bare-set)
     files=$($rpm -ql $gone)
     out=$($rpm -e --noscripts $gone 2>&1) || bbfatal "the base asks for what a bare image has not: $out"
     for f in $files; do
         case $f in
             */ivx/vehicle/*.scope) rm -f ${IMAGE_ROOTFS}${f%.scope}.token ;;
-            ${systemd_system_unitdir}/*.service) find ${IMAGE_ROOTFS}${sysconfdir}/systemd/system -name $(basename $f) -type l -delete ;;
+            ${systemd_system_unitdir}/*.*) find ${IMAGE_ROOTFS}${sysconfdir}/systemd/system -name $(basename $f) -type l -delete ;;
         esac
     done
     out=$($rpm -U --test --ignoresize --ignorearch $first/*.rpm 2>&1) || bbfatal "the first bundle does not go into the bare image: $out"
-    bbnote "taken out: $(echo $gone)"
+    bbnote "taken out: $(echo $(cat ${T}/bare-set))"
 }
 
 # The image's own bundle, which ivx-bundle goes back to when a later one is not good; without it nothing is installed in the car.
@@ -85,25 +96,34 @@ ivx_bare() {
 IVX_BUNDLE_LIST := "${@os.path.normpath(d.getVar('THISDIR') + '/../../recipes-mender/ivx-update-modules/files/ivx-bundle-list')}"
 do_rootfs[file-checksums] += "${IVX_BUNDLE_LIST}:True"
 ROOTFS_POSTPROCESS_COMMAND:append = " ivx_own_bundle;"
-# ivx_bundle_folder NAME FOLDER: a bundle of what is in the image now
+# ivx_bundle_folder NAME FOLDER PACKAGE...: a bundle of these packages of the image
 ivx_bundle_folder() {
     ask="rpm --root ${IMAGE_ROOTFS} --dbpath ${localstatedir}/lib/rpm -q --qf"
-    install -d $2
-    for one in $($ask '%{NAME}/%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm\n' -a | grep -E '^(ivx-(audiod|system-ui|nina-view|vehicle-domains|vehicle-standin|plugin-[a-z-]*)|nina-car-[a-z]*)/' | grep -v '^ivx-plugin-tool/'); do
+    bundle=$1
+    to=$2
+    shift 2
+    install -d $to
+    for one in $($ask '%{NAME}/%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm\n' "$@"); do
         file=$(find ${WORKDIR}/oe-rootfs-repo/ -name "${one#*/}" | head -n 1)
         [ -n "$file" ] || bbfatal "the image has $one and the build no file of it"
-        cp $file $2/
-        chmod 0644 $2/${one#*/}
+        cp $file $to/
+        chmod 0644 $to/${one#*/}
     done
-    sh ${IVX_BUNDLE_LIST} $1 "$($ask '%{VERSION}' theia-runtime)" "$($ask '%{VERSION}' qtbase)" $2 || bbfatal "the image's own bundle has no list"
+    sh ${IVX_BUNDLE_LIST} $bundle "$($ask '%{VERSION}' theia-runtime)" "$($ask '%{VERSION}' qtbase)" $to || bbfatal "the image's own bundle has no list"
 }
 ivx_own_bundle() {
     ask="rpm --root ${IMAGE_ROOTFS} --dbpath ${localstatedir}/lib/rpm -q --qf"
     to=${IMAGE_ROOTFS}${localstatedir}/lib/ivx/bundles
     name=image-$(echo ${IMAGE_NAME} | sed 's/.*[^0-9]\([0-9]\{14\}\).*/\1/')
-    ivx_bundle_folder $name $to/$name
+    if [ "${IVX_BARE}" = 1 ]; then     # nothing is a state to go back to as well
+        install -d $to
+        printf 'current nothing\nformer -\n' > $to/state
+        chown -R root:root ${IMAGE_ROOTFS}${localstatedir}/lib/ivx/bundles
+        return 0
+    fi
+    ivx_bundle_folder $name $to/$name $($ask '%{NAME}\n' -a | grep -xE '${IVX_APPLICATION}')
+    to=${IMAGE_ROOTFS}${localstatedir}/lib/ivx/bundles
     for d in ${IMAGE_ROOTFS}${datadir}/ivx/plugins/*/; do        # one that is not in it could not be laid again
-        [ -d $d ] || continue       # a bare image has none
         p=$($ask '%{NAME}' -f ${datadir}/ivx/plugins/$(basename $d))
         grep -q "^package $p " $to/$name/bundle || bbfatal "the plugin $(basename $d) ($p) is not in the image's own bundle"
     done
@@ -127,12 +147,12 @@ ivx_zone() {
     echo ${IVX_ZONE} > ${IMAGE_ROOTFS}${sysconfdir}/timezone
 }
 
-# The name that Mender's client says to its server: the image's own, as its bundle is called. The client takes it from this file at
+# The name that Mender's client says to its server: the image's own, as its bundle is called where it has one. The client takes it from this file at
 # its first start; meta-mender makes it only for its own partitions, and without it the server reads "unknown".
 do_rootfs[depends] += "mender-artifact-native:do_populate_sysroot"
 ROOTFS_POSTPROCESS_COMMAND:append = " ivx_mender_name;"
 ivx_mender_name() {
-    name=$(sed -n 's/^current //p' ${IMAGE_ROOTFS}${localstatedir}/lib/ivx/bundles/state)
+    name=image-$(echo ${IMAGE_NAME} | sed 's/.*[^0-9]\([0-9]\{14\}\).*/\1/')
     mender-artifact write bootstrap-artifact --artifact-name $name --provides "rootfs-image.version:$name" --clears-provides "rootfs-image.*" \
         --compatible-types ${MENDER_DEVICE_TYPE} --version 3 --output-path ${IMAGE_ROOTFS}${localstatedir}/lib/mender/bootstrap.mender ||
         bbfatal "no bootstrap artifact"
