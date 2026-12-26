@@ -55,31 +55,75 @@ ivx_theia_tree_check() {
     bbnote "$out"
 }
 
+# IVX_BARE = "1": a unit as it leaves the factory's first step: the shell and all that the application needs, without Nina and
+# without a plugin; they come over the air as its first bundle. The whole image is made and judged first and they are taken out of
+# it, so that what they ask for (the web engine, Nina's user) is there by itself; whatever in the base asks for one of them ends the
+# build. What was taken out is beside the image, IMAGE_NAME.first-bundle: that first bundle.
+IVX_BARE ??= "0"
+IVX_APPLICATION = "ivx-nina-view|ivx-plugin-[a-z-]*|nina-car-[a-z]*"
+ROOTFS_POSTPROCESS_COMMAND:append = "${@' ivx_bare;' if d.getVar('IVX_BARE') == '1' else ''}"
+ivx_bare() {
+    rpm="rpm --root ${IMAGE_ROOTFS} --dbpath ${localstatedir}/lib/rpm"
+    first=${IMGDEPLOYDIR}/${IMAGE_NAME}.first-bundle
+    ivx_bundle_folder image-$(echo ${IMAGE_NAME} | sed 's/.*[^0-9]\([0-9]\{14\}\).*/\1/')-first $first
+    gone=$($rpm -qa --qf '%{NAME}\n' | grep -xE '${IVX_APPLICATION}' | grep -vx ivx-plugin-tool)
+    files=$($rpm -ql $gone)
+    out=$($rpm -e --noscripts $gone 2>&1) || bbfatal "the base asks for what a bare image has not: $out"
+    for f in $files; do
+        case $f in
+            */ivx/vehicle/*.scope) rm -f ${IMAGE_ROOTFS}${f%.scope}.token ;;
+            ${systemd_system_unitdir}/*.service) find ${IMAGE_ROOTFS}${sysconfdir}/systemd/system -name $(basename $f) -type l -delete ;;
+        esac
+    done
+    out=$($rpm -U --test --ignoresize $first/*.rpm 2>&1) || bbfatal "the first bundle does not go into the bare image: $out"
+    bbnote "taken out: $(echo $gone)"
+}
+
 # The image's own bundle, which ivx-bundle goes back to when a later one is not good; without it nothing is installed in the car.
 # It is the very package files this image is made of: the shell, the audio service, her core and every plugin, which ask for each
 # other's exact build; and the played car and whose each of its domains is, for a plugin may bring a new signal.
 IVX_BUNDLE_LIST := "${@os.path.normpath(d.getVar('THISDIR') + '/../../recipes-mender/ivx-update-modules/files/ivx-bundle-list')}"
 do_rootfs[file-checksums] += "${IVX_BUNDLE_LIST}:True"
 ROOTFS_POSTPROCESS_COMMAND:append = " ivx_own_bundle;"
+ivx_bundle_folder() {       # NAME FOLDER: a bundle of what is in the image now
+    ask="rpm --root ${IMAGE_ROOTFS} --dbpath ${localstatedir}/lib/rpm -q --qf"
+    install -d $2
+    for one in $($ask '%{NAME}/%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm\n' -a | grep -E '^(ivx-(audiod|system-ui|nina-view|vehicle-domains|vehicle-standin|plugin-[a-z-]*)|nina-car-[a-z]*)/' | grep -v '^ivx-plugin-tool/'); do
+        file=$(find ${WORKDIR}/oe-rootfs-repo/ -name "${one#*/}" | head -n 1)
+        [ -n "$file" ] || bbfatal "the image has $one and the build no file of it"
+        cp $file $2/
+        chmod 0644 $2/${one#*/}
+    done
+    sh ${IVX_BUNDLE_LIST} $1 "$($ask '%{VERSION}' theia-runtime)" "$($ask '%{VERSION}' qtbase)" $2 || bbfatal "the image's own bundle has no list"
+}
 ivx_own_bundle() {
     ask="rpm --root ${IMAGE_ROOTFS} --dbpath ${localstatedir}/lib/rpm -q --qf"
     to=${IMAGE_ROOTFS}${localstatedir}/lib/ivx/bundles
     name=image-$(echo ${IMAGE_NAME} | sed 's/.*[^0-9]\([0-9]\{14\}\).*/\1/')
-    install -d $to/$name
-    for one in $($ask '%{NAME}/%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm\n' -a | grep -E '^(ivx-(audiod|system-ui|nina-view|vehicle-domains|vehicle-standin|plugin-[a-z-]*)|nina-car-[a-z]*)/' | grep -v '^ivx-plugin-tool/'); do
-        file=$(find ${WORKDIR}/oe-rootfs-repo/ -name "${one#*/}" | head -n 1)
-        [ -n "$file" ] || bbfatal "the image has $one and the build no file of it"
-        cp $file $to/$name/
-        chmod 0644 $to/$name/${one#*/}
-    done
-    sh ${IVX_BUNDLE_LIST} $name "$($ask '%{VERSION}' theia-runtime)" "$($ask '%{VERSION}' qtbase)" $to/$name || bbfatal "the image's own bundle has no list"
+    ivx_bundle_folder $name $to/$name
     for d in ${IMAGE_ROOTFS}${datadir}/ivx/plugins/*/; do        # one that is not in it could not be laid again
+        [ -d $d ] || continue       # a bare image has none
         p=$($ask '%{NAME}' -f ${datadir}/ivx/plugins/$(basename $d))
         grep -q "^package $p " $to/$name/bundle || bbfatal "the plugin $(basename $d) ($p) is not in the image's own bundle"
     done
     printf 'current %s\nformer -\n' $name > $to/state
     chown -R root:root ${IMAGE_ROOTFS}${localstatedir}/lib/ivx/bundles
     bbnote "$(grep -c '^package ' $to/$name/bundle) packages in $name: $(du -sk $to/$name | cut -f1) KiB"
+}
+
+# Mender's client asks a service outside where the car is and tells its server the town: a car's place goes nowhere.
+ROOTFS_POSTPROCESS_COMMAND:append = " ivx_no_place;"
+ivx_no_place() {
+    rm -f ${IMAGE_ROOTFS}${datadir}/mender/inventory/mender-inventory-geo
+}
+
+# The clock on the screen shows the hour of the place where the image is built and tried.
+IVX_ZONE = "${@os.path.realpath('/etc/localtime').partition('/zoneinfo/')[2]}"
+ROOTFS_POSTPROCESS_COMMAND:append = "${@' ivx_zone;' if d.getVar('IVX_ZONE') else ''}"
+ivx_zone() {
+    [ -f ${IMAGE_ROOTFS}${datadir}/zoneinfo/${IVX_ZONE} ] || bbfatal "no time zone ${IVX_ZONE} in the image"
+    ln -sfn ${datadir}/zoneinfo/${IVX_ZONE} ${IMAGE_ROOTFS}${sysconfdir}/localtime
+    echo ${IVX_ZONE} > ${IMAGE_ROOTFS}${sysconfdir}/timezone
 }
 
 # The name that Mender's client says to its server: the image's own, as its bundle is called. The client takes it from this file at

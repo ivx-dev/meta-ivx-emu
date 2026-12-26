@@ -67,5 +67,7 @@ FILES:${PN} = "/opt/theia /usr/lib/theia/tree.d ${sysconfdir} ${systemd_system_u
 # An image has one of them; both together stop the build (RCONFLICTS). Set in the build's local configuration.
 IVX_CLIMATE_PLUGIN ??= "ivx-plugin-hvac"
 RDEPENDS:${PN} = "bash theia-runtime theia-services ivx-etcd etcd-cpp-apiv3 \
-    kernel-module-tipc openssl-bin tar zstd ivx-plugin-web-radio \
-    ivx-plugin-weather ivx-plugin-feeds ${IVX_CLIMATE_PLUGIN} ivx-plugin-narration ivx-plugin-timers ivx-plugin-settings ivx-plugin-videos ivx-plugin-agenda ivx-plugin-screen openvirtualkeyboard ivx-dials-standin ivx-vehicle-standin ivx-weather-standin"
+    kernel-module-tipc openssl-bin tar zstd openvirtualkeyboard ivx-dials-standin ivx-vehicle-standin ivx-weather-standin"
+# In every image, and yet a bare one (IVX_BARE) can be without them.
+RRECOMMENDS:${PN} = "ivx-plugin-web-radio ivx-plugin-weather ivx-plugin-feeds ${IVX_CLIMATE_PLUGIN} ivx-plugin-narration \
+    ivx-plugin-timers ivx-plugin-settings ivx-plugin-videos ivx-plugin-agenda ivx-plugin-screen"
