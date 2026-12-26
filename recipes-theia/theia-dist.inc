@@ -7,7 +7,8 @@ THEIA_RPM_RELEASE ??= "1"
 
 # The release a unit shows names the Theia build it came from: r2.g<commit> (0.3.4-r2.g1dbca483.0 on a unit), not r0
 # for every build. Two builds both called 0.3.4 hid once that a unit ran a supervisor without a mend. The commit is taken
-# from THEIA_DIST's name (theia-dist-<commit>[-arch]) or given as THEIA_COMMIT; without one the build stops. The "2"
+# from THEIA_DIST's name (theia-dist-<commit>[-arch]) or given as THEIA_COMMIT; without one these recipes are
+# skipped, with the reason: a build that needs them stops and says it, one that has no Theia goes on. The "2"
 # is the step from r0, so that rpm takes r2.g... as newer than the builds before; Theia itself changes only with a
 # whole image, so two r2 builds are never laid over each other.
 def theia_commit(d):
@@ -17,7 +18,7 @@ def theia_commit(d):
         return given
     m = re.match(r"theia-dist-([0-9a-f]{7,40})(-[a-z0-9_]+)?$", os.path.basename(os.path.normpath(d.getVar("THEIA_DIST") or "")))
     if not m:
-        bb.fatal("THEIA_DIST is not named theia-dist-<commit>: say the Theia commit it was built from with THEIA_COMMIT")
+        raise bb.parse.SkipRecipe("THEIA_DIST is not named theia-dist-<commit>: say the Theia commit it was built from with THEIA_COMMIT")
     return m.group(1)
 PR = "r2.g${@theia_commit(d)}"
 
