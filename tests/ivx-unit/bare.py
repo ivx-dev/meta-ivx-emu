@@ -1,6 +1,6 @@
 """Two bare units (Theia and the shell, no Nina, no plugin) become whole cars over the air: started, enrolled, then the first bundle.
 
-    python3 bare.py IVX BARE.wic RUN PORT NAME1 NAME2 --bundle FILE.mender --packages FOLDER [--by ground-station] [--windows] [--make-bare] [--updates] [--stand]
+    python3 bare.py IVX BARE.wic RUN PORT NAME1 NAME2 --bundle FILE.mender --packages FOLDER [--by ground-station] [--windows] [--make-bare] [--updates] [--stand] [--enrol-only]
 
 FILE.mender is the bundle whose packages lie in FOLDER with their list `bundle`. Mender's server says who gets it: NAME1 first, alone.
 --windows: both screens on this desk, titled with the units' names; the two guests run on when this has ended (their processes are in
@@ -8,6 +8,7 @@ RUN/pids). --make-bare: BARE.wic is a whole image, and what a bundle brings is t
 show whether a really bare image has the libraries. --updates: then NAME1 alone gets four more, one after the other: a plugin in a newer
 build, two plugins gone, both there again, and one with a plugin that dies, which must be taken back; NAME2 must not notice. --stand: the units stand already, bare and unknown to the server, as open.py
 left them: RUN/NAME has NAME.wic, run/ and pid. They are registered now, switched off and on again, and go the same way.
+--enrol-only: ends when both are enrolled and each other's key was refused; nothing is installed, and --bundle and --packages are not asked for.
 The keys, the server and the ground station's key: see ivxemu.unit and two.py.
 """
 import argparse
@@ -209,22 +210,25 @@ def main():
         p.add_argument(n, type=pathlib.Path)
     p.add_argument("port", type=int)
     p.add_argument("names", nargs=2)
-    p.add_argument("--bundle", type=pathlib.Path, required=True)
-    p.add_argument("--packages", type=pathlib.Path, required=True)
+    p.add_argument("--bundle", type=pathlib.Path)
+    p.add_argument("--packages", type=pathlib.Path)
     p.add_argument("--by", choices=["mender", "ground-station"], default="mender")
     p.add_argument("--windows", action="store_true")
     p.add_argument("--make-bare", action="store_true")
     p.add_argument("--updates", action="store_true")
     p.add_argument("--stand", action="store_true")
+    p.add_argument("--enrol-only", action="store_true")
     a = p.parse_args()
-    a.ivx, a.image, a.run, a.bundle, a.packages = (x.resolve() for x in (a.ivx, a.image, a.run, a.bundle, a.packages))
+    if not a.enrol_only and not (a.bundle and a.packages):
+        p.error("--bundle and --packages, or --enrol-only")
+    a.ivx, a.image, a.run, a.bundle, a.packages = (x and x.resolve() for x in (a.ivx, a.image, a.run, a.bundle, a.packages))
     assert 2272 not in (a.port, a.port + 1), "that is the owner's guest"
     assert a.stand == a.run.exists(), "RUN is there already, or with --stand is not"
     sys.path.insert(0, str(a.ivx / "integration/emu"))
     from ivxemu import fleet, unit
     server, pool = fleet.Mender(), concurrent.futures.ThreadPoolExecutor(2)
-    lines = [x.split() for x in (a.packages / "bundle").read_text().splitlines()]
-    name, listed = next(x[1] for x in lines if x[0] == "name"), {x[1]: x[2] for x in lines if x[0] == "package"}
+    lines = [x.split() for x in (a.packages / "bundle").read_text().splitlines()] if a.packages else []
+    name, listed = next((x[1] for x in lines if x[0] == "name"), ""), {x[1]: x[2] for x in lines if x[0] == "package"}
     A, B = ((Standing if a.stand else two.Unit)(a, unit, fleet, n, a.port + i) for i, n in enumerate(a.names))
 
     def both(f):
@@ -261,6 +265,12 @@ def main():
         both(two.Unit.ready)
         both(is_bare)
         both(shell_is_up)
+        if a.enrol_only:
+            print("-- each with the other's key", flush=True)
+            refused(unit, server, A, B, a.run)
+            refused(unit, server, B, A, a.run)
+            check("both go on with their own keys", all([two.print_of(s["pubkey"]) for s in server.find(device_id=u.ident)[0]["auth_sets"]] == [u.keys["mender"]] for u in (A, B)))
+            return bool(two.bad)
         print("-- the first bundle, to", A.name, "alone", flush=True)
         if name not in [x["name"] for x in server.artifacts()]:
             server.upload(a.bundle)
@@ -284,9 +294,12 @@ def main():
             updates(a, server, deploy, A, B, name, listed, theia, qt)
     finally:
         (a.run / "pids").write_text("".join(f"{u.name} {u.g.vm.proc.pid} port {u.g.port}\n" for u in (A, B) if u.g.vm.proc))
+        for u in (A, B):
+            if u.g.vm.proc:
+                (u.dir / "pid").write_text(f"{u.g.vm.proc.pid}\n")
         if not a.windows:
             both(lambda u: u.g.vm.stop())
-    print("ALL GOOD" if not two.bad else f"{two.bad} FAILED")
+        print("ALL GOOD" if not two.bad and not sys.exc_info()[0] else f"{two.bad} FAILED", flush=True)
     return bool(two.bad)
 
 
