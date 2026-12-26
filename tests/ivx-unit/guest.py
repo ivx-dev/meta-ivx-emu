@@ -95,7 +95,7 @@ def enrolled(g, begin, first, asked=False):
 
 
 server = fleet.Mender()
-ident = unit.make(a.name, "10.0.2.2")
+ident = unit.make(a.name, "10.0.2.2", local_ca=True)
 assert not server.find(device_id=ident), "the server knows that name already"
 a.run.mkdir(parents=True)
 card = unit.into(a.image, a.name, a.run / f"{a.name}.wic")

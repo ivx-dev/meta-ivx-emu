@@ -56,7 +56,7 @@ class Unit:
 
     def __init__(self, a, unit, fleet, name, port):
         self.unit, self.server, self.name, self.dir, self.by = unit, fleet.Mender(), name, a.run / name, a.by
-        self.ident = unit.make(name, "10.0.2.2")
+        self.ident = unit.make(name, "10.0.2.2", local_ca=True)
         assert not self.server.find(device_id=self.ident), f"the server knows {name} already"
         self.dir.mkdir(parents=True)
         card = unit.into(a.image, name, self.dir / f"{name}.wic")

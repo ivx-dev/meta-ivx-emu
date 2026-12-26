@@ -68,7 +68,7 @@ def repack(pack, change, sums=True):
 with tempfile.TemporaryDirectory() as t:
     t = pathlib.Path(t)
     (t / "server.crt").write_text("a certificate\n")
-    make = lambda n: unit.make(n, "192.0.2.10", units=t / "units", pki_dir=t / "pki", server_crt=t / "server.crt")  # noqa: E731
+    make = lambda n: unit.make(n, "192.0.2.10", units=t / "units", pki_dir=t / "pki", server_crt=t / "server.crt", local_ca=True)  # noqa: E731
     ident, other = make("one"), make("two")
     pack = (t / "units/one/ivx-unit.tar").read_bytes()
 
