@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Initialise a new, empty SoftHSM2 store for one program, by PKCS#11 itself.
+
+    ivx-zone-token MODULE LABEL PINFILE
+
+The user PIN is read from PINFILE (root 0400, written by ivx-zone); the security officer's PIN is drawn here and
+forgotten, so the store is never initialised again. softhsm2-util would want both PINs on its command line or a
+terminal: a command line is readable by every user of the unit, and there is no terminal at the first start.
+It refuses a store that has a token already. It prints no PIN.
+"""
+import ctypes as c
+import os
+
+import sys
+
+CKR_OK = 0
+CKF_TOKEN_INITIALIZED = 0x400
+CKF_RW_SESSION, CKF_SERIAL_SESSION = 0x2, 0x4
+CKU_SO = 0
+U = c.c_ulong
+
+
+class TokenInfo(c.Structure):
+    _fields_ = [("label", c.c_char * 32), ("manufacturerID", c.c_char * 32), ("model", c.c_char * 16),
+                ("serialNumber", c.c_char * 16), ("flags", U)] + [(n, U) for n in (
+                    "maxSessions", "sessions", "maxRw", "rw", "maxPin", "minPin",
+                    "totalPublic", "freePublic", "totalPrivate", "freePrivate")] + [
+                ("hw", c.c_ubyte * 2), ("fw", c.c_ubyte * 2), ("utcTime", c.c_char * 16)]
+
+
+def main():
+    if len(sys.argv) != 4:
+        sys.exit(__doc__)
+    module, label, pinfile = sys.argv[1:]
+    pin = open(pinfile, "rb").read().strip()
+    if len(pin) < 16:
+        sys.exit("ivx-zone-token: the PIN file is too short")
+    so = os.urandom(32).hex().encode()
+    p = c.CDLL(module)
+
+    def call(name, *args):
+        rv = getattr(p, name)(*args)
+        if rv != CKR_OK:
+            sys.exit(f"ivx-zone-token: {name} answered 0x{rv:x}")
+
+    call("C_Initialize", None)
+    try:
+        n = U(0)
+        call("C_GetSlotList", c.c_ubyte(0), None, c.byref(n))
+        slots = (U * n.value)()
+        call("C_GetSlotList", c.c_ubyte(0), slots, c.byref(n))
+        free = []
+        for s in slots[:n.value]:
+            info = TokenInfo()
+            call("C_GetTokenInfo", U(s), c.byref(info))
+            if info.flags & CKF_TOKEN_INITIALIZED:
+                sys.exit("ivx-zone-token: this store has a token already: it is not initialised again")
+            free.append(s)
+        if len(free) != 1:
+            sys.exit(f"ivx-zone-token: {len(free)} free slots, not one")
+        slot = U(free[0])
+        call("C_InitToken", slot, c.c_char_p(so), U(len(so)), c.c_char_p(label.encode()[:32].ljust(32)))
+        session = U(0)
+        # the initialised token keeps its slot here; SoftHSM numbers it anew only for the next process
+        call("C_OpenSession", slot, U(CKF_SERIAL_SESSION | CKF_RW_SESSION), None, None, c.byref(session))
+        call("C_Login", session, U(CKU_SO), c.c_char_p(so), U(len(so)))
+        call("C_InitPIN", session, c.c_char_p(pin), U(len(pin)))
+        call("C_Logout", session)
+        call("C_CloseSession", session)
+    finally:
+        so = None
+        p.C_Finalize(None)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    main()

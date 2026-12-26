@@ -13,7 +13,9 @@ W=$R/var/lib/ivx/unit.new
 OLD=$R/boot/ivx-unit.old                   # a pack that was taken: only to be removed
 # Beside these a pack may have wifi/SERVICE/settings: networks as ConnMan keeps them, each of one board's own wireless address.
 WIFI='wifi/wifi_[0-9a-f]{12}_([0-9a-f]{2}){1,32}_managed_psk/settings'
-KNOWN="device-id made mender.pem server server.crt theia-ca.crt theia.crt theia.key"
+KNOWN="device-id made server server.crt theia-ca.crt theia.crt theia.key"
+# The update client's key is no longer brought: the unit makes it in its security zone (ivx-zone). A pack that still has one
+# is refused, and its key is laid nowhere.
 
 no() { echo "ivx-unit: $*" >&2; exit 1; }
 
@@ -48,6 +50,7 @@ rm -rf "$W"
 mkdir -p "$W"
 trap 'rm -rf "$W"' EXIT
 tar -x -f "$PACK" -C "$W" --no-same-owner || no "the pack cannot be read"
+[ ! -e "$W/mender.pem" ] || no "the pack brings an update key: the unit makes its own (the security zone), and this pack is refused"
 for f in $KNOWN sums; do [ -f "$W/$f" ] && [ ! -L "$W/$f" ] || no "the pack has no $f"; done
 [ -z "$(find "$W" ! -type f ! -type d)" ] || no "the pack has what is no file"
 has=$(cd "$W" && find . -type f ! -path ./sums | sed 's,^[.]/,,' | sort)
@@ -67,7 +70,6 @@ grep -qxE '[0-9.]+( [a-z0-9.-]+)+' "$W/server" && [ "$(wc -l < "$W/server")" = 1
 lay theia.key /etc/theia/pki/device.key 640 theia
 lay theia-ca.crt /etc/theia/pki/ca.crt 644 theia
 lay theia.crt /etc/theia/pki/device.crt 644 theia
-lay mender.pem /var/lib/mender/mender-agent.pem 600 root
 # The server's name stays the image's; the pack says which address it has.
 cp "$R/etc/hosts" "$W/hosts"
 for n in $(cut -d' ' -f2- "$W/server"); do

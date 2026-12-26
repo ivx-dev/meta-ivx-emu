@@ -1,0 +1,21 @@
+# OpenSSL for the update client (mender-authd): the default provider, and pkcs11-provider in front of the update
+# client's own SoftHSM2 store in the security zone. The key and its PIN are named by the pkcs11: URI in mender.conf
+# (pin-source=file:, a file beside the store that only root reads: the zone is emulated, root can use the key, the
+# model's Z7). A token PIN in this file makes pkcs11-provider 1.2 fail to make a key ("token not present").
+openssl_conf = ivx_zone
+
+[ivx_zone]
+providers = ivx_zone_providers
+
+[ivx_zone_providers]
+default = ivx_zone_default
+pkcs11 = ivx_zone_pkcs11
+
+[ivx_zone_default]
+activate = 1
+
+[ivx_zone_pkcs11]
+module = @LIBDIR@/ossl-modules/pkcs11.so
+pkcs11-module-path = @LIBDIR@/softhsm/libsofthsm2.so
+pkcs11-module-load-behavior = early
+activate = 1

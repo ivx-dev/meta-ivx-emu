@@ -1,0 +1,21 @@
+[Unit]
+Description=IVX: the security zone (emulated), its identity and the keys of the update client and the shell server
+# The device id comes first (ivx-unit, from the unit's pack, or Mender's identity script).
+After=ivx-unit.service local-fs.target
+Before=mender-authd.service mender-updated.service sshd.socket sshdgenkeys.service
+RequiresMountsFor=/security-zone /var/lib/mender
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/ivx/ivx-zone
+# A refusal is said where somebody at the unit sees it, and in the journal.
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

@@ -76,8 +76,9 @@ with tempfile.TemporaryDirectory() as t:
     code, said = run(r)
     whole = tree(r)
     want = {"etc/hosts": 0o644, "etc/theia/pki/ca.crt": 0o644, "etc/theia/pki/device.crt": 0o644, "etc/theia/pki/device.key": 0o640,
-            "var/lib/mender/device-id": 0o644, "var/lib/mender/mender-agent.pem": 0o600, "usr/local/share/ca-certificates/mender/server.crt": 0o444}
+            "var/lib/mender/device-id": 0o644, "usr/local/share/ca-certificates/mender/server.crt": 0o444}
     check("a pack is laid, with its modes, and is gone", code == 0 and {k: v[1] for k, v in whole.items()} == want, (code, said, {k: oct(v[1]) for k, v in whole.items()}))
+    check("no update key is laid: the unit makes its own in the security zone", not (r / "var/lib/mender/mender-agent.pem").exists())
     check("the unit is the pack's", whole["var/lib/mender/device-id"][0].decode().strip() == ident)
     check("no key is said", "PRIVATE" not in said and ident in said, said)
     check("the server's name has the pack's address alone", whole["etc/hosts"][0].decode() ==
@@ -100,14 +101,20 @@ with tempfile.TemporaryDirectory() as t:
 
     def drop(f): f.pop("theia.key")
     def more(f): f["authorized_keys"] = b"x"
-    def torn(f): f["mender.pem"] = f["mender.pem"][:-20]
+    def torn(f): f["theia.key"] = f["theia.key"][:-20]
+    def brought(f): f["mender.pem"] = b"-----BEGIN PRIVATE KEY-----\nnot one\n-----END PRIVATE KEY-----\n"
     def name(f): f["device-id"] = b"x; reboot\n"
     def serv(f): f["server"] = b"192.0.2.10 docker.mender.io\n6.6.6.6 localhost\n"
     for what, p in {"a file is missing": repack(pack, drop), "a file too many": repack(pack, more), "a torn key": repack(pack, torn, sums=False),
-                    "no device id": repack(pack, name), "two lines for the hosts": repack(pack, serv), "half a pack": pack[:len(pack) // 2], "no tar": b"x" * 4096}.items():
+                    "no device id": repack(pack, name), "two lines for the hosts": repack(pack, serv), "half a pack": pack.rstrip(b"\0")[:len(pack.rstrip(b"\0")) // 2],     # half of its data, not of the tar's zero padding
+                    "a pack that brings an update key": repack(pack, brought), "no tar": b"x" * 4096}.items():
         r = root(t, what.replace(" ", "-"), p)
         code, said = run(r)
         check(f"refused, nothing changed: {what}", code == 1 and set(tree(r)) == {"etc/hosts", "boot/ivx-unit.tar"} and tree(r)["etc/hosts"][0].decode() == HOSTS, (code, said, list(tree(r))))
+
+    r = root(t, "brought-key-why", repack(pack, brought))
+    code, said = run(r)
+    check("a pack that brings an update key is refused, and says why: the unit makes its own", code == 1 and "update key" in said, said)
 
     # The board's own Wi-Fi: laid as ConnMan keeps it, and the wireless switched on where nothing was said yet.
     service = "wifi_020000000001_" + "Invented".encode().hex() + "_managed_psk"

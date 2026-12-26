@@ -1,0 +1,137 @@
+#!/bin/sh
+# The security zone of this unit, emulated in a folder: its layout and modes, its identity, and the keys of root's
+# own programs, made on the unit in the engine (SoftHSM2), never brought to it. It runs at every start, before the
+# update client and the shell server, which do not start without it.
+#
+# It makes what was never made, and nothing a second time: a unit that had a key and finds it gone is not given a
+# new one without a word (a new identity is a new enrolment). Then it refuses, says why, and the programs that need
+# the zone stay down. Closed when in doubt.
+#
+# What this zone proves, and what not: it is EMULATED. Each store's PIN is a file beside it that only root reads,
+# so root on this unit can use every key in it, and whoever reads the disk has them. It shows that the keys are
+# made here, leave only as public halves, and are used through the engine; not that they resist whoever holds the
+# board. The register says "emulated" for such a unit.
+#
+# No key and no PIN is ever printed.
+set -eu
+umask 077
+export LC_ALL=C
+R=${IVX_ZONE_ROOT:-}                         # the tests' own root; empty on a unit
+Z=$R/security-zone
+TRUST_FROM=$R/usr/share/ivx/trust            # the fleet's public files, in the image (ivx-fleet-trust)
+IDENTITY=${IVX_ZONE_IDENTITY:-$R/usr/share/mender/identity/mender-device-identity}
+OPENSSL_MENDER=${IVX_ZONE_OPENSSL_CONF:-/etc/ivx/zone/openssl-mender-auth.cnf}
+SOFTHSM=${IVX_ZONE_SOFTHSM:-/usr/lib/softhsm/libsofthsm2.so}
+LIBEXEC=${IVX_ZONE_LIBEXEC:-/usr/libexec/ivx}
+
+no() {
+    echo "ivx-zone: REFUSED: $*" >&2
+    echo "ivx-zone: the update client and the shell server stay down until this is mended (a new enrolment makes new keys)" >&2
+    exit 1
+}
+say() { echo "ivx-zone: $*"; }
+
+dir() {     # folder, mode, owner
+    mkdir -p "$1"
+    chmod "$2" "$1"
+    [ -n "$R" ] || chown "$3" "$1"
+}
+
+file_in() {     # text, file, mode: written whole or not at all
+    printf '%s\n' "$1" > "$2.new"
+    chmod "$3" "$2.new"
+    mv -f "$2.new" "$2"
+}
+
+# --- the layout (the model's section 4; steps/zone-partition.md for the modes)
+dir "$Z" 0755 root:root
+dir "$Z/id" 0755 root:root
+dir "$Z/certs" 0755 root:root
+dir "$Z/trust" 0755 root:root
+dir "$Z/trust/release" 0755 root:root
+dir "$Z/state" 0755 root:root
+dir "$Z/tokens" 0755 root:root
+
+# --- the unit's id: what the update client says of it (its identity script)
+said=$("$IDENTITY" 2>/dev/null | sed -n 's/^device_id=//p' | head -1)
+[ -n "$said" ] || no "the identity script names no device id"
+if [ -s "$Z/id/unit" ]; then
+    [ "$(cat "$Z/id/unit")" = "$said" ] || no "the zone is of the unit '$(cat "$Z/id/unit")', the update client says '$said'"
+else
+    file_in "$said" "$Z/id/unit" 0644
+fi
+[ -s "$Z/id/lifecycle" ] || file_in manufacturing "$Z/id/lifecycle" 0644
+lifecycle=$(cat "$Z/id/lifecycle")
+file_in "emulated
+The keys are in SoftHSM2 stores under tokens/, one per program's user. Each store's PIN is a file beside it that only
+root reads: root on this unit can use every key, and whoever reads its disk has them (the model's Z7). The register
+records this unit as emulated (Z9)." "$Z/id/kind" 0644
+
+# --- trust/: the fleet's public files, from the image, laid once while the unit is in manufacturing
+if [ ! -s "$Z/trust/release/release.pem" ]; then
+    [ "$lifecycle" = manufacturing ] || no "the zone has no release key and the unit is in '$lifecycle': only a signed update lays trust/ now"
+    for f in fleet-ca.crt release/release.pem release/spare.pem; do
+        [ -s "$TRUST_FROM/$f" ] || no "the image has no $f of a fleet: it was built for none (IVX_FLEET_TRUST_DIR)"
+    done
+    for f in fleet-ca.crt release/release.pem release/spare.pem shell-ca.pub; do
+        [ -s "$TRUST_FROM/$f" ] || continue
+        grep -q "PRIVATE KEY" "$TRUST_FROM/$f" && no "the image's $f holds a private key"
+        cp "$TRUST_FROM/$f" "$Z/trust/$f.new"
+        chmod 0444 "$Z/trust/$f.new"
+        mv -f "$Z/trust/$f.new" "$Z/trust/$f"
+    done
+    say "trust/ laid from the image"
+fi
+
+# --- the update client's key, in its own store
+T=$Z/tokens/mender-auth
+STORE=$T/store
+URI="pkcs11:token=mender-auth;object=update?pin-source=file:$T/pin"
+PUB=$Z/certs/update.pub
+engine() { SOFTHSM2_CONF=$T/softhsm2.conf OPENSSL_CONF=$OPENSSL_MENDER "$@"; }
+public_now() { engine openssl pkey -in "$URI" -pubout 2>/dev/null; }
+
+if [ -s "$PUB" ]; then
+    # this unit has an update key: it must be there and the same
+    [ -d "$STORE" ] && [ -s "$T/pin" ] || no "this unit had an update key (certs/update.pub) and its store is gone"
+    now=$(public_now) || no "this unit had an update key (certs/update.pub) and the engine has it no more"
+    [ "$now" = "$(cat "$PUB")" ] || no "the engine's update key is not the one this unit made (certs/update.pub)"
+else
+    # never made, or cut off before its public half was written (then nobody can have announced it): made anew
+    rm -rf "$T"
+    dir "$T" 0700 root:root
+    dir "$STORE" 0700 root:root
+    file_in "directories.tokendir = $STORE
+objectstore.backend = file
+slots.mechanisms = -CKM_ECDSA_SHA1,CKM_ECDSA_SHA224,CKM_ECDSA_SHA256,CKM_ECDSA_SHA384,CKM_ECDSA_SHA512" "$T/softhsm2.conf" 0600
+    # 128 random bits as 32 hex characters: pkcs11-provider 1.2 reads no more than 32 from a pin-source file, and with a
+    # longer PIN says only "the token was not present"
+    file_in "$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$T/pin" 0400
+    # by PKCS#11 itself: no PIN on a command line, and the officer's PIN is drawn there and forgotten
+    engine python3 "$LIBEXEC/ivx-zone-token" "$SOFTHSM" mender-auth "$T/pin" || no "the engine made no store for the update client"
+    engine openssl genpkey -propquery provider=pkcs11 -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
+        -pkeyopt "pkcs11_uri:$URI" -out /dev/null >/dev/null 2>&1 || true      # it cannot write the key out, and says so
+    now=$(public_now) || no "the engine made no update key"
+    file_in "$now" "$PUB" 0644
+    say "the update client's key is made in the engine; its public half is certs/update.pub"
+fi
+
+# --- the shell server's host key: the named exception T3a, a file of its own in the zone, root only
+S=$Z/tokens/sshd
+HPUB=$Z/certs/ssh_host_ed25519_key.pub
+if [ -s "$HPUB" ]; then
+    [ -s "$S/ssh_host_ed25519_key" ] || no "this unit had a host key (certs/ssh_host_ed25519_key.pub) and it is gone"
+    [ "$(ssh-keygen -y -f "$S/ssh_host_ed25519_key" | cut -d' ' -f1-2)" = "$(cut -d' ' -f1-2 "$HPUB")" ] \
+        || no "the host key is not the one this unit made (certs/ssh_host_ed25519_key.pub)"
+else
+    rm -rf "$S"
+    dir "$S" 0700 root:root
+    ssh-keygen -q -t ed25519 -N "" -C "" -f "$S/ssh_host_ed25519_key" || no "no host key could be made"
+    chmod 0600 "$S/ssh_host_ed25519_key"
+    mv -f "$S/ssh_host_ed25519_key.pub" "$HPUB.new"
+    chmod 0644 "$HPUB.new"
+    mv -f "$HPUB.new" "$HPUB"
+    say "the shell server's host key is made in the zone"
+fi
+
+say "unit $(cat "$Z/id/unit"), $lifecycle, emulated"
