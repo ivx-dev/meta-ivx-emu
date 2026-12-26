@@ -12,21 +12,18 @@ left them: RUN/NAME has NAME.wic, run/ and pid. They are registered now, switche
 The keys, the server and the ground station's key: see ivxemu.unit and two.py.
 """
 import argparse
-import base64
 import concurrent.futures
 import hashlib
-import json
 import pathlib
 import shutil
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import two  # noqa: E402
+import zone  # noqa: E402
 from two import check, until  # noqa: E402
 
 BROUGHT = "^(nina-car-[a-z]+|ivx-nina-view|ivx-plugin-[a-z-]+)$"
@@ -45,10 +42,11 @@ mv /var/lib/ivx-plugin-state /var/aside/; userdel nina 2>/dev/null || true; sync
 
 
 class Standing(two.Unit):
-    """One that was started bare with its pack, Mender's client held back, by another process: PID, PORT and disk are its own still."""
+    """One that was started bare with its pack, Mender's client held back, by another process: PID, PORT and disk are its own still.
+    Its zone has made its key then, and the server is told before the client asks."""
 
     def __init__(self, a, unit, fleet, name, port):
-        self.unit, self.server, self.name, self.dir = unit, fleet.Mender(), name, a.run / name
+        self.unit, self.server, self.name, self.dir, self.by = unit, fleet.Mender(), name, a.run / name, a.by
         self.ident = unit.make(name, "10.0.2.2")
         assert not self.server.find(device_id=self.ident), f"the server knows {name} already"
         card = self.dir / f"{name}.wic"
@@ -56,12 +54,13 @@ class Standing(two.Unit):
         cfg = self.g.vm.cfg
         cfg.image, cfg.kernel, cfg.name = str(card), str(a.image.with_name("bzImage-qemux86-64.bin")), name
         pack = unit.UNITS / name
-        self.keys = {"mender": two.print_of(unit._public(pack / "mender.pem")), "theia": two.print_of(unit._public(pack / "theia.key")),
+        self.keys = {"theia": two.print_of(unit._public(pack / "theia.key")),
                      "certificate": hashlib.sha256((pack / "theia.crt").read_bytes()).hexdigest()[:16], "id": self.ident}
-        assert self.has_keys() == self.keys, f"{name} at port {port} is not the unit of that pack"
+        has = self.has_keys()
+        assert dict(has, mender=0) == dict(self.keys, mender=0), f"{name} at port {port} is not the unit of that pack"
         assert is_bare(self), f"{name} is not bare"
-        self.told = unit.register(self.server, name) if a.by == "mender" else unit.register_gs(name)
-        self.dev = self.server.find(device_id=self.ident)[0]["id"]
+        self.announce()
+        assert self.has_keys() == self.keys
         cfg.append = " ".join(w for w in cfg.append.split(" ") if not w.startswith("systemd.mask=mender"))
         if a.windows:
             cfg.display = "gtk"
@@ -201,20 +200,10 @@ def reboot(u):
     until(f"{u.name}: restarted", look, 120)
 
 
-def refused(unit, server, a, b, folder):
+def refused(server, a, b):
     """a's key under b's name."""
-    key, body = unit.UNITS / a.name / "mender.pem", folder / "asked"
-    body.write_text(json.dumps({"id_data": json.dumps({"device_id": b.ident}), "pubkey": unit._public(key), "tenant_token": ""}))
-    sign = base64.b64encode(two.openssl("pkeyutl", "-sign", "-rawin", "-inkey", str(key), "-in", str(body))).decode()
-    try:
-        r = urllib.request.Request(server.url + "/api/devices/v1/authentication/auth_requests", data=body.read_bytes(), method="POST",
-                                   headers={"Content-Type": "application/json", "X-MEN-Signature": sign})
-        code = urllib.request.urlopen(r, context=server.ctx, timeout=30).status
-    except urllib.error.HTTPError as e:
-        code = e.code
-    for s in server.find(device_id=b.ident)[0]["auth_sets"]:          # the server keeps what asked: this one was ours
-        if s["status"] == "pending" and two.print_of(s["pubkey"]) == a.keys["mender"]:
-            server._req("DELETE", f"/api/management/v2/devauth/devices/{b.dev}/auth/{s['id']}")
+    code, taken = zone.under_another_name(a.g, server, b.ident, b.dev)
+    check(f"CONTROL: {a.name}'s signature was right, the server kept the request", taken)
     check(f"{a.name}'s key under {b.name}'s name is refused", code == 401, code)
 
 
@@ -247,10 +236,6 @@ def main():
 
     def both(f):
         return list(pool.map(f, (A, B)))
-    (a.run / "ids").write_text(f"{A.name} {A.dev}\n{B.name} {B.dev}\n")
-    for u in (A, B):
-        check(f"{u.name}: registered by {a.by} before its first start", True, (u.told, u.dev))
-    check("nothing of the two packs is the same", not set(A.keys.values()) & set(B.keys.values()))
 
     def deploy(u, name=name, end="success"):
         begin, s = time.monotonic(), []
@@ -271,6 +256,12 @@ def main():
         if a.stand:
             both(Standing.off)
         both(lambda u: u.g.on(fresh=not a.stand))
+        if not a.stand:
+            both(two.Unit.announce)
+        (a.run / "ids").write_text(f"{A.name} {A.dev}\n{B.name} {B.dev}\n")
+        for u in (A, B):
+            check(f"{u.name}: announced by {a.by} with the key that it made", True, (u.told, u.dev))
+        check("no key of the one is the other's", not set(A.keys.values()) & set(B.keys.values()))
         if a.make_bare:
             both(two.Unit.ready)
             both(lambda u: u.g.put(two.G.FILES / "ivx-bundle", "/usr/share/mender/modules/v3/ivx-bundle", "755"))
@@ -281,9 +272,9 @@ def main():
         both(shell_is_up)
         if a.enrol_only:
             print("-- each with the other's key", flush=True)
-            refused(unit, server, A, B, a.run)
-            refused(unit, server, B, A, a.run)
-            check("both go on with their own keys", all([two.print_of(s["pubkey"]) for s in server.find(device_id=u.ident)[0]["auth_sets"]] == [u.keys["mender"]] for u in (A, B)))
+            refused(server, A, B)
+            refused(server, B, A)
+            check("both go on with their own keys", all(zone.one_key(server, u.ident, u.keys["mender"]) for u in (A, B)))
             return bool(two.bad)
         print("-- the first bundle, to", A.name, "alone", flush=True)
         if name not in [x["name"] for x in server.artifacts()]:
@@ -297,8 +288,8 @@ def main():
         print("-- nothing is mixed", flush=True)
         for u in (A, B):
             check(f"{u.name}: its deployment names it alone", [d["id"] for d in server.deployment_devices(deps[u.dev])] == [u.dev])
-        refused(unit, server, A, B, a.run)
-        refused(unit, server, B, A, a.run)
+        refused(server, A, B)
+        refused(server, B, A)
         print("-- both restarted", flush=True)
         both(reboot)
         both(two.Unit.ready)

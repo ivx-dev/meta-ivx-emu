@@ -2,12 +2,13 @@
 
     python3 two.py IVX IMAGE.wic RUN PORT NAME --packages FOLDER [--by ground-station] [--windows]
 
-The units are NAME-a and NAME-b, at PORT and PORT + 1. --by ground-station: it registers them and not Mender's API (ivxemu.unit).
+The units are NAME-a and NAME-b, at PORT and PORT + 1. Each makes its key for the server at its first start, in its security zone; its
+public half is announced then. --by ground-station: it tells the server, and not this test by Mender's API (ivxemu.unit); a unit that
+comes with a new key, on a new disc, is always told by Mender's API.
 --windows: both screens are shown on this desk. Keys are compared by the fingerprint of their public half. For the rest see guest.py.
 The units, their artifact and deployments stay on the server: `ids` in RUN names them.
 """
 import argparse
-import base64
 import concurrent.futures
 import hashlib
 import json
@@ -15,10 +16,12 @@ import pathlib
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import zone  # noqa: E402
+from zone import print_of  # noqa: E402
+
 sys.path.insert(0, str(HERE.parent / "ivx-update-modules"))
 import guest as G  # noqa: E402
 
@@ -46,23 +49,14 @@ def until(what, look, seconds):
     return check(what, False, f"- not within {seconds} s: {last}")
 
 
-def openssl(*args, data=None):
-    return subprocess.run(["openssl", *args], input=data, check=True, capture_output=True).stdout
-
-
-def print_of(public_pem):
-    return hashlib.sha256("".join(public_pem.split()).encode()).hexdigest()[:16]
-
-
 class Unit:
     # Of an empty base nobody says that the car is parked: there Theia runs, and that is all.
     STATE = "case $(PATH=$PATH:/opt/theia/bin theia-state) in PARKED) ;; RUNNING) grep -q '^current nothing$' /var/lib/ivx/bundles/state ;; *) false ;; esac"
 
     def __init__(self, a, unit, fleet, name, port):
-        self.unit, self.server, self.name, self.dir = unit, fleet.Mender(), name, a.run / name
+        self.unit, self.server, self.name, self.dir, self.by = unit, fleet.Mender(), name, a.run / name, a.by
         self.ident = unit.make(name, "10.0.2.2")
-        self.told = unit.register(self.server, name) if a.by == "mender" else unit.register_gs(name)
-        self.dev = self.server.find(device_id=self.ident)[0]["id"]
+        assert not self.server.find(device_id=self.ident), f"the server knows {name} already"
         self.dir.mkdir(parents=True)
         card = unit.into(a.image, name, self.dir / f"{name}.wic")
         self.g = G.Guest(a.ivx, a.image, self.dir / "run", port)
@@ -72,13 +66,18 @@ class Unit:
         if a.windows:
             cfg.display = "gtk"
         pack = unit.UNITS / name
-        self.keys = {"mender": print_of(unit._public(pack / "mender.pem")), "theia": print_of(unit._public(pack / "theia.key")),
+        self.keys = {"theia": print_of(unit._public(pack / "theia.key")),
                      "certificate": hashlib.sha256((pack / "theia.crt").read_bytes()).hexdigest()[:16], "id": self.ident}
+
+    def announce(self, new_key=False):
+        """The key that the unit has made, to the server. The unit's own keys are complete with it."""
+        self.keys["mender"], self.told = zone.announce(self.g, self.server, self.unit, self.name, self.by, new_key)
+        self.dev = self.server.find(device_id=self.ident)[0]["id"]
 
     def has_keys(self):
         """What the running unit has, by the public halves."""
         out = self.g.must("""p() { tr -d ' \\n' | sha256sum | cut -c1-16; }
-            openssl pkey -in /var/lib/mender/mender-agent.pem -pubout | p; openssl pkey -in /etc/theia/pki/device.key -pubout | p
+            p < /security-zone/certs/update.pub; openssl pkey -in /etc/theia/pki/device.key -pubout | p
             sha256sum < /etc/theia/pki/device.crt | cut -c1-16; /usr/share/mender/identity/mender-device-identity""").split()
         return {"mender": out[0], "theia": out[1], "certificate": out[2], "id": out[3].removeprefix("device_id=")}
 
@@ -86,9 +85,10 @@ class Unit:
         def look():
             return self.g.ssh("journalctl -b -u mender-authd -o cat | grep -q 'received new authorization' && " + self.STATE, timeout=20)[0] == 0
         until(f"{self.name}: authorized, Theia runs, parked if it has an application", look, 180)
-        check(f"{self.name}: it has the keys and the name of its own pack", self.has_keys() == self.keys, self.keys)
-        sets = [x["status"] for x in self.server.find(device_id=self.ident)[0]["auth_sets"]]
-        check(f"{self.name}: one key at the server, accepted", sets == ["accepted"], sets)
+        check(f"{self.name}: it has the keys and the name of its own pack, and the key it was announced with", self.has_keys() == self.keys, self.keys)
+        check(f"{self.name}: one key at the server, accepted", zone.one_key(self.server, self.ident, self.keys["mender"]))
+        lies = self.g.must(zone.IN_A_FILE)
+        check(f"{self.name}: no private key for the server in a file", not lies, lies)
         said = self.g.ssh("ls /boot; journalctl -b -o cat | grep -c 'PRIVATE KEY'; systemctl --failed --no-legend")[1].split()
         check(f"{self.name}: no pack left, no key in the journal, no failed unit", said == ["EFI", "bzImage", "loader", "0"], said)
 
@@ -117,8 +117,10 @@ def main():
     from ivxemu import fleet, unit
     server, pool = fleet.Mender(), concurrent.futures.ThreadPoolExecutor(2)
     A, B = (Unit(a, unit, fleet, f"{a.name}-{x}", a.port + i) for i, x in enumerate("ab"))
-    both, ids = lambda f: list(pool.map(f, (A, B))), {A.dev, B.dev}
-    (a.run / "ids").write_text(f"{A.name} {A.dev}\n{B.name} {B.dev}\n")
+    ids = set()
+
+    def both(f):
+        return list(pool.map(f, (A, B)))
     names = [{"device_id": u.ident} for u in (A, B)] + [{"mac": u.g.vm.cfg.address} for u in (A, B)]
 
     def only_these():
@@ -126,10 +128,14 @@ def main():
         got = [d["id"] for d in server.devices() if d["identity_data"] in names]
         return sorted(got) == sorted(ids) or print("      the server has", got)
     try:
-        check(f"registered by {a.by}: two units", only_these(), (A.told, B.told))
-        check("nothing of the two packs is the same", not set(A.keys.values()) & set(B.keys.values()))
+        check("the server knows neither", only_these())
         print("-- both start at the same time", flush=True)
         both(lambda u: u.g.on(fresh=True))
+        both(Unit.announce)
+        ids |= {A.dev, B.dev}
+        (a.run / "ids").write_text(f"{A.name} {A.dev}\n{B.name} {B.dev}\n")
+        check(f"announced by {a.by}: two units", len(ids) == 2 and only_these(), (A.told, B.told))
+        check("no key of the one is the other's", not set(A.keys.values()) & set(B.keys.values()))
         both(Unit.ready)
         check("no third unit at the server", only_these())
 
@@ -157,27 +163,19 @@ def main():
         print("-- the first on a new disc with its own pack", flush=True)
         A.g.vm.stop()
         pid = B.g.must("systemctl show -p MainPID ivx-system-ui theia-supervisor")
+        former = dict(A.keys)
         A.g.on(fresh=True)
+        A.announce(new_key=True)
+        check("it has made another key, and the rest is as it was", A.keys["mender"] != former["mender"] and dict(A.keys, mender=0) == dict(former, mender=0))
         A.ready()
         check("it is the same unit", only_these())
         check("the second has not noticed", (B.g.must("systemctl show -p MainPID ivx-system-ui theia-supervisor"), B.bundle()) == (pid, name))
 
         print("-- the first's key under the second's name", flush=True)
-        key = unit.UNITS / A.name / "mender.pem"
-        body = a.run / "asked"
-        body.write_text(json.dumps({"id_data": json.dumps({"device_id": B.ident}), "pubkey": unit._public(key), "tenant_token": ""}))
-        sign = base64.b64encode(openssl("pkeyutl", "-sign", "-rawin", "-inkey", str(key), "-in", str(body))).decode()
-        try:
-            r = urllib.request.Request(server.url + "/api/devices/v1/authentication/auth_requests", data=body.read_bytes(), method="POST",
-                                       headers={"Content-Type": "application/json", "X-MEN-Signature": sign})
-            code = urllib.request.urlopen(r, context=server.ctx, timeout=30).status
-        except urllib.error.HTTPError as e:
-            code = e.code
+        code, taken = zone.under_another_name(A.g, server, B.ident, B.dev)
+        check("CONTROL: the signature was right, the server kept the request", taken)
         check("it is refused", code == 401, code)
-        for s in server.find(device_id=B.ident)[0]["auth_sets"]:          # the server keeps what asked: this one was ours
-            if s["status"] == "pending" and print_of(s["pubkey"]) == A.keys["mender"]:
-                server._req("DELETE", f"/api/management/v2/devauth/devices/{B.dev}/auth/{s['id']}")
-        check("the second goes on with its own key", [print_of(s["pubkey"]) for s in server.find(device_id=B.ident)[0]["auth_sets"]] == [B.keys["mender"]])
+        check("the second goes on with its own key", zone.one_key(server, B.ident, B.keys["mender"]))
     finally:
         both(lambda u: u.g.vm.stop())
     print("ALL GOOD" if not bad else f"{bad} FAILED")
