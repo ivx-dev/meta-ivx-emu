@@ -23,6 +23,14 @@ do_install:append() {
     install -D -m0644 ${UNPACKDIR}/ivx-flexgw-sim.scope ${D}${sysconfdir}/ivx/vehicle/ivx-flexgw-sim.scope
     install -D -m0644 ${UNPACKDIR}/ivxemu.scope ${D}${sysconfdir}/ivx/vehicle/ivxemu.scope
     install -D -m0644 ${UNPACKDIR}/flexgw-start.json ${D}${sysconfdir}/ivx/flexgw-start.json
+    set -- ${IVX_FLEXGW_PLACE}
+    if [ $# = 3 ]; then
+        sed -i "1a\\    \"Vehicle.CurrentLocation.Latitude\": $1,\n    \"Vehicle.CurrentLocation.Longitude\": $2,\n    \"Vehicle.CurrentLocation.Heading\": $3," ${D}${sysconfdir}/ivx/flexgw-start.json
+    elif [ $# != 0 ]; then
+        bbfatal "IVX_FLEXGW_PLACE is three numbers or nothing"
+    fi
 }
+# Where the played car stands, "LATITUDE LONGITUDE HEADING": the building machine's own setting. Without it the car has no position.
+IVX_FLEXGW_PLACE ??= ""
 CONFFILES:${PN} = "${sysconfdir}/default/ivx-flexgw-sim ${sysconfdir}/ivx/flexgw-start.json"
 RDEPENDS:${PN} = "kuksa-certificates-agl-ca can-dev-helper"
