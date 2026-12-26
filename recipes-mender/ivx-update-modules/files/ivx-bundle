@@ -316,8 +316,16 @@ runs() {
     if [ -n "$once_more" ]; then
         say "looked at once more:$once_more"
         until=$(($(date +%s) + WAIT))
-        until theia-tree list >/dev/null 2>&1 || [ "$(date +%s)" -ge "$until" ]; do sleep 1; done
-        for g in $once_more; do theia-tree reload --check "$g" || bad="$bad $g"; done
+        for g in $once_more; do
+            # theia-tree's exit 3: the supervisor does not answer (it may be starting again): that is not "does not run", so it is
+            # asked once more when it answers, until the time is up. Any other no is the group's own.
+            while :; do
+                until theia-tree list >/dev/null 2>&1 || [ "$(date +%s)" -ge "$until" ]; do sleep 1; done
+                rc=0; theia-tree reload --check "$g" || rc=$?
+                [ "$rc" = 3 ] && [ "$(date +%s)" -lt "$until" ] || break
+            done
+            [ "$rc" = 0 ] || bad="$bad $g"
+        done
     fi
     checked=$(date +%s)
     until=$((checked + WAIT))
