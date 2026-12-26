@@ -141,5 +141,6 @@ try:
     check("it is one device at the server, with the new key alone", len(server.find(device_id=ident)) == 1 and zone.one_key(server, ident, new))
 finally:
     g.vm.stop()
+    zone.clear(a.run, bad or sys.exc_info()[0])
 print("ALL GOOD" if not bad else f"{bad} FAILED")
 sys.exit(bool(bad))

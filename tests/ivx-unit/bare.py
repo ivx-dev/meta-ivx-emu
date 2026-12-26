@@ -48,14 +48,14 @@ class Standing(two.Unit):
 
     def __init__(self, a, unit, fleet, name, port):
         self.unit, self.server, self.name, self.dir, self.by = unit, fleet.Mender(), name, a.run / name, a.by
-        self.ident = unit.make(name, "10.0.2.2")
+        self.ident, theia = unit.known(name)
         assert not self.server.find(device_id=self.ident), f"the server knows {name} already"
         card = self.dir / f"{name}.wic"
         self.g = two.G.Guest(a.ivx, a.image, self.dir / "run", port)
         cfg = self.g.vm.cfg
         cfg.image, cfg.kernel, cfg.name = str(card), str(a.image.with_name("bzImage-qemux86-64.bin")), name
         pack = unit.UNITS / name
-        self.keys = {"theia": two.print_of(unit._public(pack / "theia.key")),
+        self.keys = {"theia": two.print_of(theia),
                      "certificate": hashlib.sha256((pack / "theia.crt").read_bytes()).hexdigest()[:16], "id": self.ident}
         has = self.has_keys()
         assert dict(has, mender=0) == dict(self.keys, mender=0), f"{name} at port {port} is not the unit of that pack"
@@ -306,6 +306,7 @@ def main():
                 (u.dir / "pid").write_text(f"{u.g.vm.proc.pid}\n")
         if not a.windows:
             both(lambda u: u.g.vm.stop())
+            zone.clear(a.run, two.bad or sys.exc_info()[0])
         print("ALL GOOD" if not two.bad and not sys.exc_info()[0] else f"{two.bad} FAILED", flush=True)
     return bool(two.bad)
 

@@ -70,3 +70,13 @@ def given(folder, kind):
     lines = [x.split() for x in f.with_suffix(".list").read_text().splitlines()]
     assert ["name", f.stem] in lines, f"{f.name} has the list of another"
     return f.stem, f, {x[1]: x[2] for x in lines if x[0] == "package"}
+
+
+def clear(run, bad):
+    """A run that ended well leaves no unit's private key behind: its cards and disks go. After a bad one they stay, to be read."""
+    here = [*run.glob("**/*.wic"), *run.glob("**/disk.qcow2")]
+    if bad:
+        print("kept for reading, with the units' keys in them; delete them afterwards:", *here, flush=True)
+        return
+    for one in here:
+        one.unlink()

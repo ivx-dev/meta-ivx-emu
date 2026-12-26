@@ -66,8 +66,8 @@ class Unit:
         cfg.append = " ".join(w for w in cfg.append.split(" ") if not w.startswith("systemd.mask=mender"))
         if a.windows:
             cfg.display = "gtk"
-        pack = unit.UNITS / name
-        self.keys = {"theia": print_of(unit._public(pack / "theia.key")),
+        pack = unit.UNITS / name                                     # its private half is on the card alone
+        self.keys = {"theia": print_of(unit.known(name)[1]),
                      "certificate": hashlib.sha256((pack / "theia.crt").read_bytes()).hexdigest()[:16], "id": self.ident}
 
     def announce(self, new_key=False):
@@ -186,6 +186,7 @@ def main():
         check("the second goes on with its own key", zone.one_key(server, B.ident, B.keys["mender"]))
     finally:
         both(lambda u: u.g.vm.stop())
+        zone.clear(a.run, bad or sys.exc_info()[0])
     print("ALL GOOD" if not bad else f"{bad} FAILED")
     return bool(bad)
 
