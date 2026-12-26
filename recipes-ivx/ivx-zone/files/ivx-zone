@@ -83,7 +83,10 @@ theia_key() {
         file_in "$now" "$PUB" 0644
         say "Theia's public half is written again from the engine"
     else
-        # never made, or cut off before the key was made (then nobody can have asked a certificate for it)
+        # never made, or cut off before the key was made: then no request was written, and nobody can have asked a
+        # certificate for it. A request or a certificate means a key that may be the unit's identity: never made anew.
+        [ ! -e "$Z/certs/device.csr" ] && [ ! -e "$Z/certs/device.crt" ] \
+            || no "Theia's key cannot be read (its public half or PIN is lost) and a certificate may have been asked for it (certs/device.csr or certs/device.crt): it is not made anew; a person looks"
         [ ! -d "$P" ] || chmod -R u+w "$P"
         rm -rf "$T" "$P" "$Z/certs/device.csr" "$Z/certs/device.uri.pem"
         dir "$T" 0700 root:root
@@ -113,6 +116,10 @@ slots.mechanisms = -CKM_ECDSA_SHA1,CKM_ECDSA_SHA224,CKM_ECDSA_SHA256,CKM_ECDSA_S
         engine openssl pkey -in "$URI" -out "$Z/certs/device.uri.pem.new" 2>/dev/null \
             && grep -q "^-----BEGIN PKCS#11 PROVIDER URI-----" "$Z/certs/device.uri.pem.new" \
             || no "the engine gives no URI form of Theia's key"
+        if grep -q "PRIVATE KEY" "$Z/certs/device.uri.pem.new"; then
+            rm -f "$Z/certs/device.uri.pem.new"
+            no "the engine wrote Theia's PRIVATE KEY out instead of its URI form: nothing is laid"
+        fi
         chmod 0644 "$Z/certs/device.uri.pem.new"
         mv -f "$Z/certs/device.uri.pem.new" "$Z/certs/device.uri.pem"
     fi

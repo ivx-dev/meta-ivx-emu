@@ -420,12 +420,56 @@ def main():
               and (uz / "certs/device.uri.pem").read_text() == dpem and dpub.strip() in req.stdout
               and [x for x in kept(uz) if not x[0].startswith("certs/device.csr")] ==
               [x for x in keep if not x[0].startswith("certs/device.csr")], said)
-        (uz / "certs/device.pub").unlink(missing_ok=True)
+        for half in ("certs/device.pub", "certs/device.csr", "certs/device.uri.pem"):     # a cut before the key: no request yet
+            (uz / half).unlink(missing_ok=True)
         if (uz / "tokens/theia/store").exists():
             empty_theia(uz)
         code, said = start(u, "theia")
         check("theia: cut off before the key was made: made anew", code == 0 and "key is made" in said and
               "public n=1" in attrs(u), said)
+
+        # --- a key that a certificate may have been asked for is never made anew, though its public half and PIN be lost
+        def lost_half_and_pin(keep_csr, crt):
+            u = unit()
+            start(u)
+            start(u, "theia")
+            uz = u / "security-zone"
+            if crt:
+                subprocess.run(["openssl", "x509", "-req", "-in", uz / "certs/device.csr", "-CA", uz / "trust/fleet-ca.crt", "-CAkey",
+                                u / "ca.key", "-days", "1", "-out", uz / "certs/device.crt"], env=plain, check=True, capture_output=True)
+            if not keep_csr:
+                (uz / "certs/device.csr").unlink()
+            (uz / "certs/device.pub").unlink()
+            (uz / "principals/theia").chmod(0o700)
+            (uz / "principals/theia/pin").unlink()
+            return u, uz, kept(uz)
+        for what, keep_csr, crt in (("certs/device.crt is laid", False, True), ("certs/device.csr is there", True, False),
+                                    ("both are there", True, True)):
+            u, uz, before = lost_half_and_pin(keep_csr, crt)
+            code, said = start(u, "theia")
+            check(f"theia: public half and PIN lost, and {what}: refused, says why, the store untouched",
+                  code != 0 and "REFUSED" in said and "certificate" in said and kept(uz) == before, said)
+        u, uz, before = lost_half_and_pin(False, False)
+        code, said = start(u, "theia")
+        check("theia: control: public half and PIN lost, neither request nor certificate: made anew",
+              code == 0 and "key is made" in said and "public n=1" in attrs(u), said)
+
+        # --- a provider that ever wrote the private key out: its "URI form" is refused and not laid
+        fake = at / "exporting"
+        fake.mkdir(exist_ok=True)
+        (fake / "openssl").write_text(f"""#!/bin/sh
+for a in "$@"; do case $a in *device.uri.pem.new) printf '%s\\n' '-----BEGIN PKCS#11 PROVIDER URI-----' 'AAAA' \
+    '-----END PKCS#11 PROVIDER URI-----' '-----BEGIN PRIVATE KEY-----' 'AAAA' '-----END PRIVATE KEY-----' > "$a"; exit 0;; esac; done
+exec {img.bin}/openssl "$@"
+""")
+        (fake / "openssl").chmod(0o755)
+        u = unit()
+        start(u)
+        code, said = start(u, "theia", PATH=f"{fake}:{img.bin}:{os.environ['PATH']}")
+        uz = u / "security-zone"
+        check("theia: a URI form with a private key in it is refused, and none is laid",
+              code != 0 and "REFUSED" in said and "PRIVATE KEY" in said and not (uz / "certs/device.uri.pem").exists()
+              and not (uz / "certs/device.uri.pem.new").exists(), said)
 
         # --- a unit without a pack: the update server knows it by the identity script's whole answer
         u = unit(answer="mac=52:54:00:12:34:56\n")
