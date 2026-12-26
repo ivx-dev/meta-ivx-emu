@@ -1,11 +1,12 @@
 """Two units of one and the same image, each with its own pack, started at the same time: nothing of the one is in the other.
 
-    python3 two.py IVX IMAGE.wic RUN PORT NAME --packages FOLDER [--by ground-station] [--windows]
+    python3 two.py IVX IMAGE.wic RUN PORT NAME (--packages FOLDER | --given FOLDER) [--by ground-station] [--windows]
 
 The units are NAME-a and NAME-b, at PORT and PORT + 1. Each makes its key for the server at its first start, in its security zone; its
 public half is announced then. --by ground-station: it tells the server, and not this test by Mender's API (ivxemu.unit); a unit that
 comes with a new key, on a new disc, is always told by Mender's API.
 --windows: both screens are shown on this desk. Keys are compared by the fingerprint of their public half. For the rest see guest.py.
+--given: the finished, signed bundle of make_given.py; an empty image (IVX_BARE) needs it.
 The units, their artifact and deployments stay on the server: `ids` in RUN names them.
 """
 import argparse
@@ -106,11 +107,14 @@ def main():
     p.add_argument("run", type=pathlib.Path)
     p.add_argument("port", type=int)
     p.add_argument("name")
-    p.add_argument("--packages", type=pathlib.Path, required=True)
+    p.add_argument("--packages", type=pathlib.Path)
+    p.add_argument("--given", type=pathlib.Path)
     p.add_argument("--by", choices=["mender", "ground-station"], default="mender")
     p.add_argument("--windows", action="store_true")
     a = p.parse_args()
-    a.ivx, a.image, a.run, a.packages = (x.resolve() for x in (a.ivx, a.image, a.run, a.packages))
+    if bool(a.packages) == bool(a.given):
+        p.error("--packages or --given")
+    a.ivx, a.image, a.run, a.packages = (x and x.resolve() for x in (a.ivx, a.image, a.run, a.packages))
     assert 2272 not in (a.port, a.port + 1), "that is the owner's guest"
     assert not a.run.exists(), "RUN is there already"
     sys.path.insert(0, str(a.ivx / "integration/emu"))
@@ -140,15 +144,19 @@ def main():
         check("no third unit at the server", only_these())
 
         print("-- a bundle without one plugin, to the first alone", flush=True)
-        b = G.Bundles(a.packages, a.run / "bundles")
-        b.theia, b.qt = A.g.must("rpm -q --qf '%{VERSION}' theia-runtime"), A.g.must("rpm -q --qf '%{VERSION}' qtbase")
-        name, had = f"two-{time.strftime('%m%d%H%M')}", B.bundle()
-        b.make(name, "r1", without=[GONE])
-        server.upload(b.artifact(name, "ivx-emu"))
+        had = B.bundle(), B.plugin()                                 # an empty image has neither
+        if a.given:
+            name, f, _ = zone.given(a.given, "two")
+        else:
+            b, name = G.Bundles(a.packages, a.run / "bundles"), f"two-{time.strftime('%m%d%H%M')}"
+            b.theia, b.qt = A.g.must("rpm -q --qf '%{VERSION}' theia-runtime"), A.g.must("rpm -q --qf '%{VERSION}' qtbase")
+            b.make(name, "r1", without=[GONE])
+            f = b.artifact(name, "ivx-emu")
+        server.upload(f)
         server.deploy(name, [A.dev])
         until("the first names it to the server", lambda: name in json.dumps(server.inventory(A.dev)), 300)
         check("the first has it, and the plugin is gone", (A.bundle(), A.plugin()) == (name, False))
-        check("the second is as it was", (B.bundle(), B.plugin()) == (had, True), B.bundle())
+        check("the second is as it was", (B.bundle(), B.plugin()) == had, had)
         server.deploy(name, [B.dev])
         until("then the second names it too", lambda: name in json.dumps(server.inventory(B.dev)), 300)
         check("the second has it, and the plugin is gone", (B.bundle(), B.plugin()) == (name, False))

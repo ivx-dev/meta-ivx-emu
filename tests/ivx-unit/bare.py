@@ -1,12 +1,13 @@
 """Two bare units (Theia and the shell, no Nina, no plugin) become whole cars over the air: started, enrolled, then the first bundle.
 
-    python3 bare.py IVX BARE.wic RUN PORT NAME1 NAME2 --bundle FILE.mender --packages FOLDER [--by ground-station] [--windows] [--make-bare] [--updates] [--stand] [--enrol-only]
+    python3 bare.py IVX BARE.wic RUN PORT NAME1 NAME2 --bundle FILE.mender --packages FOLDER [--by ground-station] [--windows] [--make-bare] [--updates [--given FOLDER]] [--stand] [--enrol-only]
 
 FILE.mender is the bundle whose packages lie in FOLDER with their list `bundle`. Mender's server says who gets it: NAME1 first, alone.
 --windows: both screens on this desk, titled with the units' names; the two guests run on when this has ended (their processes are in
 RUN/pids). --make-bare: BARE.wic is a whole image, and what a bundle brings is taken out of the guests first: a rehearsal, which does not
 show whether a really bare image has the libraries. --updates: then NAME1 alone gets four more, one after the other: a plugin in a newer
-build, two plugins gone, both there again, and one with a plugin that dies, which must be taken back; NAME2 must not notice. --stand: the units stand already, bare and unknown to the server, as open.py
+build, two plugins gone, both there again, and one with a plugin that dies, which must be taken back; NAME2 must not notice; --given: the
+four finished and signed, by make_given.py. --stand: the units stand already, bare and unknown to the server, as open.py
 left them: RUN/NAME has NAME.wic, run/ and pid. They are registered now, switched off and on again, and go the same way.
 --enrol-only: ends when both are enrolled and each other's key was refused; nothing is installed, and --bundle and --packages are not asked for.
 The keys, the server and the ground station's key: see ivxemu.unit and two.py.
@@ -154,7 +155,7 @@ def updates(a, server, deploy, A, B, name, listed, theia, qt):
     still = "systemctl show -p MainPID ivx-system-ui nina-car-core theia-supervisor"
     other, first = (B.g.must(still), B.bundle()), looks(A)
     check("before: Climate or Navigation keeps something, or b and c would show nothing", bool(first["kept"]))
-    made = {x[0]: x[1:] for x in four(a.packages, a.run / "bundles", name, listed, theia, qt)}
+    made = {x: zone.given(a.given, x)[:2] for x in "abcd"} if a.given else {x[0]: x[1:] for x in four(a.packages, a.run / "bundles", name, listed, theia, qt)}
     for n, f in made.values():
         server.upload(f)
 
@@ -215,6 +216,7 @@ def main():
     p.add_argument("names", nargs=2)
     p.add_argument("--bundle", type=pathlib.Path)
     p.add_argument("--packages", type=pathlib.Path)
+    p.add_argument("--given", type=pathlib.Path)
     p.add_argument("--by", choices=["mender", "ground-station"], default="mender")
     p.add_argument("--windows", action="store_true")
     p.add_argument("--make-bare", action="store_true")

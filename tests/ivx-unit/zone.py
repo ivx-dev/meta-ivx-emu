@@ -5,6 +5,7 @@ So a test reads the public half from the running unit and announces it (ivxemu.u
 import base64
 import hashlib
 import json
+import pathlib
 import subprocess
 import time
 import urllib.error
@@ -61,3 +62,11 @@ def under_another_name(g, server, ident, dev):
     for s in kept:                                                   # this one was ours
         server._req("DELETE", f"/api/management/v2/devauth/devices/{dev}/auth/{s['id']}")
     return code, bool(kept)
+
+
+def given(folder, kind):
+    """A bundle that was made and signed before (make_given.py): FOLDER/*-KIND.mender, and its list beside it. Returns (name, file, {package: version-release})."""
+    f, = pathlib.Path(folder).glob(f"*-{kind}.mender")
+    lines = [x.split() for x in f.with_suffix(".list").read_text().splitlines()]
+    assert ["name", f.stem] in lines, f"{f.name} has the list of another"
+    return f.stem, f, {x[1]: x[2] for x in lines if x[0] == "package"}
