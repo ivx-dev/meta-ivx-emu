@@ -141,6 +141,7 @@ def four(packages, out, stem, listed, theia, qt):
 def updates(a, server, deploy, A, B, name, listed, theia, qt):
     still = "systemctl show -p MainPID ivx-system-ui nina-car-core theia-supervisor"
     other, first = (B.g.must(still), B.bundle()), looks(A)
+    check("before: Climate or Navigation keeps something, or b and c would show nothing", bool(first["kept"]))
     made = {x[0]: x[1:] for x in four(a.packages, a.run / "bundles", name, listed, theia, qt)}
     for n, f in made.values():
         server.upload(f)
