@@ -107,6 +107,37 @@ def package(out, name, version, how="good", needs="", files=(), gives=""):
     return out / "rpms/noarch" / f"{name}-{version}-r0.noarch.rpm"
 
 
+# The applier as the audio service brings it, played: a zone that it can find is taken.
+APPLY = """#!/bin/sh
+[ "$1" = --check ] || exit 0
+z=$(cat /etc/ivx/target.d/zone 2>/dev/null) || exit 1
+[ "$z" != Nowhere/Bad ]
+"""
+
+
+def config(out, name, version, kind="ivx-emu", zone="Europe/Somewhere", more=(), script=False, program=None, link=None):
+    """A configuration package, as meta-ivx's class ivx-config makes it: data only, in its places. The arguments make wrong ones."""
+    root = out / f"src-{name}-{version}"
+    files = {"/etc/ivx/target.d/target.json": json.dumps({"schema": 1, "target": name.removeprefix("ivx-config-"), "device_type": kind, "settings": ["zone"]}),
+             "/etc/ivx/target.d/zone": zone, **dict(more)}
+    if program:
+        files[program] = "#!/bin/sh"
+    for f, text in files.items():
+        (root / f[1:]).parent.mkdir(parents=True, exist_ok=True)
+        (root / f[1:]).write_text(text + "\n")
+    spec = out / f"{name}-{version}.spec"
+    spec.write_text(f"Name: {name}\nVersion: {version}\nRelease: r0\nSummary: x\nLicense: x\nBuildArch: noarch\nProvides: ivx-config\nConflicts: ivx-config\n"
+                    f"%description\nx\n%install\nmkdir -p %{{buildroot}}\ncp -r {root}/. %{{buildroot}}/\n"
+                    + (f"ln -s {link} %{{buildroot}}/etc/ivx/target.d/linked\n" if link else "")
+                    + ("%post\ntrue\n" if script else "")
+                    + "%files\n" + "\n".join(f"%attr(0755,root,root) {f}" if f == program else f for f in files)
+                    + ("\n/etc/ivx/target.d/linked" if link else "") + "\n")
+    r = subprocess.run(["rpmbuild", "-bb", "--quiet", "--define", f"_topdir {out}/b-{name}-{version}", "--define", f"_rpmdir {out}/rpms", str(spec)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return out / "rpms/noarch" / f"{name}-{version}-r0.noarch.rpm"
+
+
 def unit(name):
     return f"/usr/lib/systemd/system/{name}.service"
 
@@ -150,6 +181,14 @@ class Shop:
             jobs["news1.1"] = pool.submit(plugin, out, "news", "1.1", "good", ("/etc/ivx/vehicle/news.scope", RIGHTS.replace(" ", "\n")))
             jobs["news1.2"] = pool.submit(plugin, out, "news", "1.2", "good", ("/etc/ivx/vehicle/news.scope", WIDER))
             jobs["radio1.1"] = pool.submit(plugin, out, "radio", "1.1", "bad")
+            (out / "cfg/rpms/noarch").mkdir(parents=True)
+            for k, args in {"emu1": ("ivx-config-emu", "1"), "emu2": ("ivx-config-emu", "2", "ivx-emu", "Europe/Elsewhere"), "pi4": ("ivx-config-pi4-bench", "1", "ivx-pi4"),
+                            "badzone": ("ivx-config-emu", "3", "ivx-emu", "Nowhere/Bad"), "other": ("ivx-config-other", "1")}.items():
+                jobs["cfg" + k] = pool.submit(config, out / ("cfg" if k == "other" else ""), *args)
+            for k, kw in {"script": {"script": True}, "program": {"program": "/etc/ivx/target.d/run"}, "outside": {"more": [("/etc/ivx/elsewhere.conf", "x")]},
+                          "link": {"link": "/etc/passwd"}}.items():
+                (out / ("cfg" + k) / "rpms/noarch").mkdir(parents=True)
+                jobs["cfg" + k] = pool.submit(config, out / ("cfg" + k), "ivx-config-emu", "4", **kw)
             self.rpm = {k: j.result() for k, j in jobs.items()}
         self.bundles = {}
         for v in "123456789":
@@ -186,6 +225,12 @@ class Shop:
         self.bundle("withqt", *one, "news1", "qt6.13.0")
         self.bundle("corescope2", "ui2", "corescope", "radio2", "news2", "set2")
         self.bundle("othertheia", "ui2", "core2", "radio2", "news2", theia="0.4.0")
+        two = ("ui2", "core2", "radio2", "news2")
+        self.bundle("conf", *two, "cfgemu1")
+        self.bundle("confonly", *two, "cfgemu2", start="conf")
+        for k in ("pi4", "badzone", "other", "script", "program", "outside", "link"):
+            self.bundle("conf" + k, *two, "cfg" + k)
+        self.bundle("confothergone", *two, "cfgother", start="conf", gone=["ivx-config-emu"])
 
     def bundle(self, name, *parts, theia="0.3.3", qt="6.12.0", start=None, gone=()):
         """start: a partial one, from that bundle; what it is as a whole is kept beside it, for a car to have and for the next to start from."""
@@ -217,6 +262,10 @@ class Car:
         (at / "group").write_text("root:x:0:\ntheia:x:0:\n")
         (at / "share-ivx/vehicle-domains").write_text(DOMAINS)
         shutil.copy(shop.out / "key", at / "kuksa/jwt.key")
+        (at / "var/lib/mender").mkdir(parents=True)
+        (at / "var/lib/mender/device_type").write_text("device_type=ivx-emu\n")
+        (at / "libexec/ivx/ivx-target-apply").write_text(APPLY)
+        (at / "libexec/ivx/ivx-target-apply").chmod(0o755)
         self.sh("rpm -U --nodeps /shop/rpms/noarch/theia-runtime-0.3.3-r0.noarch.rpm /shop/rpms/noarch/qtbase-6.12.0-r0.noarch.rpm /shop/bundles/1/*.rpm")
         self.sh("systemctl restart ivx-system-ui.service nina-car-core.service")
         assert self.has() == all_of("1"), "the played car was not made: " + self.said
@@ -236,7 +285,7 @@ class Car:
                             "--bind", f"{a}/libexec", "/usr/libexec", "--bind", f"{a}/share-ivx", "/usr/share/ivx", "--bind", f"{a}/theia", "/usr/lib/theia",
                             "--bind", f"{a}/system", "/usr/lib/systemd/system", "--bind", f"{a}/var", "/var", "--bind", f"{a}/etc", "/etc/ivx", "--ro-bind", f"{a}/kuksa", "/etc/kuksa-val", "--ro-bind", f"{a}/group", "/etc/group", "--ro-bind", str(self.shop.out), "/shop",
                             "--ro-bind", f"{a}/bin", "/car", "--ro-bind", str(FILES), "/files", "--clearenv", "--setenv", "PATH", "/car:/usr/bin:/usr/sbin", "--setenv", "HOME", "/var/root",
-                            "--setenv", "IVX_BUNDLE_WAIT_S", "2", "--setenv", "IVX_BUNDLE_STABLE_S", "0", "--setenv", "IVX_BUNDLE_PARKED_S", "3", "sh", "-c", command],
+                            "--setenv", "IVX_BUNDLE_WAIT_S", str(getattr(self, "wait", 2)), "--setenv", "IVX_BUNDLE_STABLE_S", "0", "--setenv", "IVX_BUNDLE_PARKED_S", "3", "sh", "-c", command],
                            capture_output=True, text=True, timeout=60)
         self.said += f"$ {command}\n{r.stdout}{''.join(x + chr(10) for x in r.stderr.splitlines() if 'Alien' not in x and 'you know what' not in x)}-> {r.returncode}\n"
         return r
@@ -278,9 +327,10 @@ class Car:
             name, version = line.split()
             assert name not in out, f"{name} is there twice"
             out[name] = version
-        for name, version in out.items():
-            assert (self.at / "libexec/ivx" / name).read_text().split()[0] == version, f"{name}: rpm says {version}, the disk not"
-        assert {f.name for f in (self.at / "libexec/ivx").iterdir()} == set(out), "a file that no package has"
+        programs = {n for n in out if not n.startswith("ivx-config-")}       # a configuration has no program
+        for name in programs:
+            assert (self.at / "libexec/ivx" / name).read_text().split()[0] == out[name], f"{name}: rpm says {out[name]}, the disk not"
+        assert {f.name for f in (self.at / "libexec/ivx").iterdir()} - {"ivx-target-apply"} == programs, "a file that no package has"
         return {k.removeprefix("ivx-plugin-"): v for k, v in out.items() if k not in ("theia-runtime", "qtbase")}
 
     def state(self):
@@ -813,6 +863,7 @@ def apart(car):
 
 def gives_up(car):
     """the supervisor ends itself while the groups are started anew and is there again later: a good bundle is looked at once more and stays"""
+    car.wait = 10                                           # the supervisor away several times: on a busy build machine 2 s are too few
     away = car.at / "var/play/gives-up"
     away.write_text("")
     assert car.mender("2"), car.said
@@ -899,7 +950,65 @@ def cut_in_commit(car):
     assert car.module("resume") == 0 and car.has() == all_of("2") and car.state()[:2] == (["b2", "b1"], False)
 
 
-CASES = {f.__name__: f for f in (good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_not_known, older, lacks, lacks_back, not_parked, once, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
+def zone(car):
+    f = car.at / "etc/target.d/zone"
+    return f.read_text().strip() if f.exists() else None
+
+
+def config_good(car):
+    """a bundle with its configuration: laid with it, and the unit tells which"""
+    assert car.mender("conf"), car.said
+    assert car.has() == all_of("2") | {"ivx-config-emu": "1"} and zone(car) == "Europe/Somewhere"
+    car.said = ""
+    car.sh("ivx-bundle report")
+    assert "ivx_config=ivx-config-emu 1-r0" in car.said, car.said
+
+
+def config_only(car):
+    """a configuration changed, nothing else: one package is laid"""
+    assert car.mender("conf"), car.said
+    car.said = ""
+    assert car.mender("confonly"), car.said
+    assert "runs: 1 of its 5 packages were laid" in car.said and zone(car) == "Europe/Elsewhere", car.said
+
+
+def config_kind(car):
+    """a configuration for another kind of board: refused before anything is laid"""
+    assert not car.mender("confpi4") and "is for ivx-pi4, this unit is ivx-emu" in car.said and car.has() == all_of("1") and zone(car) is None, car.said
+
+
+def config_not_data(car):
+    """a configuration with a script, a program, a file outside its places, a link out of them: each refused, nothing laid"""
+    for b, why in (("confscript", "has a script"), ("confprogram", "(a program)"), ("confoutside", "/etc/ivx/elsewhere.conf"), ("conflink", "(a link to /etc/passwd)")):
+        car.said = ""
+        assert not car.mender(b) and why in car.said and car.has() == all_of("1") and zone(car) is None, b + ": " + car.said
+
+
+def config_not_taken(car):
+    """the applier says that a setting was not taken: back to the former bundle, its configuration again"""
+    assert car.mender("conf"), car.said
+    car.said = ""
+    assert not car.mender("confbadzone") and "its-configuration" in car.said, car.said
+    assert car.has() == all_of("2") | {"ivx-config-emu": "1"} and zone(car) == "Europe/Somewhere", car.said
+
+
+def config_no_applier(car):
+    """a configuration on a unit whose software has no applier: not good, back"""
+    (car.at / "libexec/ivx/ivx-target-apply").unlink()
+    assert not car.mender("conf") and "no applier" in car.said and car.has() == all_of("1"), car.said
+
+
+def config_other_target(car):
+    """another target only on purpose: without `gone` for the present one refused, with it laid"""
+    assert car.mender("conf"), car.said
+    car.said = ""
+    assert not car.mender("confother") and "no new version of" in car.said and "ivx-config-emu" in car.said, car.said
+    car.said = ""
+    assert car.mender("confothergone"), car.said
+    assert car.has() == all_of("2") | {"ivx-config-other": "1"}, car.said
+
+
+CASES = {f.__name__: f for f in (config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_not_known, older, lacks, lacks_back, not_parked, once, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"partial_cut_" + p.replace("-", "_").replace(".", "_"): partial_cut(p) for p in ("ivx-plugin-news-1.1", "start")}
@@ -907,6 +1016,14 @@ CASES |= {"nothing_cut_" + p.replace("-", "_"): nothing_cut(p) for p in ("ivx-sy
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
+    ('    config_fits "$NEW" || no "refused: its configuration is not for this unit"\n', "", "config_kind"),
+    ('    [ "$kind" = "$mine" ] ||', "    true ||", "config_kind"),
+    ('[ -z "$(rpm -qp --scripts --triggers --filetriggers "$cfile" 2>/dev/null)" ] ||', "true ||", "config_not_data"),
+    ('            -*[xsStT]*) echo "$path (a program)" ;;\n', "", "config_not_data"),
+    ('            -*) echo "$path" | grep -q -E "$CONFIG_PLACES" || echo "$path" ;;', "            -*) ;;", "config_not_data"),
+    ('            l*) case "$to" in /etc/ivx/target.d/*) ;; *) echo "$path (a link to $to)" ;; esac', "            l*) :", "config_not_data"),
+    ('    [ -n "$bad" ] || configured "$1" || bad="$bad its-configuration"\n', "", "config_not_taken"),
+    ('    [ ! -f "$AT/$now/bundle" ] || field "$AT/$now" config', '    true || field "$AT/$now" config', "config_good"),
     ('sleep "$APART"', "true", "apart"),
     ("        theia-tree list >/dev/null 2>&1 || true", "        true", "apart"),
     ('rc=0; theia-tree reload --check "$g" || rc=$?', "rc=1", "gives_up"),
@@ -929,7 +1046,7 @@ CONTROLS = [
     ("""    for one in $rights; do rm -f /etc/ivx/vehicle/"$one".token /etc/ivx/vehicle/"$one".scope; done\n""", "", "nothing"),
     ('    [ -z "$folders" ] || systemd-tmpfiles --create $folders || return 1\n', "", "bare"),
     ('|| of=$(plugins_of "$1" "$one")', "|| true", "set_package"),
-    ('[ "$one" != "$2" ]; then\n        file=$(sed -n "s/^package $2 [^ ]* [^ ]* //p" "$1/bundle")\n        !', '[ "$one" != "$2" ]; then\n        false &&', "set_package"),
+    ('[ "$one" != "$2" ]; then\n        file=$(list_of "$1" | sed -n "s/^package $2 [^ ]* [^ ]* //p")\n        !', '[ "$one" != "$2" ]; then\n        false &&', "set_package"),
     ("own=$(sed -n 's/^package ivx-vehicle-domains", "own=$(sed -n 's/^none", "new_domain"),
     ('&& index(ids, " " owner[i] " ")) mine = 1', ") mine = 1", "not_its_own"),
     ('&& !index(ids, " " owner[i] " ")) good = 0', "&& 0) good = 0", "not_its_own"),

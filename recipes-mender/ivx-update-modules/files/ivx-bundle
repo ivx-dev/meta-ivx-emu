@@ -8,6 +8,12 @@
 #   from nina-car-2026.12.21 DIGEST                 partial: only for a car that has just this bundle
 #   gone PACKAGE                                    no plugin, and left out on purpose
 #   package NAME VERSION-RELEASE SHA256 FILE
+#   config NAME VERSION-RELEASE SHA256 FILE         at most one: ivx-config-TARGET, what is set for this kind of board
+#
+# The configuration package is a package like the others (laid, kept, taken back with the bundle), and more is asked of it: data only
+# (no script, no program, no link out of its places), only in its places (/etc/ivx/target.d, and the WirePlumber file
+# 70-ivx-target-*.conf), its target.json for this unit's device type; after it is laid, the applier (ivx-target-apply --check) says that
+# every setting it names was taken. A bundle without one is taken as before.
 #
 # The list always names all packages of the bundle. A whole one brings them all, and lays them all. A partial one (`from`) brings those
 # that are not the same in the bundle that it starts from; the car adds the others from that one, which it keeps, and lays only what
@@ -52,6 +58,10 @@ KEPT=/var/lib/ivx-plugin-state
 KEY="${IVX_CHECK_KEY:-/etc/kuksa-val/jwt.key}"
 DOMAINS="${IVX_CHECK_DOMAINS:-/usr/share/ivx/vehicle-domains}"
 GROUP="${IVX_CHECK_GROUP:-/etc/group}"
+DEVICE="${IVX_CHECK_DEVICE:-/var/lib/mender/device_type}"   # device_type=KIND
+APPLY=/usr/libexec/ivx/ivx-target-apply
+CONFIG_PLACES='^/etc/ivx/target[.]d(/[A-Za-z0-9._-]+)*$|^/etc/wireplumber/wireplumber[.]conf[.]d/70-ivx-target-[A-Za-z0-9._-]+[.]conf$'
+CONFIG_DIRS='^/etc(/ivx|/wireplumber(/wireplumber[.]conf[.]d)?)?$'
 ANY=                                 # check: the station is another machine than the car
 [ "$STATE" != check ] || ANY="--ignorearch --ignoreos"
 WAIT="${IVX_BUNDLE_WAIT_S:-300}"     # until all runs, from when all was started: a slow car is no broken one
@@ -65,19 +75,22 @@ say() { echo "ivx-bundle: $*"; }
 no() { say "$*" >&2; exit 1; }
 
 field() { sed -n "s/^$2 //p" "$1/bundle"; }
-names() { [ ! -f "$1/bundle" ] || sed -n 's/^package \([^ ]*\) .*/\1/p' "$1/bundle" | sort; }
+# The package lines of the list in folder $1, the configuration's among them: it is a package in all that follows.
+list_of() { sed 's/^config /package /' "$1/bundle"; }
+names() { [ ! -f "$1/bundle" ] || list_of "$1" | sed -n 's/^package \([^ ]*\) .*/\1/p' | sort; }
 in_state() { [ ! -f "$AT/state" ] || sed -n "s/^$1 //p" "$AT/state"; }
 
 # The list in folder $1 is one.
 listed() {
     [ -f "$1/bundle" ] || { say "$1 has no list" >&2; return 1; }
-    if grep -v -E -q '^(name [A-Za-z0-9][A-Za-z0-9._+-]*|theia [0-9][0-9.]*|qt [0-9][0-9.]*|from [A-Za-z0-9][A-Za-z0-9._+-]* [0-9a-f]{64}|gone [A-Za-z0-9][A-Za-z0-9._+-]*|package [A-Za-z0-9][A-Za-z0-9._+-]* [A-Za-z0-9][A-Za-z0-9._+~-]* [0-9a-f]{64} [A-Za-z0-9][A-Za-z0-9._+~-]*[.]rpm)$' "$1/bundle"; then
+    if grep -v -E -q '^(name [A-Za-z0-9][A-Za-z0-9._+-]*|theia [0-9][0-9.]*|qt [0-9][0-9.]*|from [A-Za-z0-9][A-Za-z0-9._+-]* [0-9a-f]{64}|gone [A-Za-z0-9][A-Za-z0-9._+-]*|(package|config) [A-Za-z0-9][A-Za-z0-9._+-]* [A-Za-z0-9][A-Za-z0-9._+~-]* [0-9a-f]{64} [A-Za-z0-9][A-Za-z0-9._+~-]*[.]rpm)$' "$1/bundle"; then
         say "its list has a line that is none" >&2; return 1
     fi
     for one in name theia; do
         [ "$(grep -c "^$one " "$1/bundle")" = 1 ] || { say "its list does not say its $one once" >&2; return 1; }
     done
     [ "$(grep -c '^from ' "$1/bundle")" -le 1 ] || { say "it starts from two bundles" >&2; return 1; }
+    [ "$(grep -c '^config ' "$1/bundle")" -le 1 ] || { say "it has the configurations of two kinds of board" >&2; return 1; }
     [ -n "$(names "$1")" ] || { say "it is empty" >&2; return 1; }
     [ -z "$(names "$1" | uniq -d)" ] || { say "it has a package twice" >&2; return 1; }
 }
@@ -85,49 +98,81 @@ listed() {
 # The bundle in folder $1 is whole and is what its list says.
 whole() {
     listed "$1" || return 1
-    [ "$(sed -n 's/^package .* //p' "$1/bundle" | sort)" = "$(cd "$1" && ls | grep -v '^bundle$' | sort)" ] || { say "its files are not those of its list" >&2; return 1; }
-    sed -n 's/^package [^ ]* [^ ]* \([^ ]*\) \(.*\)/\1  \2/p' "$1/bundle" | (cd "$1" && sha256sum -c --quiet - >/dev/null 2>&1) ||
+    [ "$(list_of "$1" | sed -n 's/^package .* //p' | sort)" = "$(cd "$1" && ls | grep -v '^bundle$' | sort)" ] || { say "its files are not those of its list" >&2; return 1; }
+    list_of "$1" | sed -n 's/^package [^ ]* [^ ]* \([^ ]*\) \(.*\)/\1  \2/p' | (cd "$1" && sha256sum -c --quiet - >/dev/null 2>&1) ||
         { say "a package of it is damaged" >&2; return 1; }
-    is=$(cd "$1" && rpm -qp --qf '%{NAME} %{VERSION}-%{RELEASE}\n' $(sed -n 's/^package .* //p' bundle) 2>/dev/null) || is=nothing
-    [ "$is" = "$(sed -n 's/^package \([^ ]* [^ ]*\) .*/\1/p' "$1/bundle")" ] || { say "its packages are not those of its list" >&2; return 1; }
+    is=$(cd "$1" && rpm -qp --qf '%{NAME} %{VERSION}-%{RELEASE}\n' $(list_of . | sed -n 's/^package .* //p') 2>/dev/null) || is=nothing
+    [ "$is" = "$(list_of "$1" | sed -n 's/^package \([^ ]* [^ ]*\) .*/\1/p')" ] || { say "its packages are not those of its list" >&2; return 1; }
 }
 
 # The packages of the list in folder $1 as one number.
-digest() { sed -n 's/^package \([^ ]* [^ ]* [^ ]*\) .*/\1/p' "$1/bundle" | LC_ALL=C sort | sha256sum | cut -d' ' -f1; }
+digest() { list_of "$1" | sed -n 's/^package \([^ ]* [^ ]* [^ ]*\) .*/\1/p' | LC_ALL=C sort | sha256sum | cut -d' ' -f1; }
 
 # All packages that are installed and not named in list $1, as one number.
 beside() {
     list="$1"; [ -f "$list" ] || list=/dev/null
     rpm -qa --qf 'is %{NAME} %{VERSION}-%{RELEASE} %{SHA256HEADER}\n' |
-        awk '$1 == "package" { of[$2] } $1 == "is" && !($2 in of) { print $2, $3, $4 }' "$list" - | LC_ALL=C sort | sha256sum | cut -d' ' -f1
+        awk '($1 == "package" || $1 == "config") { of[$2] } $1 == "is" && !($2 in of) { print $2, $3, $4 }' "$list" - | LC_ALL=C sort | sha256sum | cut -d' ' -f1
 }
 
 # The files of bundle $1 that bundle $2 does not have the same.
 differ() {
     other="$2/bundle"; [ -f "$other" ] || other=/dev/null
-    awk '$1 != "package" { next } FILENAME == ARGV[1] { has[$2 " " $4]; next } !(($2 " " $4) in has) { print $5 }' "$other" "$1/bundle"
+    awk '$1 != "package" && $1 != "config" { next } FILENAME == ARGV[1] { has[$2 " " $4]; next } !(($2 " " $4) in has) { print $5 }' "$other" "$1/bundle"
 }
 
 # The packages of bundle $1 that are not installed as they are there: PACKAGE FILE.
 not_as() {
-    { cat "$1/bundle"; rpm -qa --qf 'is %{NAME} %{SHA256HEADER}\n'; (cd "$1" && rpm -qp --qf 'should %{NAME} %{SHA256HEADER}\n' ./*.rpm 2>/dev/null); } |
+    { list_of "$1"; rpm -qa --qf 'is %{NAME} %{SHA256HEADER}\n'; (cd "$1" && rpm -qp --qf 'should %{NAME} %{SHA256HEADER}\n' ./*.rpm 2>/dev/null); } |
         awk '$1 == "package" { file[$2] = $5 } $1 == "is" { is[$2 " " $3] } $1 == "should" && !(($2 " " $3) in is) { print $2, file[$2] }'
 }
 
 # What is to be laid of bundle $1 where $2 is or was begun, by the way of bundle $3: a partial one, or a whole one.
 parts() {
-    if [ -n "$(field "$3" from)" ]; then { differ "$1" "$2"; not_as "$1" | cut -d' ' -f2; } | sort -u; else sed -n 's/^package .* //p' "$1/bundle"; fi
+    if [ -n "$(field "$3" from)" ]; then { differ "$1" "$2"; not_as "$1" | cut -d' ' -f2; } | sort -u; else list_of "$1" | sed -n 's/^package .* //p'; fi
 }
 
 # The payload in $1 as a whole bundle in $AT/.new: what it does not bring is the car's own, of the bundle that runs.
 gather() {
     rm -rf "$AT/.new" && mkdir "$AT/.new" && cp -r "$1/." "$AT/.new/" || return 1
     [ -n "$(field "$1" from)" ] || return 0
-    sed -n 's/^package //p' "$1/bundle" | while read -r package _ sum file; do
+    list_of "$1" | sed -n 's/^package //p' | while read -r package _ sum file; do
         [ ! -e "$AT/.new/$file" ] || continue
-        own=$(sed -n "s/^package $package [^ ]* $sum //p" "$AT/$now/bundle")
+        own=$(list_of "$AT/$now" | sed -n "s/^package $package [^ ]* $sum //p")
         [ -n "$own" ] && { ln "$AT/$now/$own" "$AT/.new/$file" 2>/dev/null || cp "$AT/$now/$own" "$AT/.new/$file"; } || { say "it has no $package, and $now has another" >&2; exit 1; }
     done
+}
+
+# The configuration package of the bundle in $1, when it has one, may be laid on this unit: data only, in its places, for its kind.
+config_fits() {
+    c=$(sed -n 's/^config \([^ ]*\) [^ ]* [^ ]* \(.*\)/\1 \2/p' "$1/bundle")
+    [ -n "$c" ] || return 0
+    cname=${c%% *}; cfile="$1/${c#* }"
+    [ -z "$(rpm -qp --scripts --triggers --filetriggers "$cfile" 2>/dev/null)" ] || { say "its configuration $cname has a script" >&2; return 1; }
+    bad=$(rpm -qp --qf '[%{FILEMODES:perms} %{FILENAMES} %{FILELINKTOS}\n]' "$cfile" 2>/dev/null | while read -r perms path to; do
+        case "$perms" in
+            d*) echo "$path" | grep -q -E "$CONFIG_PLACES|$CONFIG_DIRS" || echo "$path" ;;
+            -*[xsStT]*) echo "$path (a program)" ;;
+            -*) echo "$path" | grep -q -E "$CONFIG_PLACES" || echo "$path" ;;
+            l*) case "$to" in /etc/ivx/target.d/*) ;; *) echo "$path (a link to $to)" ;; esac
+                case "$to" in *..*) echo "$path (a link to $to)" ;; esac
+                echo "$path" | grep -q -E "$CONFIG_PLACES" || echo "$path" ;;
+            *) echo "$path (not a file)" ;;
+        esac
+    done)
+    [ -z "$bad" ] || { say "its configuration $cname has what is not its own:" $bad >&2; return 1; }
+    kind=$(rpm2cpio "$cfile" | cpio -i --quiet --to-stdout ./etc/ivx/target.d/target.json 2>/dev/null | tr -d '\n' | sed -n 's/.*"device_type" *: *"\([^"]*\)".*/\1/p')
+    [ -n "$kind" ] || { say "its configuration $cname says for no kind of board (target.json)" >&2; return 1; }
+    mine=$(sed -n 's/^device_type=//p' "$DEVICE" 2>/dev/null)
+    [ "$kind" = "$mine" ] || { say "its configuration $cname is for $kind, this unit is ${mine:-of no kind}" >&2; return 1; }
+}
+
+# The configuration of the bundle in $1 was taken: the applier, run anew, says so for every setting it names.
+configured() {
+    [ -n "$(field "$1" config)" ] || return 0
+    [ -x "$APPLY" ] || { say "there is no applier for its configuration" >&2; return 1; }
+    systemctl restart ivx-target.service 2>/dev/null || true
+    "$APPLY" --check
 }
 
 # PACKAGE PATH of all files in the bundle in $1.
@@ -135,7 +180,7 @@ files_in() { (cd "$1" && rpm -qp --qf '[%{=NAME} %{FILENAMES}\n]' ./*.rpm 2>/dev
 
 # The folders' names of the plugins that package $2 of the bundle in $1 brings.
 plugins_of() {
-    file=$(sed -n "s/^package $2 [^ ]* [^ ]* //p" "$1/bundle")
+    file=$(list_of "$1" | sed -n "s/^package $2 [^ ]* [^ ]* //p")
     rpm -qpl "$1/$file" 2>/dev/null | sed -n "s,^$PLUGINS/\([^/]*\)\$,\1,p"
 }
 
@@ -144,7 +189,7 @@ whose() {
     of=$(plugins_of "$1" "$2")
     one=${2%-set}
     if [ -z "$of" ] && [ "$one" != "$2" ]; then
-        file=$(sed -n "s/^package $2 [^ ]* [^ ]* //p" "$1/bundle")
+        file=$(list_of "$1" | sed -n "s/^package $2 [^ ]* [^ ]* //p")
         ! rpm -qp --requires "$1/$file" 2>/dev/null | cut -d' ' -f1 | grep -q -x -F -e "$one" || of=$(plugins_of "$1" "$one")
     fi
     echo "$of"
@@ -152,7 +197,7 @@ whose() {
 
 # The lists of rights in the bundle in $1: PACKAGE FILE NAME, of FILE's /etc/ivx/vehicle/NAME.scope. The words of one of them.
 lists() {
-    { cat "$1/bundle"; files_in "$1"; } | awk '
+    { list_of "$1"; files_in "$1"; } | awk '
         $1 == "package" && NF == 5 { file[$2] = $5; next }
         $2 ~ /^\/etc\/ivx\/vehicle\/[^\/]*[.]scope$/ && NF == 2 { sub(/.*\//, "", $2); sub(/[.]scope$/, "", $2); print $1, file[$1], $2 }'
 }
@@ -356,6 +401,7 @@ runs() {
         sleep "$STABLE"
         [ "$was" = "$(pids $list)" ] || bad="$bad (a-unit-started-again:$list)"
     fi
+    [ -n "$bad" ] || configured "$1" || bad="$bad its-configuration"
     [ -z "$bad" ] || { say "does not run:$bad" >&2; return 1; }
 }
 up() {
@@ -428,7 +474,7 @@ against() {
 of_other_qt() {
     new=$(sed -n 's/^package qtbase \([^ ]*\)-[^ -]* .*/\1/p' "$1/bundle")
     [ -n "$new" ] && [ "$new" != "$(rpm -q --qf '%{VERSION}' qtbase 2>/dev/null)" ] || return 0
-    { cat "$1/bundle"; for f in $2; do echo "comes $f"; done; for p in $3; do echo "goes $p"; done; rpm -qa --qf '[is %{=NAME} %{REQUIRENAME}\n]'; } |
+    { list_of "$1"; for f in $2; do echo "comes $f"; done; for p in $3; do echo "goes $p"; done; rpm -qa --qf '[is %{=NAME} %{REQUIRENAME}\n]'; } |
         awk '$1 == "package" { file[$2] = $5 } $1 == "comes" { comes[$2] } $1 == "goes" { goes[$2] }
              $1 == "is" && /_PRIVATE_API/ && !($2 in goes) && !(file[$2] in comes) && !seen[$2]++ { print $2 }'
 }
@@ -467,6 +513,7 @@ report)
     of=$( [ ! -f "$AT/$now/bundle" ] || digest "$AT/$now")
     [ ! -f "$AT/$now/bundle" ] || [ -z "$(not_as "$AT/$now")" ] || of=changed
     printf 'ivx_bundle=%s\nivx_bundle_digest=%s\nivx_base_digest=%s\n' "$now" "${of:-nothing}" "$(beside "$AT/$now/bundle")"
+    [ ! -f "$AT/$now/bundle" ] || field "$AT/$now" config | awk 'NF { print "ivx_config=" $1 " " $2 }'
     ;;
 
 ArtifactInstall | check)
@@ -496,6 +543,7 @@ ArtifactInstall | check)
     gather "$NEW" || no "refused: the bundle is not whole"
     NEW="$AT/.new"
     whole "$NEW" || no "refused: the bundle is not whole"
+    config_fits "$NEW" || no "refused: its configuration is not for this unit"
     # Everything of the car's own bundle gets its new version, or was a plugin and goes, or is left out by name. A plugin that came in
     # another way than by a bundle or the installer could not be laid again by the way back.
     lacks=
