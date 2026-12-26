@@ -34,6 +34,7 @@
 #   /var/lib/ivx/bundles/NAME/     a bundle, whole; what two of them share is one file on the disk
 #   /var/lib/ivx/bundles/state     current NAME (or nothing), former NAME (or nothing, or -: none is kept)
 #   /var/lib/ivx/bundles/mark      FORMER NEW: begun and not committed
+#   /var/lib/ivx/bundles/.signed/  the signed files of the plugins that a person put in, for the next bundle (see `persons_part`)
 #   /var/lib/ivx/plugins/.off/     plugins that a person installed, put aside until the new bundle is good, and then gone
 #
 # A plugin's rights on the vehicle come with it: its package has /etc/ivx/vehicle/NAME.scope, and here, as at the image's build
@@ -53,6 +54,7 @@
 #   plugin FILE    lays the plugin in this artifact, new or in place of the one that is there
 #   remove NAME    takes a plugin out
 #   mine           what a person changed here: a line each, `added|changed|removed NAME VERSION`
+#   record         what became of that at an update: a line each, `TIME WHAT`; the last hundred
 # FILE is a Mender artifact of a type that Mender's client has no module for, signed by the release key: checked first, by Mender's own
 # tool. The payload of `plugin` is .rpm files and `bundle`, with the lines `plugin NAME VERSION` and `package ...` as above.
 # The car makes a bundle of its own from the one that runs, with that plugin put in, exchanged or left out, and lays it as any other: the
@@ -87,6 +89,12 @@ PARKED="${IVX_BUNDLE_PARKED_S:-10800}"  # how long it waits for the car to be pa
 
 say() { echo "ivx-bundle: $*"; }
 no() { say "$*" >&2; exit 1; }
+# Said, and kept for the person to read afterwards (`record`): the last hundred.
+note() {
+    say "$*"
+    [ "$STATE" != check ] || return 0
+    { tail -n 99 "$AT/record" 2>/dev/null; echo "$(date -u +%Y-%m-%dT%H:%MZ) $*"; } > "$AT/.record" && mv "$AT/.record" "$AT/record" || true
+}
 
 field() { sed -n "s/^$2 //p" "$1/bundle"; }
 # The package lines of the list in folder $1, the configuration's among them: it is a package in all that follows.
@@ -717,7 +725,7 @@ order() {
 }
 
 # The version that the plugin $2 says of itself in the bundle in $1.
-version_of() { yaml_of "$1" "$2" | sed -n 's/^version: *//p'; }
+version_of() { yaml_of "$1" "$2" | sed -n "s/^version: *[\"']*\([^ \"'#]*\).*/\1/p"; }      # a word may stand behind it: "0.1.0   # why"
 yaml_of() {
     for p in $(of_plugin "$1" "$2"); do
         rpm2cpio "$1/$(list_of "$1" | sed -n "s/^package $p [^ ]* [^ ]* //p")" | cpio -i --quiet --to-stdout ".$PLUGINS/$2/plugin.yaml" 2>/dev/null
@@ -779,21 +787,21 @@ persons_part() {
         case "$did" in
         removed)
             [ -n "$there" ] || { echo "own removed $plugin $version" >> "$AT/.own"; continue; }
-            ! yaml_of "$NEW" "$plugin" | grep -q -E '^removable: *false' || { say "$plugin comes back: it belongs to the car"; continue; }
+            ! yaml_of "$NEW" "$plugin" | grep -q -E '^removable: *false' || { note "$plugin comes back: it belongs to the car"; continue; }
             ;;
         *)
-            [ -n "$there" ] || [ "$did" = added ] || { say "$plugin goes: the new bundle has it no more"; continue; }
+            [ -n "$there" ] || [ "$did" = added ] || { note "$plugin goes: the new bundle has it no more"; continue; }
             [ -z "$there" ] || newer "$version" "${is:-0}" || continue
             with="$AT/.check/files"
             rm -rf "$AT/.check" && mkdir -p "$AT/.check/tmp"
-            why=$( (WORK="$AT/.check"; a_plugin "$AT/.signed/ivx-plugin-$plugin-$version.mender") 2>&1) || { say "$plugin $version is not kept: ${why#*refused: }"; continue; }
+            why=$( (WORK="$AT/.check"; a_plugin "$AT/.signed/ivx-plugin-$plugin-$version.mender") 2>&1) || { note "$plugin $version is not kept: ${why#*refused: }"; continue; }
             did=added; [ -z "$there" ] || did=changed
             ;;
         esac
         if ! exchange "$plugin" "$with"; then why="it could not be put together"
         elif why=$( (fits) 2>&1); then echo "own $did $plugin $version" >> "$AT/.own"; continue; fi
         exchange_back "$with"
-        say "$plugin $version: not as the person had it: ${why#*refused: }"
+        note "$plugin $version: not as the person had it: ${why#*refused: }"
     done 3<<EOF
 $own
 EOF
@@ -803,6 +811,16 @@ EOF
         { echo "name $name"; grep -E '^(theia|qt) ' "$NEW/bundle"; echo "base $of"; cat "$AT/.own"; grep -E '^(package|config) ' "$NEW/bundle"; } > "$AT/.own.new" && mv "$AT/.own.new" "$NEW/bundle"
     fi
     rm -rf "$AT/.own" "$AT/.out" "$AT/.check"
+}
+
+# Which plugins that a person put into the bundle in $1 do not run, of what `runs` said in $bad: NAME VERSION, NAME VERSION.
+persons_bad() {
+    field "$1" own | while read -r did plugin version; do
+        [ "$did" != removed ] || continue
+        for one in $(files_in "$1" | sed -n "s,^ivx-plugin-$plugin /usr/lib/theia/tree[.]d/\([^/]*\)[.]json\$,\1,p"); do
+            case "$bad " in *" $one "*) echo "$plugin $version"; break ;; esac
+        done
+    done | awk '{ printf "%s%s", (NR == 1 ? "" : ", "), $0 }'
 }
 
 # What the car composed for $1, a plugin, is laid, or the car is as it was.
@@ -851,6 +869,7 @@ ArtifactInstall | check)
     [ ! -f "$AT/mark" ] || no "refused: an update is not at its end yet ($(cat "$AT/mark"))"
     now=$(in_state current)
     [ "$name" != nothing ] || no "refused: no bundle is called that"
+    case "$name" in *+*) no "refused: $name: NAME+NUMBER is what only a car calls its bundle" ;; esac
     [ "$now" = nothing ] || { [ -n "$now" ] && whole "$AT/$now"; } || no "refused: this car has no bundle of its own to go back to"
     [ "$name" != "$now" ] || no "refused: $name is what runs"
     if [ -n "$from" ]; then
@@ -874,7 +893,11 @@ ArtifactInstall | check)
     begin
     lay "$AT/$name" "$AT/$now" "$AT/$name" || no "$name: rpm did not get to its end"
     put_aside
-    runs "$AT/$name" || no "$name is not good"
+    if ! runs "$AT/$name"; then
+        its=$(persons_bad "$AT/$name")
+        [ -z "$its" ] || note "$name goes back: $its, which a person put in, does not run with it. With that taken out the update goes in"
+        no "$name is not good${its:+: $its, which a person put in, does not run with it}"
+    fi
     say "$name runs: $(echo "$some" | grep -c .) of its $(names "$AT/$name" | grep -c .) packages were laid"
     ;;
 
@@ -966,6 +989,9 @@ plugin | remove)
     fi
     ;;
 
+record)
+    cat "$AT/record" 2>/dev/null || true
+    ;;
 mine)
     now=$(in_state current)
     [ -z "$now" ] || [ ! -f "$AT/$now/bundle" ] || field "$AT/$now" own
