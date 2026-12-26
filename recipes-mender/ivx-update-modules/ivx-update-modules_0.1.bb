@@ -22,4 +22,5 @@ FILES:ivx-vehicle-domains = "${datadir}/ivx/vehicle-domains"
 FILES:${PN} = "${datadir}/mender/modules/v3 ${sysconfdir}/mender/scripts ${systemd_system_unitdir}"
 # rpm2cpio | cpio reads a package's scope file, openssl signs its token; theia-state says whether the car is parked
 RDEPENDS:${PN} = "rpm mender-update findutils cpio openssl-bin theia-services"
-RRECOMMENDS:${PN} = "ivx-vehicle-domains"       # an image with nothing of the application gets it with its first bundle
+# an image with nothing of the application gets it with its first bundle
+RRECOMMENDS:${PN} = "ivx-vehicle-domains"
