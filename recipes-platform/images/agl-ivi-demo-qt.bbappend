@@ -75,7 +75,7 @@ ivx_bare() {
             ${systemd_system_unitdir}/*.service) find ${IMAGE_ROOTFS}${sysconfdir}/systemd/system -name $(basename $f) -type l -delete ;;
         esac
     done
-    out=$($rpm -U --test --ignoresize $first/*.rpm 2>&1) || bbfatal "the first bundle does not go into the bare image: $out"
+    out=$($rpm -U --test --ignoresize --ignorearch $first/*.rpm 2>&1) || bbfatal "the first bundle does not go into the bare image: $out"
     bbnote "taken out: $(echo $gone)"
 }
 
