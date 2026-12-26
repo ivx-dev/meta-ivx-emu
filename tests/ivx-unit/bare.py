@@ -123,7 +123,7 @@ def is_whole(u, name, listed):
 RIGHTS = """cd /etc/ivx/vehicle; for t in ivx-*.token; do echo "$t $(cut -d. -f2 $t | tr _- /+ | sed 's/$/==/' | base64 -d 2>/dev/null |
     sed -n 's/.*"scope": *"\\([^"]*\\)".*/\\1/p' | tr ' ' '\\n' | sort | sha256sum | cut -c1-12)"; done"""
 KEPT = "cd /var/lib/ivx-plugin-state && find hvac navigation -type f | sort | xargs -r sha256sum"
-FEEDS, GONE = "ivx-plugin-feeds", ["ivx-plugin-climate", "ivx-plugin-climate-set", "ivx-plugin-navigation"]
+FEEDS, GONE = "ivx-plugin-feeds", ["ivx-plugin-hvac", "ivx-hvac-system", "ivx-hvac-system-set", "ivx-plugin-navigation", "ivx-navigation-system"]
 YAML = "/usr/share/ivx/plugins/feeds/plugin.yaml"
 
 

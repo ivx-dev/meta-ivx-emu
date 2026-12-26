@@ -217,7 +217,7 @@ class Proof:
         b.make("dies", "r2", replace={"ivx-plugin-feeds": {"/usr/libexec/ivx/feeds/feeds": DIES}})
         b.make("less", "r3", without=["ivx-plugin-videos"])
         b.make("next", "r4")
-        air = next(p for p in ("ivx-plugin-climate-set", "ivx-plugin-hvac") if p in b.old)
+        air = next(p for p in ("ivx-hvac-system-set", "ivx-plugin-climate-set", "ivx-plugin-hvac") if p in b.old)
         self.air = "ivx-hvac-set" if air == "ivx-plugin-hvac" else "ivx-climate-set"
         b.make("wider", "r5", replace={air: {f"/etc/ivx/vehicle/{self.air}.scope": b"group:theia\nactuate:Vehicle.Body.Trunk.Rear.IsOpen\n"}})
         names = ["good", "dies", "less", "next", "wider"]
