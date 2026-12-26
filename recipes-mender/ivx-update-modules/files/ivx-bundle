@@ -5,11 +5,18 @@
 #
 #   name nina-car-2026.12.25
 #   theia 0.3.3                                     the runtime it was built for
-#   qt 6.12.0
+#   from nina-car-2026.12.21 DIGEST                 partial: only for a car that has just this bundle
+#   gone PACKAGE                                    no plugin, and left out on purpose
 #   package NAME VERSION-RELEASE SHA256 FILE
 #
+# The list always names all packages of the bundle. A whole one brings them all, and lays them all. A partial one (`from`) brings those
+# that are not the same in the bundle that it starts from; the car adds the others from that one, which it keeps, and lays only what
+# changed. It is refused when the car has another bundle, or when what is installed is not what that one says. (`qt VERSION`, in older
+# lists, says nothing any more: Qt is a part of the bundle.)
+#
 # A plugin is native code of one build with the shell, so nothing here keeps an old one alive: one that the bundle does not have goes,
-# and nobody is asked or told; what it kept stays. What is for another Theia or Qt is refused. It begins only
+# and nobody is asked or told; what it kept stays. What is for another Theia is refused; the rest is rpm's to say, on a copy of its
+# database that already lacks what goes, and one thing that rpm does not know (see `of_other_qt`). It begins only
 # while the car is known to be parked (theia-state), and waits for that. All packages go in by one rpm transaction, then the units and
 # the plugins' groups start anew, and it is good only when all of them run.
 #
@@ -18,7 +25,7 @@
 # A car whose image did not lay its own bundle has no way back: nothing is installed there. An image that has nothing of the
 # application says so, `current nothing`: that is a state like any other, and the way back from a first bundle that is not good.
 #
-#   /var/lib/ivx/bundles/NAME/     a bundle
+#   /var/lib/ivx/bundles/NAME/     a bundle, whole; what two of them share is one file on the disk
 #   /var/lib/ivx/bundles/state     current NAME (or nothing), former NAME (or nothing, or -: none is kept)
 #   /var/lib/ivx/bundles/mark      FORMER NEW: begun and not committed
 #   /var/lib/ivx/plugins/.off/     plugins that a person installed, put aside until the new bundle is good, and then gone
@@ -54,26 +61,63 @@ field() { sed -n "s/^$2 //p" "$1/bundle"; }
 names() { [ ! -f "$1/bundle" ] || sed -n 's/^package \([^ ]*\) .*/\1/p' "$1/bundle" | sort; }
 in_state() { [ ! -f "$AT/state" ] || sed -n "s/^$1 //p" "$AT/state"; }
 
-# The bundle in folder $1 is whole and is what its list says.
-whole() {
+# The list in folder $1 is one.
+listed() {
     [ -f "$1/bundle" ] || { say "$1 has no list" >&2; return 1; }
-    if grep -v -E -q '^(name [A-Za-z0-9][A-Za-z0-9._+-]*|theia [0-9][0-9.]*|qt [0-9][0-9.]*|package [A-Za-z0-9][A-Za-z0-9._+-]* [A-Za-z0-9][A-Za-z0-9._+~-]* [0-9a-f]{64} [A-Za-z0-9][A-Za-z0-9._+~-]*[.]rpm)$' "$1/bundle"; then
+    if grep -v -E -q '^(name [A-Za-z0-9][A-Za-z0-9._+-]*|theia [0-9][0-9.]*|qt [0-9][0-9.]*|from [A-Za-z0-9][A-Za-z0-9._+-]* [0-9a-f]{64}|gone [A-Za-z0-9][A-Za-z0-9._+-]*|package [A-Za-z0-9][A-Za-z0-9._+-]* [A-Za-z0-9][A-Za-z0-9._+~-]* [0-9a-f]{64} [A-Za-z0-9][A-Za-z0-9._+~-]*[.]rpm)$' "$1/bundle"; then
         say "its list has a line that is none" >&2; return 1
     fi
-    for one in name theia qt; do
+    for one in name theia; do
         [ "$(grep -c "^$one " "$1/bundle")" = 1 ] || { say "its list does not say its $one once" >&2; return 1; }
     done
-    listed=$(sed -n 's/^package .* //p' "$1/bundle" | sort)
-    [ -n "$listed" ] || { say "it is empty" >&2; return 1; }
-    [ "$listed" = "$(cd "$1" && ls | grep -v '^bundle$' | sort)" ] || { say "its files are not those of its list" >&2; return 1; }
+    [ "$(grep -c '^from ' "$1/bundle")" -le 1 ] || { say "it starts from two bundles" >&2; return 1; }
+    [ -n "$(names "$1")" ] || { say "it is empty" >&2; return 1; }
     [ -z "$(names "$1" | uniq -d)" ] || { say "it has a package twice" >&2; return 1; }
+}
+
+# The bundle in folder $1 is whole and is what its list says.
+whole() {
+    listed "$1" || return 1
+    [ "$(sed -n 's/^package .* //p' "$1/bundle" | sort)" = "$(cd "$1" && ls | grep -v '^bundle$' | sort)" ] || { say "its files are not those of its list" >&2; return 1; }
     sed -n 's/^package [^ ]* [^ ]* \([^ ]*\) \(.*\)/\1  \2/p' "$1/bundle" | (cd "$1" && sha256sum -c --quiet - >/dev/null 2>&1) ||
         { say "a package of it is damaged" >&2; return 1; }
-    sed -n 's/^package \([^ ]*\) \([^ ]*\) [^ ]* \(.*\)/\1 \2 \3/p' "$1/bundle" | while read -r name version file; do
-        is=$(rpm -qp --qf '%{NAME} %{VERSION}-%{RELEASE}' "$1/$file" 2>/dev/null) || is=nothing
-        [ "$is" = "$name $version" ] || { say "$file is $is, not $name $version" >&2; exit 1; }
+    is=$(cd "$1" && rpm -qp --qf '%{NAME} %{VERSION}-%{RELEASE}\n' $(sed -n 's/^package .* //p' bundle) 2>/dev/null) || is=nothing
+    [ "$is" = "$(sed -n 's/^package \([^ ]* [^ ]*\) .*/\1/p' "$1/bundle")" ] || { say "its packages are not those of its list" >&2; return 1; }
+}
+
+# The packages of the list in folder $1 as one number.
+digest() { sed -n 's/^package \([^ ]* [^ ]* [^ ]*\) .*/\1/p' "$1/bundle" | LC_ALL=C sort | sha256sum | cut -d' ' -f1; }
+
+# The files of bundle $1 that bundle $2 does not have the same.
+differ() {
+    other="$2/bundle"; [ -f "$other" ] || other=/dev/null
+    awk '$1 != "package" { next } FILENAME == ARGV[1] { has[$2 " " $4]; next } !(($2 " " $4) in has) { print $5 }' "$other" "$1/bundle"
+}
+
+# The packages of bundle $1 that are not installed as they are there: PACKAGE FILE.
+not_as() {
+    { cat "$1/bundle"; rpm -qa --qf 'is %{NAME} %{SHA256HEADER}\n'; (cd "$1" && rpm -qp --qf 'should %{NAME} %{SHA256HEADER}\n' ./*.rpm 2>/dev/null); } |
+        awk '$1 == "package" { file[$2] = $5 } $1 == "is" { is[$2 " " $3] } $1 == "should" && !(($2 " " $3) in is) { print $2, file[$2] }'
+}
+
+# What is to be laid of bundle $1 where $2 is or was begun, by the way of bundle $3: a partial one, or a whole one.
+parts() {
+    if [ -n "$(field "$3" from)" ]; then { differ "$1" "$2"; not_as "$1" | cut -d' ' -f2; } | sort -u; else sed -n 's/^package .* //p' "$1/bundle"; fi
+}
+
+# The payload in $1 as a whole bundle in $AT/.new: what it does not bring is the car's own, of the bundle that runs.
+gather() {
+    rm -rf "$AT/.new" && mkdir "$AT/.new" && cp -r "$1/." "$AT/.new/" || return 1
+    [ -n "$(field "$1" from)" ] || return 0
+    sed -n 's/^package //p' "$1/bundle" | while read -r package _ sum file; do
+        [ ! -e "$AT/.new/$file" ] || continue
+        own=$(sed -n "s/^package $package [^ ]* $sum //p" "$AT/$now/bundle")
+        [ -n "$own" ] && ln "$AT/$now/$own" "$AT/.new/$file" || { say "it has no $package, and $now has another" >&2; exit 1; }
     done
 }
+
+# PACKAGE PATH of all files in the bundle in $1.
+files_in() { (cd "$1" && rpm -qp --qf '[%{=NAME} %{FILENAMES}\n]' ./*.rpm 2>/dev/null); }
 
 # The folders' names of the plugins that package $2 of the bundle in $1 brings.
 plugins_of() {
@@ -94,9 +138,9 @@ whose() {
 
 # The lists of rights in the bundle in $1: PACKAGE FILE NAME, of FILE's /etc/ivx/vehicle/NAME.scope. The words of one of them.
 lists() {
-    sed -n 's/^package \([^ ]*\) [^ ]* [^ ]* \(.*\)/\1 \2/p' "$1/bundle" | while read -r package file; do
-        rpm -qpl "$1/$file" 2>/dev/null | sed -n "s,^/etc/ivx/vehicle/\(.*\)[.]scope\$,$package $file \1,p"
-    done
+    { cat "$1/bundle"; files_in "$1"; } | awk '
+        $1 == "package" && NF == 5 { file[$2] = $5; next }
+        $2 ~ /^\/etc\/ivx\/vehicle\/[^\/]*[.]scope$/ && NF == 2 { sub(/.*\//, "", $2); sub(/[.]scope$/, "", $2); print $1, file[$1], $2 }'
 }
 words() { rpm2cpio "$1/$2" | cpio -i --quiet --to-stdout "./etc/ivx/vehicle/$3.scope" 2>/dev/null | sed 's/#.*//' | tr -s ' \t' '\n\n' | grep . | LC_ALL=C sort -u; }
 
@@ -111,7 +155,7 @@ allowed() { claims "$1" | sed -n 's/.*"scope": *"\([^"]*\)".*/\1/p'; }
 # The rights in the bundle in $1 that this car does not give: a line for each.
 not_given() {
     all=$(lists "$1")
-    folders=$(for p in $(names "$1"); do plugins_of "$1" "$p"; done)
+    folders=$(files_in "$1" | sed -n "s,^[^ ]* $PLUGINS/\([^/]*\)\$,\1,p")
     rows=
     if [ -s "$KEY" ]; then
         own=$(sed -n 's/^package ivx-vehicle-domains [^ ]* [^ ]* //p' "$1/bundle")
@@ -190,15 +234,17 @@ tokens() {
 units() { (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^.*/systemd/system/\([^/@]*[.]service\)$,\1,p' | sort -u; }
 groups() { (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^/usr/lib/theia/tree[.]d/\([^/]*\)[.]json$,\1,p' | sort -u; }
 
-# The packages of $1 in one transaction; what only $2 has is taken out first, for it asks for that build of the others.
+# The packages of $1 in one transaction, all or those that changed ($3, see `parts`); what only $2 has is taken out first, for it
+# asks for that build of the others.
 lay() {
     rpm -qa >/dev/null 2>&1 || rpm --rebuilddb || return 1
-    if [ -n "${2:-}" ] && [ -f "$2/bundle" ]; then
+    if [ -f "$2/bundle" ]; then
         for former_only in $(names "$2"); do             # a shell function has no names of its own: not `name`
             names "$1" | grep -q -x -F -e "$former_only" || ! rpm -q "$former_only" >/dev/null 2>&1 || rpm -e --nodeps "$former_only" || return 1
         done
     fi
-    (cd "$1" && rpm -U --oldpackage --replacepkgs --replacefiles ./*.rpm) || return 1
+    some=$(parts "$1" "$2" "$3")
+    [ -z "$some" ] || (cd "$1" && rpm -U --oldpackage --replacepkgs --replacefiles $some) || return 1
     tokens "$1" "${2:-}" || return 1
     # The folders that a plugin asks for: systemd makes them at the car's start, and a plugin that is new here starts before that.
     folders=$( (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^/usr/lib/tmpfiles[.]d/\([^/]*[.]conf\)$,\1,p' | sort -u)
@@ -305,6 +351,30 @@ parked() {
     done
 }
 
+# Whether the packages $2 (files of bundle $1) can come and the packages $3 go: what stands against it. Tried on copies of rpm's database.
+against() {
+    at="$WORK/tmp/rpm"
+    rm -rf "$at" && mkdir -p "$at" && cp -r "$(rpm -E '%{_dbpath}')/." "$at/" || { echo "rpm's database cannot be copied"; return; }
+    if [ -n "$2" ] && [ -n "$3" ]; then rpm --dbpath "$at" -e --justdb --nodeps --noscripts $3 >/dev/null 2>&1 || echo "rpm cannot take out: $3"; fi
+    [ -z "$2" ] || (cd "$1" && rpm --dbpath "$at" -U --test --oldpackage --replacepkgs --replacefiles $2 2>&1) || echo "rpm refuses"
+    if [ -n "$3" ]; then                        # what stays, and what comes, must not need what goes
+        rm -rf "$at" && mkdir "$at" && cp -r "$(rpm -E '%{_dbpath}')/." "$at/" || { echo "rpm's database cannot be copied"; return; }
+        [ -z "$2" ] || (cd "$1" && rpm --dbpath "$at" -U --justdb --nodeps --noscripts --notriggers --oldpackage --replacepkgs --replacefiles $2 >/dev/null 2>&1) || echo "rpm cannot try them"
+        rpm --dbpath "$at" -e --test $3 2>&1 || echo "rpm refuses to take out: $3"
+    fi
+    rm -rf "$at"
+}
+
+# Packages that use what Qt keeps to itself are good for the one version that they were built with, and ask rpm only for "Qt 6". Those
+# that stay as they are ($2: the files that do not) while bundle $1 brings another version of Qt.
+of_other_qt() {
+    new=$(sed -n 's/^package qtbase \([^ ]*\)-[^ -]* .*/\1/p' "$1/bundle")
+    [ -n "$new" ] && [ "$new" != "$(rpm -q --qf '%{VERSION}' qtbase 2>/dev/null)" ] || return 0
+    { cat "$1/bundle"; for f in $2; do echo "comes $f"; done; for p in $3; do echo "goes $p"; done; rpm -qa --qf '[is %{=NAME} %{REQUIRENAME}\n]'; } |
+        awk '$1 == "package" { file[$2] = $5 } $1 == "comes" { comes[$2] } $1 == "goes" { goes[$2] }
+             $1 == "is" && /_PRIVATE_API/ && !($2 in goes) && !(file[$2] in comes) && !seen[$2]++ { print $2 }'
+}
+
 # What of the packages of bundle $1 is in the car, in whatever version.
 there() { for p in $(names "$1"); do ! rpm -q "$p" >/dev/null 2>&1 || echo "$p"; done; }
 
@@ -325,7 +395,7 @@ back() {
         [ -f "$AT/$2/bundle" ] && take_out "$AT/$2"
     else
         say "laying $1 again"
-        whole "$AT/$1" && lay "$AT/$1" "$AT/$2"
+        whole "$AT/$1" && lay "$AT/$1" "$AT/$2" "$AT/$2"
     fi && give_back && put_back && write state "current $1\nformer -\n" && rm -f "$AT/mark" && sync
 }
 
@@ -335,28 +405,39 @@ SupportsRollback) echo Yes ;;
 
 ArtifactInstall)
     NEW="$WORK/files"
-    whole "$NEW" || no "refused: the bundle is not whole"
+    listed "$NEW" || no "refused: the bundle is not whole"
     name=$(field "$NEW" name)
+    from=$(field "$NEW" from)
     [ ! -f "$AT/mark" ] || no "refused: an update is not at its end yet ($(cat "$AT/mark"))"
     now=$(in_state current)
     [ "$name" != nothing ] || no "refused: no bundle is called that"
-    if [ "$now" = nothing ]; then
-        has=$(there "$NEW")
-        [ -z "$has" ] || no "refused: this car says that it has nothing, and has $(echo $has)"
-    else
-        [ -n "$now" ] && whole "$AT/$now" || no "refused: this car has no bundle of its own to go back to"
-    fi
+    [ "$now" = nothing ] || { [ -n "$now" ] && whole "$AT/$now"; } || no "refused: this car has no bundle of its own to go back to"
     [ "$name" != "$now" ] || no "refused: $name is what runs"
-    for one in "theia theia-runtime" "qt qtbase"; do
-        has=$(rpm -q --qf '%{VERSION}' "${one#* }" 2>/dev/null) || has=none
-        [ "$(field "$NEW" "${one% *}")" = "$has" ] || no "refused: it is built for ${one% *} $(field "$NEW" "${one% *}"), this car has $has"
-    done
-    # Everything of the car's own bundle gets its new version, or was a plugin and goes. A plugin that came in another way than by a
-    # bundle or the installer could not be laid again by the way back.
+    if [ -n "$from" ]; then
+        [ "$now" != nothing ] && [ "${from#* }" = "$(digest "$AT/$now")" ] || no "refused: it starts from ${from% *}, this car has $now"
+        has=$(not_as "$AT/$now" | cut -d' ' -f1)
+        [ -z "$has" ] || no "refused: it starts from ${from% *}, and this car has another $(echo $has)"
+    fi
+    # A package that is there and not of the car's bundle is the image's: the way back could not lay it again.
+    has=$(for p in $(there "$NEW"); do names "$AT/$now" | grep -q -x -F -e "$p" || echo "$p"; done)
+    [ -z "$has" ] || no "refused: this car's bundle is $now, and beside it the car has $(echo $has)"
+    has=$(rpm -q --qf '%{VERSION}' theia-runtime 2>/dev/null) || has=none
+    [ "$(field "$NEW" theia)" = "$has" ] || no "refused: it is built for theia $(field "$NEW" theia), this car has $has"
+    unpacked=$( (cd "$NEW" && rpm -qp --qf '%{SIZE}\n' ./*.rpm 2>/dev/null) | awk '{ s += $1 } END { printf "%d", s / 1024 }')
+    need=$(($(du -sk "$NEW" | cut -f1) + unpacked + 10240))
+    free=$(df -Pk "$AT" | awk 'NR == 2 { print $4 }')
+    [ "$free" -gt "$need" ] || no "refused: $free KiB are free, $need are wanted"
+    gather "$NEW" || no "refused: the bundle is not whole"
+    NEW="$AT/.new"
+    whole "$NEW" || no "refused: the bundle is not whole"
+    # Everything of the car's own bundle gets its new version, or was a plugin and goes, or is left out by name. A plugin that came in
+    # another way than by a bundle or the installer could not be laid again by the way back.
     lacks=
+    gone=
     for p in $(names "$AT/$now"); do
         names "$NEW" | grep -q -x -F -e "$p" && continue
-        [ -n "$(whose "$AT/$now" "$p")" ] || lacks="$lacks $p"
+        ! rpm -q "$p" >/dev/null 2>&1 || gone="$gone $p"
+        [ -n "$(whose "$AT/$now" "$p")" ] || grep -q -x -F -e "gone $p" "$NEW/bundle" || lacks="$lacks $p"
     done
     for d in "$PLUGINS"/*/; do
         [ -d "$d" ] || continue
@@ -366,31 +447,23 @@ ArtifactInstall)
     [ -z "$lacks" ] || no "refused: no new version of$(echo "$lacks" | tr ' ' '\n' | sort -u | tr '\n' ' ')"
     more=$(not_given "$NEW" | tr '\n' ';')
     [ -z "$more" ] || no "refused: rights on the vehicle that are not its own, or new ones on a car without the key: $more"
-    need=$(du -sk "$NEW" | cut -f1)
-    free=$(df -Pk "$AT" | awk 'NR == 2 { print $4 }')
-    [ "$free" -gt $((need * 2 + 10240)) ] || no "refused: $free KiB are free, twice $need and ten thousand are wanted"
-    # Those that go ask for the former build of the others, so rpm is asked without them.
-    (cd "$NEW" && rpm -U --test --oldpackage --replacepkgs --replacefiles ./*.rpm 2>&1) > "$WORK/said" || {
-        for p in $(names "$AT/$now"); do
-            names "$NEW" | grep -q -x -F -e "$p" || sed -i "/ is needed by (installed) $p-[0-9]/d" "$WORK/said"
-        done
-        if grep -q ' is needed by \| conflicts \|^error: [^F]' "$WORK/said"; then
-            cat "$WORK/said" >&2
-            no "refused: the packages do not go together"
-        fi
-    }
+    some=$(parts "$NEW" "$AT/$now" "$NEW")
+    not=$(against "$NEW" "$some" "$gone" | grep -v -E 'Alien|you know what|^warning' || true)
+    [ -z "$not" ] || { echo "$not" >&2; no "refused: the packages do not go together"; }
+    not=$(of_other_qt "$NEW" "$some" "$gone")
+    [ -z "$not" ] || no "refused: built with the former Qt, and no new one of them comes: $(echo $not)"
     parked || no "not now: the car was not parked"
 
-    rm -rf "$AT/$name" "$AT/.new"
-    cp -r "$NEW" "$AT/.new" && sync && mv "$AT/.new" "$AT/$name"
+    rm -rf "$AT/$name"
+    sync && mv "$AT/.new" "$AT/$name"
     keep || no "refused: what the plugins keep could not be copied"
     mkdir -p "$WORK/tmp"
     : > "$WORK/tmp/begun"
     write mark "$now $name\n"
-    lay "$AT/$name" "$AT/$now" || no "$name: rpm did not get to its end"
+    lay "$AT/$name" "$AT/$now" "$AT/$name" || no "$name: rpm did not get to its end"
     put_aside
     runs "$AT/$name" || no "$name is not good"
-    say "$name runs"
+    say "$name runs: $(echo "$some" | grep -c .) of its $(names "$AT/$name" | grep -c .) packages were laid"
     ;;
 
 ArtifactCommit)

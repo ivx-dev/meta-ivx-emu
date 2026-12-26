@@ -1,6 +1,6 @@
 """ivx-bundle in a guest of one's own: Mender's client, the image's rpm, systemd, Theia and the real packages; a power cut is one.
 
-    python3 guest.py IVX IMAGE.wic.vmdk PACKAGES RUN PORT --theia-state FILE [--newer FOLDER] [CASE...]
+    python3 guest.py IVX IMAGE.wic.vmdk PACKAGES RUN PORT --theia-state FILE [--newer FOLDER] [CASE... | partials]
 
 IVX: a checkout of ivx (its emulator's library starts the guest). PACKAGES: the .rpm files of the bundle's packages as IMAGE has them.
 RUN, PORT: the guest's own folder and ssh port. The other bundles are made of the same packages (repack.py): new releases that ask for
@@ -63,6 +63,20 @@ class Bundles:
                 shutil.copy(p, d)
         subprocess.run([str(FILES / "ivx-bundle-list"), name, self.theia, self.qt, str(d)], check=True, stderr=subprocess.DEVNULL)
         self.made[name] = {n: self.evr(n, release) if release else repack.ask(p, "%{VERSION}-%{RELEASE}") for n, p in parts.items()}
+
+    def partial(self, name, start, release, package, replace=None):
+        """The bundle `start` with another build of one package: only that one is in it. What it is as a whole is kept for the next."""
+        whole, d = self.out / f"{name}-whole", self.out / name
+        begun = self.out / f"{start}-whole"
+        begun = begun if begun.exists() else self.out / start
+        shutil.copytree(begun, whole)
+        (whole / "bundle").unlink()
+        next(p for p in whole.glob("*.rpm") if repack.ask(p, "%{NAME}") == package).unlink()
+        repack.make(self.old[package], whole, release, {}, replace or {})
+        shutil.copytree(whole, d)
+        for folder, more in ((whole, []), (d, [str(begun)])):
+            subprocess.run([str(FILES / "ivx-bundle-list"), name, self.theia, self.qt, str(folder), *more], check=True, stderr=subprocess.DEVNULL)
+        self.made[name] = self.made[start] | {package: self.evr(package, release)}
 
     def artifact(self, name, device):
         d = self.out / name
@@ -205,6 +219,11 @@ class Proof:
         self.air = "ivx-hvac-set" if air == "ivx-plugin-hvac" else "ivx-climate-set"
         b.make("wider", "r5", replace={air: {f"/etc/ivx/vehicle/{self.air}.scope": b"group:theia\nactuate:Vehicle.Body.Trunk.Rear.IsOpen\n"}})
         names = ["good", "dies", "less", "next", "wider"]
+        feeds = "ivx-plugin-feeds"
+        b.partial("p1", "image", "r6", feeds)
+        b.partial("p2", "p1", "r7", feeds)
+        b.partial("p2dies", "p1", "r8", feeds, {"/usr/libexec/ivx/feeds/feeds": DIES})
+        names += ["p1", "p2", "p2dies"]
         if self.newer:
             old, b.old = b.old, b.old | {repack.ask(p, "%{NAME}"): p for p in self.newer.glob("*.rpm")}
             assert set(b.old) == set(old), "--newer has a package that the image has not"
@@ -216,6 +235,10 @@ class Proof:
         if others:
             g.must("rpm -e --nodeps " + " ".join(others))
             print(f"      taken out of the guest: {len(others)} plugins of the image that are not among the packages")
+        # Images up to December 2026: theia-rig asks for every plugin, so none could go. Now it only recommends them.
+        if "ivx-plugin-" in g.must("rpm -q --requires theia-rig"):
+            g.must("rpm -e --justdb --nodeps theia-rig")
+            print("      this image's theia-rig asks for every plugin: taken out of rpm's list in the guest")
         has = self.has()
         assert has == b.made["image"], f"the packages are not the image's: {has}"
         g.put(FILES / "ivx-bundle", "/usr/share/mender/modules/v3/ivx-bundle", "755")
@@ -264,7 +287,43 @@ class Proof:
     def state(self):
         return self.g.must(f"cat {AT}/state; ls {AT}/mark 2>/dev/null; true").split()
 
+    def times(self):
+        """When rpm laid each package."""
+        return dict(line.split() for line in self.g.must("rpm -q --qf '%{NAME} %{INSTALLTIME}.%{INSTALLTID}\\n' " + " ".join(sorted(self.has()))).splitlines())
+
     # ---- the cases, one after the other in one guest
+
+    def partial(self):
+        """of 24 packages one is brought and laid; one that starts from another bundle is refused"""
+        before = self.times()
+        code, out = self.mender("p2")
+        assert code and "it starts from p1, this car has image" in out and self.times() == before, (code, out[-1500:])
+        code, out = self.mender("p1")
+        assert code == 0 and "1 of its " in out, (code, out[-1500:])
+        print("      " + "\n      ".join(x[x.index("ivx-bundle:"):] for x in out.splitlines() if "it took" in x or "were laid" in x))
+        self.g.must("mender-update commit")
+        now = self.times()
+        assert {k for k in now if now[k] != before[k]} == {"ivx-plugin-feeds"}, "others were laid too"
+        self.is_whole("p1")
+        self.now = "p1"
+
+    def partial_dies(self):
+        """its one plugin dies: Mender takes it back, and no other package is laid"""
+        before = self.times()
+        code, out = self.mender("p2dies")
+        assert "does not run: ivx-feeds" in out and "p1 runs again" in out, (code, out[-1500:])
+        now = self.times()
+        assert {k for k in now if now[k] != before[k]} == {"ivx-plugin-feeds"}, "others were laid too"
+        self.is_whole("p1")
+
+    def partial_cut(self):
+        """the power goes when it was laid and is looked at; then it goes in"""
+        self.cut(f"[ -f {AT}/mark ] && rpm -q ivx-plugin-feeds | grep -q r7 && ! pgrep -x rpm", 1, "p2", "r7")
+        code, out = self.mender("p2")
+        assert code == 0 and "p2 runs" in out, (code, out[-1500:])
+        self.g.must("mender-update commit")
+        self.is_whole("p2")
+        self.now = "p2"
 
     def good(self):
         """a good bundle goes in, all of it runs, and the shell alone cannot go in after it"""
@@ -328,7 +387,7 @@ class Proof:
         self.g.must("systemd-run -q --unit e-install -p StandardOutput=file:/var/lib/bundle-test/said -p StandardError=inherit mender-update install /var/lib/bundle-test/less.mender")
         time.sleep(15)
         assert self.has() == self.b.made[self.now] and len(self.state()) == 4, "it began while the car was not parked"
-        self.g.must("systemctl is-active e-install")
+        self.g.must("systemctl is-active e-install || { cat /var/lib/bundle-test/said; exit 1; }")
         self.car("parked")
         self.g.wait("installed", "grep -q 'less runs' /var/lib/bundle-test/said", 200)
         self.g.wait("Mender is done", "! systemctl is-active -q e-install", 60)
@@ -337,12 +396,13 @@ class Proof:
         assert "ivx-videos" not in self.g.must("PATH=$PATH:/opt/theia/bin; theia-tree list")
         self.now = "less"
 
-    def cut(self, when, seconds=0.0):
+    def cut(self, when, seconds=0.0, name="next", release="r4"):
         self.g.must("rm -f /var/lib/bundle-test/said; systemctl reset-failed e-cut 2>/dev/null; "
-                    "systemd-run -q --unit e-cut -p StandardOutput=file:/var/lib/bundle-test/said -p StandardError=inherit mender-update install /var/lib/bundle-test/next.mender")
+                    "systemd-run -q --unit e-cut -p StandardOutput=file:/var/lib/bundle-test/said -p StandardError=inherit "
+                    f"mender-update install /var/lib/bundle-test/{name}.mender")
         self.g.must(f"for i in $(seq 3000); do {{ {when}; }} && exit 0; sleep 0.02; done; exit 1", timeout=200)     # watched in the guest: it is short
         time.sleep(seconds)
-        half = self.g.ssh("rpm -qa --qf '%{NAME} %{RELEASE}\\n' 2>/dev/null | grep -c ' r4$'")[1].strip()
+        half = self.g.ssh(f"rpm -qa --qf '%{{NAME}} %{{RELEASE}}\\n' 2>/dev/null | grep -c ' {release}$'")[1].strip()
         self.g.cut()
         self.g.on()
         self.g.wait("the car is up", "systemctl is-system-running | grep -q -e running -e degraded", 90)
@@ -429,6 +489,7 @@ class Proof:
 
 
 CASES = ["good", "rights", "dies", "wider", "waits", "cut_begun", "cut_middle", "cut_after", "after", "server_off", "server_script"]
+PARTIAL = ["partial", "partial_dies", "partial_cut"]      # in a guest of their own, for they start from the image's bundle
 
 
 def main():
@@ -452,7 +513,7 @@ def main():
             begin = time.monotonic()
             proof.prepare(a.theia_state)
             print(f"ready after {time.monotonic() - begin:.0f} s", flush=True)
-            for c in a.cases or [c for c in CASES if a.newer or c != "rights"]:
+            for c in PARTIAL if a.cases == ["partials"] else a.cases or [c for c in CASES if a.newer or c != "rights"]:
                 try:
                     getattr(proof, c)()
                     print("PASS", c, "-", getattr(proof, c).__doc__, flush=True)

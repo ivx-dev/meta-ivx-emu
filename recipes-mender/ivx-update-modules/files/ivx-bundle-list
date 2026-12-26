@@ -1,11 +1,23 @@
 #!/bin/sh
-# ivx-bundle-list NAME THEIA QT FOLDER: writes FOLDER/bundle, the list of the .rpm files in it (see ivx-bundle).
+# ivx-bundle-list NAME THEIA QT FOLDER [START [GONE...]]: writes FOLDER/bundle, the list of the .rpm files in it (see ivx-bundle).
 # The files are renamed to PACKAGE.rpm: Mender takes only letters, digits and .,_- in a payload's file names, and our versions have a +.
+#
+# FOLDER has all packages of the bundle. START, the folder of the bundle that the cars have, makes it a partial one: the packages that are
+# the same there are taken OUT of FOLDER. What START has and FOLDER does not must be named, GONE, so that none is forgotten.
+# QT is written for modules older than the partial bundles, which want it.
 set -eu
-[ $# = 4 ] || { echo "ivx-bundle-list NAME THEIA QT FOLDER" >&2; exit 2; }
-cd "$4"
+[ $# -ge 4 ] || { echo "ivx-bundle-list NAME THEIA QT FOLDER [START [GONE...]]" >&2; exit 2; }
+name=$1 theia=$2 qt=$3 folder=$4 start=
+shift 4
+[ $# = 0 ] || { start=$(cd "$1" && pwd)/bundle; shift; [ -f "$start" ] || { echo "ivx-bundle-list: the start has no list" >&2; exit 1; }; }
+packages() { sed -n 's/^package \([^ ]* [^ ]* [^ ]*\) .*/\1/p' "$1" | LC_ALL=C sort; }
+cd "$folder"
 {
-    printf 'name %s\ntheia %s\nqt %s\n' "$1" "$2" "$3"
+    printf 'name %s\ntheia %s\nqt %s\n' "$name" "$theia" "$qt"
+    if [ -n "$start" ]; then
+        printf 'from %s %s\n' "$(sed -n 's/^name //p' "$start")" "$(packages "$start" | sha256sum | cut -d' ' -f1)"
+        for package in "$@"; do printf 'gone %s\n' "$package"; done
+    fi
     for f in *.rpm; do
         package=$(rpm -qp --qf '%{NAME}' "$f")
         file=$(printf %s "$package" | tr -c 'A-Za-z0-9.,_-' _).rpm
@@ -16,4 +28,12 @@ cd "$4"
         printf 'package %s %s %s\n' "$(rpm -qp --qf '%{NAME} %{VERSION}-%{RELEASE}' "$file")" "$(sha256sum "$file" | cut -d' ' -f1)" "$file"
     done
 } > .bundle
+if [ -n "$start" ]; then
+    gone=$(awk '$1 != "package" && $1 != "gone" { next } FILENAME == ARGV[1] { has[$2]; next } !($2 in has) { print $2 }' .bundle "$start")
+    [ -z "$gone" ] || { echo "ivx-bundle-list: the start has these too, name them if they are to go:" $gone >&2; exit 1; }
+    packages "$start" > .start
+    packages .bundle | LC_ALL=C comm -12 - .start | while read -r package _; do rm "$(sed -n "s/^package $package .* //p" .bundle)"; done
+    rm .start
+    ls ./*.rpm >/dev/null 2>&1 || grep -q '^gone ' .bundle || { echo "ivx-bundle-list: nothing changed" >&2; exit 1; }
+fi
 mv .bundle bundle

@@ -30,6 +30,8 @@ WRONG = {"others": "actuate:Vehicle.Cabin.Radio.A", "nobodys": "actuate:Vehicle.
 
 FOLDER = ("/usr/lib/tmpfiles.d/ivx-plugin-maps.conf", "# maps\nd /var/lib/ivx-plugin-state 0755 root root -\nd /var/lib/ivx-plugin-state/maps 0750 theia theia -")
 
+QT = "libQt6Core.so.6(Qt_6_PRIVATE_API)(64bit)"        # all that rpm knows of it, in every Qt 6
+
 PLAYED = {
     # A program says in its own file how it does: good, bad (does not run), flaps (another process at each look),
     # dark (no Home), dies (systemd starts it again and again), failed (systemd gave it up), late (up only after a few looks, and Theia's groups take long).
@@ -69,7 +71,7 @@ PLAYED["sleep"] = "#!/bin/sh\nexec /usr/bin/sleep 0.2\n"
 CUT = "if [ -e /var/play/%s ]; then rm /var/play/%s; kill -9 -1; fi"
 
 
-def package(out, name, version, how="good", needs="", files=()):
+def package(out, name, version, how="good", needs="", files=(), gives=""):
     """An .rpm with one program, which says how it does, and what a package of its kind has."""
     root = out / f"src-{name}-{version}"
     texts = dict(f for f in files if isinstance(f, tuple))
@@ -82,6 +84,7 @@ def package(out, name, version, how="good", needs="", files=()):
     cut = f"cut-{name}-{version}"
     spec.write_text(f"Name: {name}\nVersion: {version}\nRelease: r0\nSummary: x\nLicense: x\nBuildArch: noarch\n"
                     + "".join(f"Requires: {n}\n" for n in needs.split(",") if n)
+                    + "".join(f"Provides: {n}\n" for n in gives.split(",") if n)
                     + ("Provides: /bin/sh\n" if name == "theia-runtime" else "")      # some package of the car has it
                     + f"%description\nx\n%install\nmkdir -p %{{buildroot}}\ncp -r {root}/. %{{buildroot}}/\n"
                     f"%post\n{CUT % (cut, cut)}\n%files\n" + "\n".join(files) + "\n"
@@ -96,8 +99,8 @@ def unit(name):
     return f"/usr/lib/systemd/system/{name}.service"
 
 
-def plugin(out, name, version, how="good", *more):
-    return package(out, f"ivx-plugin-{name}", version, how, f"ivx-system-ui = {version}",
+def plugin(out, name, version, how="good", *more):      # version 1.x is for the shell 1
+    return package(out, f"ivx-plugin-{name}", version, how, f"ivx-system-ui = {version.split('.')[0]}",
                    [f"/usr/share/ivx/plugins/{name}/plugin.yaml", f"/usr/lib/theia/tree.d/ivx-plugin-{name}.json", *more])
 
 
@@ -126,7 +129,15 @@ class Shop:
             jobs["strayset"] = pool.submit(package, out / "core", "ivx-plugin-radio-set", "2", "good", "", [("/etc/ivx/vehicle/radio-set.scope", "actuate:Vehicle.Cabin.Radio.A")])
             jobs["corescope"] = pool.submit(package, out / "core", "nina-car-core", "2", "good", "", [unit("nina-car-core"), ("/etc/ivx/vehicle/core.scope", "actuate:Vehicle.Cabin.News.A")])
             jobs["theia"] = pool.submit(package, out, "theia-runtime", "0.3.3")
-            jobs["qt"] = pool.submit(package, out, "qtbase", "6.12.0")
+            for v in ("6.12.0", "6.13.0"):
+                jobs["qt" + v] = pool.submit(package, out, "qtbase", v, "good", "", (), QT)
+            for v in "12":                      # the first does without the library, and uses what Qt keeps to itself
+                jobs["view" + v] = pool.submit(package, out, "ivx-view", v, "good", QT)
+                jobs["lib" + v] = pool.submit(package, out, "lib" + v, v)
+            jobs["wants"] = pool.submit(package, out, "ivx-wants", "1", "good", "lib1")
+            jobs["news1.1"] = pool.submit(plugin, out, "news", "1.1", "good", ("/etc/ivx/vehicle/news.scope", RIGHTS.replace(" ", "\n")))
+            jobs["news1.2"] = pool.submit(plugin, out, "news", "1.2", "good", ("/etc/ivx/vehicle/news.scope", WIDER))
+            jobs["radio1.1"] = pool.submit(plugin, out, "radio", "1.1", "bad")
             self.rpm = {k: j.result() for k, j in jobs.items()}
         self.bundles = {}
         for v in "123456789":
@@ -147,15 +158,34 @@ class Shop:
         self.bundle("corescope", "ui2", "corescope", "radio2", "news2")
         for a in (["genrsa", "-out", "key", "2048"], ["rsa", "-in", "key", "-pubout", "-out", "public"]):
             subprocess.run(["openssl", *a], cwd=out, check=True, capture_output=True)
+        one = ("ui1", "core1", "radio1")
+        self.bundle("part", *one, "news1.1", start="1")
+        self.bundle("part2", *one, "news1.2", start="part")
+        self.bundle("partbad", "ui1", "core1", "radio1.1", "news1.1", start="1")
+        self.bundle("partless", "ui1", "core1", "news1", start="1", gone=["ivx-plugin-radio"])
+        self.bundle("partmore", *one, "news1", "lib1", start="1")
+        self.bundle("libs", *one, "news1", "lib1", "lib2")
+        self.bundle("nolib", *one, "news1", "lib2", start="libs", gone=["lib1"])
+        self.bundle("libswant", *one, "news1", "lib1", "wants")
+        self.bundle("nolibwant", *one, "news1", "wants", start="libswant", gone=["lib1"])
+        self.bundle("qt12", *one, "news1", "qt6.12.0", "view1")
+        self.bundle("qt13", *one, "news1", "qt6.13.0", "view2", start="qt12")
+        self.bundle("qt13alone", *one, "news1", "qt6.13.0", "view1", start="qt12")
+        self.bundle("withqt", *one, "news1", "qt6.13.0")
         self.bundle("othertheia", "ui2", "core2", "radio2", "news2", theia="0.4.0")
-        self.bundle("otherqt", "ui2", "core2", "radio2", "news2", qt="6.13.0")
 
-    def bundle(self, name, *parts, theia="0.3.3", qt="6.12.0"):
+    def bundle(self, name, *parts, theia="0.3.3", qt="6.12.0", start=None, gone=()):
+        """start: a partial one, from that bundle; what it is as a whole is kept beside it, for a car to have and for the next to start from."""
+        if start:
+            whole = self.bundle(name + "-whole", *parts, theia=theia)
+            (whole / "bundle").write_text((whole / "bundle").read_text().replace("-whole", ""))
+            start = self.bundles.get(start + "-whole") or self.bundles[start]
         d = self.bundles[name] = self.out / "bundles" / name
         d.mkdir(parents=True)
         for p in parts:
             shutil.copy(self.rpm[p], d)
-        subprocess.run([str(LIST), "b" + name, theia, qt, str(d)], check=True, stderr=subprocess.DEVNULL)
+        subprocess.run([str(LIST), "b" + name, theia, qt, str(d), *([str(start), *gone] if start else [])], check=True, stderr=subprocess.DEVNULL)
+        return d
 
 
 class Car:
@@ -174,7 +204,7 @@ class Car:
         (at / "group").write_text("root:x:0:\ntheia:x:0:\n")
         (at / "share-ivx/vehicle-domains").write_text(DOMAINS)
         shutil.copy(shop.out / "key", at / "kuksa/jwt.key")
-        self.sh("rpm -U /shop/rpms/noarch/theia-runtime-0.3.3-r0.noarch.rpm /shop/rpms/noarch/qtbase-6.12.0-r0.noarch.rpm /shop/bundles/1/*.rpm")
+        self.sh("rpm -U --nodeps /shop/rpms/noarch/theia-runtime-0.3.3-r0.noarch.rpm /shop/rpms/noarch/qtbase-6.12.0-r0.noarch.rpm /shop/bundles/1/*.rpm")
         self.sh("systemctl restart ivx-system-ui.service nina-car-core.service")
         assert self.has() == all_of("1"), "the played car was not made: " + self.said
         (at / "etc/vehicle/news.scope").unlink()          # as the image's build leaves it
@@ -356,7 +386,7 @@ def nothing_but(car):
     """it says that it has nothing, and has the shell: refused, for that could not be laid again"""
     empty(car)
     car.sh("rpm -U /shop/bundles/bare/*.rpm")
-    assert not car.mender("2") and "and has ivx-system-ui" in car.said and car.has() == {"ivx-system-ui": "1"}
+    assert not car.mender("2") and "beside it the car has ivx-system-ui" in car.said and car.has() == {"ivx-system-ui": "1"}
 
 
 def nothing_rights(car):
@@ -472,10 +502,107 @@ def theia(car):
     untouched(car)
 
 
-def qt(car):
-    """for another Qt"""
-    assert not car.mender("otherqt") and "built for qt 6.13.0" in car.said
+def laid(car):
+    """When each program was laid: another number when it was laid again, though it be the same."""
+    return {f.name: (f.stat().st_ino, f.stat().st_ctime_ns) for f in (car.at / "libexec/ivx").iterdir()}
+
+
+def on(car, bundle):
+    """The car has this bundle instead of its first."""
+    car.sh(f"rpm -U --oldpackage --replacepkgs --nodeps /shop/bundles/{bundle}/*.rpm; rm -f /etc/ivx/vehicle/*.scope; cd /var/lib/ivx/bundles; rm -rf b1; "
+           f"cp -r /shop/bundles/{bundle} b{bundle}; printf 'current b{bundle}\\nformer -\\n' > state")
+    return car.has(), laid(car)
+
+
+def changed(car, before):
+    now = laid(car)
+    return {k.removeprefix("ivx-plugin-") for k in before.keys() | now.keys() if before.get(k) != now.get(k)}
+
+
+def partial(car):
+    """only what changed is brought and laid, the car's bundle is whole all the same; back, on, a further one, a whole one"""
+    assert sorted(x.name for x in car.shop.bundles["part"].iterdir()) == ["bundle", "ivx-plugin-news.rpm"]
+    own, before = car.has(), laid(car)
+    assert car.mender("part") and car.has() == own | {"news": "1.1"} and changed(car, before) == {"news"}, changed(car, before)
+    assert "1 of its 4 packages" in car.said and car.rights() == MADE and car.state() == (["bpart", "b1"], False, ["b1", "bpart"])
+    at = car.at / "var/lib/ivx/bundles"
+    assert len(list((at / "bpart").glob("*.rpm"))) == 4 and (at / "bpart/ivx-system-ui.rpm").stat().st_ino == (at / "b1/ivx-system-ui.rpm").stat().st_ino
+    assert car.module("ArtifactRollback") == 0 and car.has() == own and changed(car, before) == {"news"} and car.rights() == MADE
+    car.module("Cleanup")
+    assert car.state() == ONE and car.mender("part") and car.mender("part2") and car.has() == own | {"news": "1.2"} and changed(car, before) == {"news"}
+    assert "News.B" in car.rights()["news"] and car.mender("2") and car.has() == all_of("2")
+
+
+def partial_bad(car):
+    """a partial one that does not run: the former packages again, and no other is laid"""
+    before = laid(car)
+    assert not car.mender("partbad") and car.rolled == 0 and car.has() == all_of("1") and car.state() == ONE and changed(car, before) == {"radio", "news"}
+
+
+def partial_elsewhere(car):
+    """a car with another bundle, with another package than its bundle says, with nothing: refused, by name"""
+    assert not car.mender("part2") and "it starts from bpart, this car has b1" in car.said
     untouched(car)
+    car.sh("rpm -U /shop/rpms/noarch/ivx-plugin-news-1.1-r0.noarch.rpm")
+    assert not car.mender("part") and "this car has another ivx-plugin-news" in car.said and car.has()["news"] == "1.1"
+    assert car.mender("1") is False and car.mender("2") and car.has() == all_of("2"), "a whole one mends such a car"
+    empty(car)
+    car.sh("rm -rf /var/lib/ivx/bundles/b*")
+    assert not car.mender("part") and "this car has nothing" in car.said
+    is_empty(car)
+
+
+def partial_torn(car):
+    """a partial one that lacks a package which changed"""
+    car.sh("rm -rf /var/work; mkdir -p /var/work; cp -r /shop/bundles/part /var/work/files; rm /var/work/files/*.rpm")
+    assert not car.go_on() and "it has no ivx-plugin-news" in car.said
+    untouched(car)
+
+
+def partial_less(car):
+    """nothing comes and a plugin goes; and it is there again on the way back"""
+    before = laid(car)
+    assert car.mender("partless") and changed(car, before) == {"radio"} and "radio" not in car.has() and car.module("ArtifactRollback") == 0
+    assert car.has() == all_of("1") and changed(car, before) == {"radio"}
+
+
+def partial_cut(place):
+    def case(car):
+        before = laid(car)
+        assert car.mender("part", cut=place) is None
+        code, half = car.starts()
+        assert code == 0 and half == all_of("1") and car.rolled == 0 and car.state() == ONE and changed(car, before) <= {"news"}
+        assert car.mender("part") and car.has() == all_of("1") | {"news": "1.1"}
+    case.__doc__ = f"a partial one, the power goes at {place}: the former packages again, and then it goes in"
+    return case
+
+
+def library_goes(car):
+    """a library that nobody needs any more: only when the list says so; not while something needs it"""
+    own, before = on(car, "libs")
+    car.sh("rm -rf /var/work; mkdir -p /var/work; cp -r /shop/bundles/nolib /var/work/files; sed -i /^gone/d /var/work/files/bundle")
+    assert not car.go_on() and "no new version of lib1" in car.said and car.has() == own
+    assert car.mender("nolib") and changed(car, before) == {"lib1"} and "lib1" not in car.has()
+
+
+def library_needed(car):
+    """a library that goes while a program that stays needs it: refused"""
+    own, _ = on(car, "libswant")
+    assert not car.mender("nolibwant") and "lib1 is needed by (installed) ivx-wants" in car.said and car.has() == own
+
+
+def beside(car):
+    """a package that the car has and that its bundle does not name: refused, for the way back would take it out"""
+    assert not car.mender("withqt") and "beside it the car has qtbase" in car.said
+    untouched(car)
+
+
+def qt(car):
+    """another Qt comes with all that was built with it, or not at all; and goes with them"""
+    own, before = on(car, "qt12")
+    assert not car.mender("qt13alone") and "built with the former Qt, and no new one of them comes: ivx-view" in car.said and car.has() == own
+    assert car.mender("qt13") and changed(car, before) == {"qtbase", "ivx-view"} and (car.at / "libexec/ivx/qtbase").read_text().startswith("6.13.0")
+    assert car.module("ArtifactRollback") == 0 and car.has() == own and (car.at / "libexec/ivx/qtbase").read_text().startswith("6.12.0")
 
 
 def damaged(car):
@@ -653,9 +780,10 @@ def cut_in_commit(car):
     assert car.module("resume") == 0 and car.has() == all_of("2") and car.state()[:2] == (["b2", "b1"], False)
 
 
-CASES = {f.__name__: f for f in (good, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, older, lacks, lacks_back, not_parked, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (good, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, older, lacks, lacks_back, not_parked, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
+CASES |= {"partial_cut_" + p.replace("-", "_").replace(".", "_"): partial_cut(p) for p in ("ivx-plugin-news-1.1", "start")}
 CASES |= {"nothing_cut_" + p.replace("-", "_"): nothing_cut(p) for p in ("ivx-system-ui-2", "ivx-plugin-maps-2", "start")}
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
@@ -663,7 +791,6 @@ CONTROLS = [
     ('[ -f "$AT/$2/bundle" ] && take_out "$AT/$2"', "true", "nothing"),
     (' || { [ "$(in_state current)" = nothing ] && theia-state --is RUNNING >/dev/null 2>&1; }', "", "nothing"),
     ('[ "$(in_state current)" = nothing ] && theia-state --is RUNNING', "theia-state --is RUNNING", "nothing"),
-    ('        [ -z "$has" ] || no "refused: this car says that it has nothing, and has $(echo $has)"\n', "", "nothing_but"),
     ('[ "$(in_state current)" = nothing ] && [ -z "$(whose "$1" "$package")" ] && [ -s "$KEY" ]', "false", "nothing_rights"),
     ('[ "$(in_state current)" = nothing ] && [ -z "$(whose "$1" "$package")" ] && [ -s "$KEY" ]', '[ "$(in_state current)" = nothing ]', "nothing_rights"),
     ("""    for one in $rights; do rm -f /etc/ivx/vehicle/"$one".token /etc/ivx/vehicle/"$one".scope; done\n""", "", "nothing"),
@@ -682,15 +809,25 @@ CONTROLS = [
     ('[ -s "$KEY" ] || return 0', ":", "no_key"),
     ('[ "${one:-0}" -le "$now" ] || now=$one', ":", "wrong_clock"),
     ("    rm -rf /var/lib/ivx/plugins/.off\n", "", "persons"),
-    ('[ -n "$(whose "$AT/$now" "$p")" ] || lacks="$lacks $p"', ":", "alone"),
-    ('[ -n "$(whose "$AT/$now" "$p")" ] || lacks=', "lacks=", "lacks"),
+    ('[ -n "$(whose "$AT/$now" "$p")" ] || grep -q -x -F -e "gone $p" "$NEW/bundle" || lacks="$lacks $p"', ":", "alone"),
+    ('[ -n "$(whose "$AT/$now" "$p")" ] || grep', "grep", "lacks"),
     ('mv "$ADDED/$p" "$ADDED/.off/$p"', ":", "persons"),
     ("&& put_back &&", "&&", "persons_cut"),
     ('parked || no "not', 'parked || say "not', "not_parked"),
     ('|| p="$(basename "$d"),-of-no-package"', '|| p=""', "stray"),
-    ('[ "$(field "$NEW" "${one% *}")" = "$has" ] ||', "true ||", "theia"),
+    ('[ "$(field "$NEW" theia)" = "$has" ] ||', "true ||", "theia"),
+    ('[ "${from#* }" = "$(digest "$AT/$now")" ]', "true", "partial_elsewhere"),
+    ('has=$(not_as "$AT/$now" | cut -d\' \' -f1)', "has=", "partial_elsewhere"),
+    ('if [ -n "$(field "$3" from)" ]; then', "if false; then", "partial"),
+    ('{ differ "$1" "$2"; not_as "$1" | cut -d\' \' -f2; }', "true", "partial"),
+    ('"$AT/$1" "$AT/$2" "$AT/$2"', '"$AT/$1" "$AT/$2" "$AT/$1"', "partial_bad"),
+    ('grep -q -x -F -e "gone $p" "$NEW/bundle" ||', "true ||", "library_goes"),
+    ('        rpm --dbpath "$at" -e --test $3 2>&1 || echo "rpm refuses to take out: $3"\n', "", "library_needed"),
+    ('        [ -z "$has" ] || no "refused: this car says'.replace("        [ -z", "    [ -z").replace("this car says", "this car's bundle is"), '    true || no "', "beside"),
+    ('[ -z "$not" ] || no "refused: built with', 'true || no "refused: built with', "qt"),
+    ('[ -z "$not" ] || { echo', "true || { echo", "mixed"),
     ("sha256sum -c --quiet - >/dev/null 2>&1", "cat >/dev/null", "damaged"),
-    ('[ -n "$now" ] && whole "$AT/$now" ||', '[ -n "$now" ] ||', "spoiled_way_back"),
+    ('[ -n "$now" ] && whole "$AT/$now"; }', '[ -n "$now" ]; }', "spoiled_way_back"),
     ('theia-tree reload --check "$g" || : > "$AT/.fails.$g"', 'theia-tree reload --check "$g" || true', "does_not_run"),
     ('[ ! -e "$AT/.fails.$g" ] || {', 'true || {', "does_not_run"),
     ("until=$((checked + WAIT))", "until=$((since + WAIT))", "slow"),
