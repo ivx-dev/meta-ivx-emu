@@ -1,0 +1,16 @@
+[Unit]
+Description=IVX: asks for the car's software, for a person
+After=mender-authd.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/ivx-update/ask
+TimeoutStartSec=120
+NoNewPrivileges=yes
+ProtectSystem=strict
+# The client's store: `mender-update show-provides` locks it.
+ReadWritePaths=/run -/var/lib/mender
+ProtectHome=yes
+PrivateTmp=yes
+LimitCORE=0

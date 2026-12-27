@@ -1,0 +1,3 @@
+#!/bin/sh
+# Mender runs this when a download did not get to its end: the module may not have been called at all, and then says nothing.
+/usr/libexec/ivx-update/step back "the download broke off, or the release is not one that this car takes"

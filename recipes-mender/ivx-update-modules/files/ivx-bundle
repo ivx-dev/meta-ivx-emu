@@ -88,7 +88,12 @@ APART="${IVX_BUNDLE_APART_S:-2}"         # between the new start of one group of
 PARKED="${IVX_BUNDLE_PARKED_S:-10800}"  # how long it waits for the car to be parked; Mender ends a module after 4 h
 
 say() { echo "ivx-bundle: $*"; }
-no() { say "$*" >&2; exit 1; }
+no() { say "$*" >&2; reason="$*"; [ -n "${trying:-}" ] || tell failed "${reason#refused: }"; exit 1; }
+# For the person who started it (ivx-docs, IVX-PLT-UPD), in Mender's states alone: the marketplace has its own way to say it.
+tell() {
+    case "$STATE" in Download | Artifact* | Cleanup) ;; *) return 0 ;; esac
+    [ ! -x /usr/libexec/ivx-update/step ] || /usr/libexec/ivx-update/step "$@" || true
+}
 # Said, and kept for the person to read afterwards (`record`): the last hundred.
 note() {
     say "$*"
@@ -798,12 +803,12 @@ persons_part() {
             [ -z "$there" ] || newer "$version" "${is:-0}" || continue
             with="$AT/.check/files"
             rm -rf "$AT/.check" && mkdir -p "$AT/.check/tmp"
-            why=$( (WORK="$AT/.check"; a_plugin "$AT/.signed/ivx-plugin-$plugin-$version.mender") 2>&1) || { note "$plugin $version is not kept: ${why#*refused: }"; continue; }
+            why=$( (trying=1; WORK="$AT/.check"; a_plugin "$AT/.signed/ivx-plugin-$plugin-$version.mender") 2>&1) || { note "$plugin $version is not kept: ${why#*refused: }"; continue; }
             did=added; [ -z "$there" ] || did=changed
             ;;
         esac
         if ! exchange "$plugin" "$with"; then why="it could not be put together"
-        elif why=$( (fits) 2>&1); then echo "own $did $plugin $version" >> "$AT/.own"; continue; fi
+        elif why=$( (trying=1; fits) 2>&1); then echo "own $did $plugin $version" >> "$AT/.own"; continue; fi
         exchange_back "$with"
         note "$plugin $version: not as the person had it: ${why#*refused: }"
     done 3<<EOF
@@ -863,7 +868,10 @@ report)
     [ ! -f "$AT/$now/bundle" ] || field "$AT/$now" config | awk 'NF { print "ivx_config=" $1 " " $2 }'
     ;;
 
+Download) tell downloading ;;           # and Mender's client lays the payload into WORK/files itself, for nothing here takes it
+
 ArtifactInstall | check)
+    tell installing
     NEW="$WORK/files"
     listed "$NEW" || no "refused: the bundle is not whole"
     name=$(field "$NEW" name)
@@ -910,6 +918,7 @@ ArtifactCommit)
     write state "current $name\nformer $former\n"
     rm -f "$AT/mark" "$AT/.moved"
     sync
+    tell done "" "$(cat "$WORK/header/artifact_name" 2>/dev/null)"
     ;;
 
 ArtifactRollback)
@@ -929,9 +938,12 @@ ArtifactRollback)
     former=$(in_state current)
     runs "$AT/$former" || no "back failed: $former is not good either, a person is needed"
     say "$former runs again"
+    tell back "the update was taken back"
     ;;
 
 Cleanup)
+    rm -f /run/ivx-update/go
+    tell over "the update ended before it was in place"
     [ -d "$AT" ] || exit 0
     alone -n || exit 0                          # a plugin is being laid: it clears up after itself
     [ ! -f "$AT/mark" ] || exit 0

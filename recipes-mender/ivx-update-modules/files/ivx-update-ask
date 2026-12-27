@@ -1,0 +1,128 @@
+#!/bin/sh
+# /usr/libexec/ivx-update/ask: what a person may ask of the car's software (ivx-docs, IVX-PLT-UPD). Root's; UCM's user asks by writing
+# /run/ivx-update/ask, and ivx-update-ask.path starts this:
+#   check               asks the update server whether a release waits for this car: `offer`, and `state`
+#   install RELEASE     only if that is what waits: writes the agreement `go`, and has Mender's client ask its server now
+# With the argument `inventory` (ivx-update-inventory.timer) it tells the server what this car is and has. `mender-update send-inventory`
+# could not: it is a signal to the client's daemon, which runs the same Sync_Enter scripts before an inventory as before an update, and
+# Sync_Enter_05_ivx_consent stops both.
+#
+# The folder is the group's to write, so that UCM can ask; it is sticky, and of what lies there only root's own is believed. Root's files
+# are made in a folder of root's and renamed into it: never written through a name that another could have made a link.
+# The device's token, the link to the artifact and the server's address are in no file, no program's arguments and no message.
+set -eu
+umask 022
+AT=/run/ivx-update
+OWN=/run/ivx-update-own                 # root's alone. begun: Mender's client went to its server by the agreement, for the release in it
+STEP=/usr/libexec/ivx-update/step
+VALID=1800                              # seconds that an agreement is good for
+NAME='[A-Za-z0-9][A-Za-z0-9._+-]{0,70}'
+
+say() { echo "ivx-update: $*"; }
+roots() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %u "$1")" = 0 ]; }
+put() { cat > "$OWN/$1" && mv -T -f "$OWN/$1" "$AT/$1"; }
+
+auth() { busctl --system --json=short call io.mender.AuthenticationManager /io/mender/AuthenticationManager io.mender.Authentication1 "$1" 2>/dev/null; }
+# Sets token and server; not 0: the client has none.
+known() {
+    is=$(auth GetJwtToken) || return 1
+    token=$(printf %s "$is" | jq -r '.data[0] // ""' 2>/dev/null) && server=$(printf %s "$is" | jq -r '.data[1] // ""' 2>/dev/null) || return 1
+    printf %s "$token" | grep -q -x -E '[A-Za-z0-9._=-]+' && printf %s "$server" | grep -q -x -E 'https://[]A-Za-z0-9.:/_[-]+'
+}
+# A new token: nobody else asks for one while the client's daemon does not go to its server.
+anew() {
+    old=${token:-}
+    auth FetchJwtToken >/dev/null || return 1
+    n=0
+    while [ $n -lt 15 ]; do
+        ! known || [ "$token" = "$old" ] || return 0
+        n=$((n + 1)); sleep 1
+    done
+    return 1
+}
+# METHOD PATH, the body (JSON) on stdin. Sets code and answer; not 0: why is in reason. All goes to curl on its stdin: arguments can be seen.
+request() {
+    body=$(jq -c . | jq -R .)
+    code="" answer=""
+    known || anew || { reason="the car is not signed in to it"; return 1; }
+    for try in first second; do
+        rc=0
+        is=$(printf 'url = "%s%s"\nrequest = "%s"\nheader = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\ndata-raw = %s\nwrite-out = "\\n%%{http_code}"\n' \
+            "${server%/}" "$2" "$1" "$token" "$body" | curl -q -s --proto =https --connect-timeout 10 --max-time 30 --max-filesize 1000000 -K - 2>/dev/null) || rc=$?
+        case $rc in
+            0) ;;
+            35 | 51 | 58 | 59 | 60 | 77) reason="it does not show a certificate that this car trusts"; return 1 ;;
+            *) reason="no way to it"; return 1 ;;
+        esac
+        code=$(printf '%s\n' "$is" | tail -n 1)
+        answer=$(printf '%s\n' "$is" | sed '$d')
+        [ "$code" = 401 ] && [ $try = first ] || break
+        anew || { reason="the car is not signed in to it"; return 1; }
+    done
+}
+
+# An agreement that is still good and not used yet, or an update that began by one.
+under_way() {
+    [ ! -e "$OWN/begun" ] || return 0
+    roots "$AT/go" || return 1
+    read -r _ until < "$AT/go" || return 1
+    [ "$until" -gt "$(date +%s)" ] 2>/dev/null
+}
+
+check() {
+    "$STEP" checking
+    kind=$(sed -n 's/^device_type=//p' /var/lib/mender/device_type 2>/dev/null) || kind=
+    mender-update show-provides 2>/dev/null | jq -R -n --arg kind "$kind" \
+        '{device_provides: ({device_type: $kind} + ([inputs | select(test("^[^= ]+=")) | {key: .[:index("=")], value: .[index("=") + 1:]}] | from_entries))}' > "$OWN/provides"
+    if ! request POST /api/devices/v2/deployments/device/deployments/next < "$OWN/provides"; then
+        "$STEP" no_server "$reason"
+        return
+    fi
+    case "$code" in
+        204) release= ;;
+        200)
+            release=$(printf %s "$answer" | jq -r '.artifact.artifact_name // ""' 2>/dev/null) || release=
+            printf %s "$release" | grep -q -x -E "$NAME" || { "$STEP" no_server "its answer cannot be read"; return; }
+            ;;
+        401 | 403) "$STEP" no_server "it does not know this car"; return ;;
+        *) "$STEP" no_server "it answered with $code"; return ;;
+    esac
+    jq -c -n --arg release "$release" --argjson at "$(date +%s)" '{release: $release, checked_at: $at}' | put offer
+    say "the update server offers ${release:-nothing}"
+    if [ -n "$release" ]; then "$STEP" offered; else "$STEP" up_to_date; fi
+}
+
+install() {
+    offer=
+    ! roots "$AT/offer" || offer=$(jq -r '.release // ""' "$AT/offer" 2>/dev/null) || offer=
+    [ -n "$offer" ] && [ "$1" = "$offer" ] || { say "asked to install what does not wait for this car"; "$STEP" failed "this release does not wait for the car: check again"; return; }
+    echo "$1 $(($(date +%s) + VALID))" | put go
+    "$STEP" downloading
+    say "a person agreed to $1"
+    mender-update check-update >/dev/null 2>&1 || { rm -f "$AT/go"; "$STEP" failed "the car's update client does not run"; }
+}
+
+# As the client's own inventory (mender-update/inventory.cpp): what each program says, NAME=VALUE; a name said twice has a list.
+inventory() {
+    for one in /usr/share/mender/inventory/mender-inventory-*; do
+        [ ! -f "$one" ] || [ ! -x "$one" ] || "$one" 2>/dev/null || true
+    done | jq -R -n '[inputs | select(test("^[^= ]+=")) | {name: .[:index("=")], value: .[index("=") + 1:]}]
+        | if any(.name == "mender_client_version") then . + [{name: "mender_client_version_provider", value: "external"}] else . end
+        | group_by(.name) | map({name: .[0].name, value: (if length == 1 then .[0].value else map(.value) end)})' > "$OWN/inventory"
+    request PUT /api/devices/v1/inventory/device/attributes < "$OWN/inventory" || { say "no inventory sent: $reason" >&2; return 1; }
+    [ "$code" = 200 ] || { say "no inventory sent: the server answered with $code" >&2; return 1; }
+    say "inventory sent"
+}
+
+[ "${1:-}" != inventory ] || { inventory; exit; }
+
+asked=
+[ ! -f "$AT/ask" ] || [ -L "$AT/ask" ] || asked=$(head -c 200 "$AT/ask" | head -n 1)
+rm -rf "$AT/ask"
+printf '%s\n' "$asked" | grep -q -x -E "check|install $NAME" || { say "asked for nothing that is known here"; exit 0; }
+! under_way || { say "an update is under way: not now"; exit 0; }
+rm -f "$AT/go"
+case "$asked" in
+    check) check ;;
+    *) install "${asked#install }" ;;
+esac

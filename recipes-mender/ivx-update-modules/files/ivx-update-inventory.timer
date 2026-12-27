@@ -1,0 +1,9 @@
+[Unit]
+Description=IVX: tells the update server what this car has, after the start and every eight hours
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=8h
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,29 @@
+#!/bin/sh
+# /usr/libexec/ivx-update/step STEP [REASON [RUNS]]: how far an update is, in /run/ivx-update/state, for UCM and the person (ivx-docs, IVX-PLT-UPD).
+#   checking up_to_date offered downloading installing done failed no_server
+#   over REASON       failed, if it is still under way: what has ended said nothing of itself
+#   back REASON       failed, unless that is said already: the first reason is the one to know
+# RUNS: the release that the car runs; if it is not given, Mender's client is asked.
+set -eu
+umask 022
+AT=/run/ivx-update
+OWN=/run/ivx-update-own
+[ -d "$AT" ] && [ -d "$OWN" ] || exit 0
+step=$1
+case "$step" in
+over | back)
+    is=$(jq -r '.step // ""' "$AT/state" 2>/dev/null) || is=
+    case "$step $is" in
+        "over downloading" | "over installing") ;;
+        over* | "back failed") exit 0 ;;
+    esac
+    step=failed
+    ;;
+esac
+runs=${3:-}
+[ -n "$runs" ] || runs=$(mender-update show-artifact 2>/dev/null | tail -n 1) || runs=
+reason=$(printf %s "${2:-}" | tr -c ' -~' ' ' | cut -c 1-250)       # UCM has 256 bytes for it
+new=$(mktemp "$OWN/state.XXXXXX")
+jq -c -n --arg step "$step" --arg runs "$runs" --arg reason "$reason" --argjson at "$(date +%s)" '{step: $step, runs: $runs, reason: $reason, at: $at}' > "$new"
+chmod 0644 "$new"
+mv -T -f "$new" "$AT/state"

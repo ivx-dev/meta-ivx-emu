@@ -11,9 +11,12 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7ca
 inherit useradd
 # Static ids in files/ivx-passwd and files/ivx-group.
 USERADD_PACKAGES = "${PN}"
-GROUPADD_PARAM:${PN} = "--system ivx-phone; --system ivx-android-auto; --system ivx-projection"
+GROUPADD_PARAM:${PN} = "--system ivx-phone; --system ivx-android-auto; --system ivx-projection; --system ivx-update; --system theia"
 USERADD_PARAM:${PN} = "--system --gid ivx-phone --no-create-home --home-dir /nonexistent --shell /sbin/nologin ivx-phone; \
-                       --system --gid ivx-android-auto --no-create-home --home-dir /nonexistent --shell /sbin/nologin ivx-android-auto"
+                       --system --gid ivx-android-auto --no-create-home --home-dir /nonexistent --shell /sbin/nologin ivx-android-auto; \
+                       --system --gid theia --no-create-home --home-dir /opt/theia --shell /sbin/nologin theia"
+# Who may ask for the car's software (/run/ivx-update, ivx-update-modules): UCM, which Theia's supervisor runs as theia, like all of its children.
+GROUPMEMS_PARAM:${PN} = "--group ivx-update --add theia"
 S = "${UNPACKDIR}"
 do_configure[noexec] = "1"
 do_compile[noexec] = "1"

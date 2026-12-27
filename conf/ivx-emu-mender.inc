@@ -16,9 +16,10 @@ IMAGE_INSTALL:append = " mender-server-certificate theia-rig ivx-update-modules 
 # client takes an update only when one of the fleet's two release keys verifies it. The build names the fleet's public
 # files in its own configuration: IVX_FLEET_TRUST_DIR (recipes-ivx/ivx-fleet-trust).
 IMAGE_INSTALL:append = " ivx-zone"
-# The Mender client polls fast in development.
-MENDER_UPDATE_POLL_INTERVAL_SECONDS = "60"
-MENDER_INVENTORY_POLL_INTERVAL_SECONDS = "300"
+# The client goes to its server when a person asked for it (Sync_Enter_05_ivx_consent), woken by a signal; by itself it would only be
+# turned back each time, with two errors in the journal. The inventory goes by ivx-update-inventory.timer.
+MENDER_UPDATE_POLL_INTERVAL_SECONDS = "86400"
+MENDER_INVENTORY_POLL_INTERVAL_SECONDS = "86400"
 # The users of plugins that are units of their own are in the base, whichever of the plugins a bundle brings.
 IMAGE_INSTALL:append = " ivx-service-users"
 # AGL assigns system users static ids: theia (the supervisor's account) is 910.

@@ -1,0 +1,8 @@
+[Unit]
+Description=IVX: a person asks for the car's software
+
+[Path]
+PathExists=/run/ivx-update/ask
+
+[Install]
+WantedBy=multi-user.target

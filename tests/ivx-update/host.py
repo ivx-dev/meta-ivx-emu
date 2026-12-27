@@ -1,0 +1,486 @@
+"""The update that a person starts (ivx-docs, IVX-PLT-UPD), on the build machine: the helper and Mender's state scripts themselves, against a
+played update server (TLS, in a network of its own) with Mender's client, its D-Bus service and systemd played.
+
+    python3 host.py            every case; then each rule taken away in turn, and its case must fail
+    python3 host.py CASE       one, with what was said
+
+Needs bwrap, curl, jq and openssl. What ivx-bundle says of an update: tests/ivx-update-modules.
+"""
+import concurrent.futures
+import json
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+FILES = HERE.parents[1] / "recipes-mender/ivx-update-modules/files"
+SCRIPTS = ("Sync_Enter_05_ivx_consent", "Sync_Enter_10_parked", "Download_Leave_50_ivx_same", "Download_Error_50_ivx_failed", "Idle_Enter_50_ivx_over")
+TEXTS = {n: (FILES / n).read_text() for n in ("ivx-update-ask", "ivx-update-step", *SCRIPTS)}
+ADDRESS, TOKEN, LINK = "192.0.2.1", "eyJ.first-token.sig", "https://192.0.2.1/link/artifact?signature=SECRET"
+
+# What the car has beside ours. /play holds how each does.
+PLAYED = {
+    "busctl": r"""#!/bin/sh
+for w in "$@"; do :; done
+echo "$w" >> /play/bus
+[ ! -e /play/no-authd ] || exit 1
+case "$w" in
+GetJwtToken) printf '{"type":"ss","data":["%s","%s"]}\n' "$(cat /play/token)" "$(cat /play/server)" ;;
+FetchJwtToken) [ ! -e /play/token.next ] || mv /play/token.next /play/token; echo '{"type":"b","data":[true]}' ;;
+esac
+""",
+    "mender-update": r"""#!/bin/sh
+echo "$*" >> /play/client
+case "$1" in
+show-provides) printf 'artifact_name=car-1\nrootfs-image.ivx-bundle.version=a "b" = c\\d\n' ;;
+show-artifact) cat /play/runs ;;
+check-update) [ ! -e /play/no-client ] ;;
+esac
+""",
+    "systemctl": '#!/bin/sh\necho "$*" >> /play/systemctl\n',
+    "theia-state": '#!/bin/sh\n[ "$(cat /play/car)" = "$2" ]\n',
+    "sleep": "#!/bin/sh\nexec /usr/bin/sleep 0.02\n",
+    "curl": '#!/bin/sh\necho "$*" >> /play/arguments\nexec /usr/bin/curl "$@"\n',
+    "jq": '#!/bin/sh\necho "$*" >> /play/arguments\nexec /usr/bin/jq "$@"\n',
+    # Files of another user cannot be made in here: those that /play/theias names are said to be theia's.
+    "stat": '#!/bin/sh\nfor f in "$@"; do :; done\nif grep -q -x "$f" /play/theias 2>/dev/null; then echo 910; else exec /usr/bin/stat "$@"; fi\n',
+}
+SERVER = r"""
+import http.server, json, pathlib, ssl
+P = pathlib.Path("/play")
+class H(http.server.BaseHTTPRequestHandler):
+    def do(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+        with open(P / "requests", "a") as f:
+            f.write(json.dumps([self.command, self.path, self.headers.get("Authorization"), json.loads(body)]) + "\n")
+        good = self.headers.get("Authorization") == "Bearer " + (P / "takes").read_text().strip()
+        code, answer = (int((P / "code").read_text()), (P / "answer").read_text()) if good else (401, "{}")
+        self.send_response(code)
+        if code != 204: self.send_header("Content-Length", str(len(answer)))
+        self.end_headers()
+        if code != 204: self.wfile.write(answer.encode())
+    do_POST = do_PUT = do
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("192.0.2.1", 443), H)
+c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain("/play/cert", "/play/key")
+s.socket = c.wrap_socket(s.socket, server_side=True)
+(P / "up").touch()
+s.serve_forever()
+"""
+
+
+class Car:
+    def __init__(self, at, texts):
+        self.at, self.said = at, ""
+        for d in ("bin", "play", "run/ivx-update", "run/ivx-update-own", "scripts", "libexec", "mender/modules/v3/payloads/0000/tree/header", "inventory", "var"):
+            (at / d).mkdir(parents=True)
+        for folder, some in (("bin", PLAYED), ("scripts", {n: texts[n] for n in SCRIPTS}), ("libexec", {"ask": texts["ivx-update-ask"], "step": texts["ivx-update-step"]}),
+                             ("inventory", {"mender-inventory-a": "#!/bin/sh\necho mac=1\necho mac=2\necho os=IVX 1 = x\n", "mender-inventory-v": "#!/bin/sh\necho mender_client_version=5.2.1\n"})):
+            for n, text in some.items():
+                (at / folder / n).write_text(text)
+                (at / folder / n).chmod(0o755)
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", at / "play/key", "-out", at / "play/cert", "-days", "2",
+                        "-subj", "/CN=played", "-addext", "subjectAltName=IP:" + ADDRESS], check=True, capture_output=True)
+        (at / "mender/device_type").write_text("device_type=ivx-emu\n")
+        self.play(token=TOKEN, takes=TOKEN, server=f"https://{ADDRESS}", runs="car-1", car="PARKED", server_py=SERVER)
+        self.offers("car-2")
+
+    def play(self, **files):
+        for n, text in files.items():
+            (self.at / "play" / n.replace("_", ".")).write_text(text + "\n")
+
+    def offers(self, name):
+        self.play(code="200" if name else "204", answer=json.dumps({"id": "d1", "artifact": {"artifact_name": name, "source": {"uri": LINK, "expire": "x"}, "device_types_compatible": ["ivx-emu"]}}))
+
+    def sh(self, command, server=True):
+        a = self.at
+        start = f"ip addr add {ADDRESS}/32 dev lo; rm -f /play/up; python3 -I /play/server.py & n=0; until [ -e /play/up ] || [ $n -gt 400 ]; do /usr/bin/sleep 0.02; n=$((n+1)); done; " if server else ""
+        r = subprocess.run(["bwrap", "--unshare-all", "--die-with-parent", "--uid", "0", "--gid", "0", "--cap-add", "ALL", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", *(w for d in ("bin", "sbin", "lib", "lib64") for w in ("--ro-bind", f"/usr/{d}", f"/usr/{d}")), "--ro-bind", "/etc/alternatives", "/etc/alternatives",
+                            "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/sbin", "/sbin", "--bind", f"{a}/inventory", "/usr/share/mender/inventory",
+                            "--bind", f"{a}/libexec", "/usr/libexec/ivx-update", "--bind", f"{a}/run", "/run", "--bind", f"{a}/play", "/play", "--bind", f"{a}/mender", "/var/lib/mender", "--bind", f"{a}/scripts", "/etc/mender/scripts",
+                            "--ro-bind", f"{a}/bin", "/car", "--clearenv", "--setenv", "PATH", "/car:/usr/bin:/usr/sbin:/sbin", "--setenv", "CURL_CA_BUNDLE", "/play/cert", "--setenv", "HOME", "/tmp",
+                            "sh", "-c", f"{start}{command}; rc=$?; kill %1 2>/dev/null; exit $rc"], capture_output=True, text=True, timeout=60)
+        self.said += f"$ {command}\n{r.stdout}{r.stderr}-> {r.returncode}\n"
+        return r
+
+    def ask(self, word, server=True):
+        """UCM asks: what `state` says then. The path unit starts the helper."""
+        (self.at / "run/ivx-update/ask").write_text(word + "\n")
+        assert self.sh("/usr/libexec/ivx-update/ask", server).returncode == 0
+        assert not (self.at / "run/ivx-update/ask").exists(), "asked again and again"
+        return self.step()
+
+    def state(self):
+        f = self.at / "run/ivx-update/state"
+        return json.loads(f.read_text()) if f.exists() else {"step": None, "reason": None}
+
+    def step(self):
+        return self.state()["step"]
+
+    def file(self, name):
+        f = self.at / "run/ivx-update" / name
+        return f.read_text() if f.exists() else None
+
+    def scripts(self, state):
+        """As Mender runs them (artifact/v3/scripts/executor.cpp): by name, up to the first that is not good, but all of *_Error. 0: go on."""
+        for one in sorted(n for n in SCRIPTS if n.startswith(state + "_")):
+            code = self.sh("/etc/mender/scripts/" + one, False).returncode
+            if code and "_Error" not in state:
+                return code
+        return 0
+
+    def client(self, gives=None):
+        """One round of the client's daemon after its poll was due (state_machine.cpp). gives: the artifact's name; None: nothing there. What it came to."""
+        if code := self.scripts("Sync_Enter"):
+            if code != 21:
+                self.scripts("Idle_Enter")
+            return "held" if code == 21 else "did not ask"
+        out = "nothing"
+        if gives:
+            (self.at / "mender/modules/v3/payloads/0000/tree/header/artifact_name").write_text(gives)
+            out = "refused" if self.scripts("Download_Leave") else "installs"
+            if out == "refused":
+                self.scripts("Download_Error")
+        if out != "installs":
+            self.scripts("Idle_Enter")
+        return out
+
+    def told(self, name):
+        f = self.at / "play" / name
+        return f.read_text().splitlines() if f.exists() else []
+
+    def requests(self):
+        return [json.loads(x) for x in self.told("requests")]
+
+
+def offered(car):
+    """check: the server is asked as the client asks it, and what it has is offered"""
+    before = int(time.time())
+    assert car.ask("check") == "offered" and car.state()["runs"] == "car-1", car.state()
+    assert car.file("offer"), "no offer"
+    offer = json.loads(car.file("offer"))
+    assert offer["release"] == "car-2" and before <= offer["checked_at"] <= time.time() and offer.keys() == {"release", "checked_at"}
+    assert car.requests() == [["POST", "/api/devices/v2/deployments/device/deployments/next", "Bearer " + TOKEN,
+                               {"device_provides": {"device_type": "ivx-emu", "artifact_name": "car-1", "rootfs-image.ivx-bundle.version": 'a "b" = c\\d'}}]], car.requests()
+    assert car.file("go") is None and "check-update" not in car.told("client"), "a check installs nothing"
+
+
+def up_to_date(car):
+    """nothing waits for the car: said so, and the former offer is gone"""
+    car.ask("check")
+    car.offers(None)
+    assert car.ask("check") == "up_to_date" and json.loads(car.file("offer"))["release"] == ""
+    assert car.ask("install car-2") == "failed" and car.file("go") is None
+
+
+def no_agreement(car):
+    """without an agreement the client does not go to its server"""
+    car.ask("check")
+    assert car.client("car-2") == "did not ask" and car.step() == "offered"
+
+
+def agreed(car):
+    """install: the client is woken, goes, and the agreed release goes in; what it did is over when the client is idle"""
+    car.ask("check")
+    assert car.ask("install car-2") == "downloading" and car.told("client")[-1] == "check-update", car.told("client")
+    release, until = car.file("go").split()
+    assert release == "car-2" and 1700 < int(until) - time.time() <= 1800
+    assert (car.at / "run/ivx-update/go").stat().st_mode & 0o777 == 0o644
+    assert car.client("car-2") == "installs"
+    assert car.scripts("Idle_Enter") == 0 and car.file("go") is None and car.client("car-2") == "did not ask", "one agreement, one update"
+    assert "start --no-block ivx-update-inventory.service" in car.told("systemctl")
+
+
+def expired(car):
+    """an agreement that ran out lets nothing through, and does not stand in the way of a new one"""
+    car.ask("check")
+    car.ask("install car-2")
+    go = car.at / "run/ivx-update/go"
+    go.write_text(f"car-2 {int(time.time()) - 1}\n")
+    assert car.client("car-2") == "did not ask" and car.file("go") is None
+    go.write_text(f"car-2 {int(time.time()) - 1}\n")
+    assert car.ask("check") == "offered" and car.file("go") is None
+
+
+def long_download(car):
+    """an agreement that runs out during the download is still one"""
+    car.ask("check")
+    car.ask("install car-2")
+    assert car.scripts("Sync_Enter") == 0
+    (car.at / "run/ivx-update/go").write_text(f"car-2 {int(time.time()) - 1}\n")
+    (car.at / "mender/modules/v3/payloads/0000/tree/header/artifact_name").write_text("car-2")
+    assert car.ask("check") == "downloading" and car.scripts("Download_Leave") == 0
+
+
+def another(car):
+    """another release than the agreed one came: it fails, and why stays said"""
+    car.ask("check")
+    car.ask("install car-2")
+    assert car.client("car-3") == "refused" and car.step() == "failed" and car.state()["reason"] == "not the release the person agreed to", car.state()
+    assert car.file("go") is None
+
+
+def not_offered(car):
+    """install of what does not wait for the car"""
+    car.ask("check")
+    assert car.ask("install car-3") == "failed" and car.file("go") is None and "check-update" not in car.told("client")
+    assert car.client("car-3") == "did not ask"
+
+
+def nothing_there(car):
+    """agreed, but the server gave nothing or was not reached: said, not `downloading` for ever"""
+    car.ask("check")
+    car.ask("install car-2")
+    assert car.client(None) == "nothing" and car.step() == "failed" and car.file("go") is None
+
+
+def other_module(car):
+    """an update by one of Theia's modules, which say nothing of ours: done when the client has it as the car's release, else failed"""
+    for runs, step in (("car-1", "failed"), ("car-2", "done")):
+        car.ask("check")
+        assert car.ask("install car-2") == "downloading" and car.client("car-2") == "installs"
+        car.play(runs=runs)
+        car.scripts("Idle_Enter")
+        assert car.step() == step and car.state()["runs"] == runs, car.state()
+
+
+def broken_off(car):
+    """a download that breaks off before any module was called"""
+    car.ask("check")
+    car.ask("install car-2")
+    car.scripts("Sync_Enter")
+    car.scripts("Download_Error")
+    assert car.step() == "failed" and "broke off" in car.state()["reason"]
+
+
+def driving(car):
+    """the agreement does not go around the parked hold"""
+    car.ask("check")
+    car.ask("install car-2")
+    car.play(car="DRIVING")
+    assert car.client("car-2") == "held" and car.file("go"), "asked again later, and the agreement stands"
+    car.play(car="PARKED")
+    assert car.client("car-2") == "installs"
+
+
+def busy(car):
+    """while an update is under way nothing else is begun"""
+    car.ask("check")
+    car.ask("install car-2")
+    n = len(car.requests())
+    assert car.ask("check") == "downloading" and len(car.requests()) == n
+    assert car.client("car-2") == "installs"
+    (car.at / "run/ivx-update/go").unlink()
+    assert car.ask("check") == "downloading" and len(car.requests()) == n, "the client is at it"
+
+
+def no_server(car):
+    """no way to the server, an answer that is none, a car that it does not know, a certificate that is not trusted, no sign-in"""
+    assert car.ask("check", server=False) == "no_server" and car.state()["reason"] == "no way to it", car.state()
+    for code, answer, why in (("500", "{}", "answered with 500"), ("200", "<html>", "cannot be read"), ("200", '{"artifact":{"artifact_name":"a b; c"}}', "cannot be read"), ("403", "{}", "does not know this car")):
+        car.play(code=code, answer=answer)
+        assert car.ask("check") == "no_server" and why in car.state()["reason"], car.state()
+        assert car.file("offer") is None
+    cert = (car.at / "play/cert").read_text()
+    assert car.sh("CURL_CA_BUNDLE=/etc/alternatives/README; export CURL_CA_BUNDLE; echo check > /run/ivx-update/ask; /usr/libexec/ivx-update/ask").returncode == 0 and "certificate" in car.state()["reason"], car.state()
+    assert cert
+    car.play(no_authd="")
+    (car.at / "play/no.authd").rename(car.at / "play/no-authd")
+    assert car.ask("check") == "no_server" and "not signed in" in car.state()["reason"]
+
+
+def plain(car):
+    """a server's address that is not https gets no token"""
+    car.play(server=f"http://{ADDRESS}")
+    assert car.ask("check") == "no_server" and "not signed in" in car.state()["reason"] and not car.requests(), "curl alone stopped it"
+
+
+def signs_in(car):
+    """a token that ran out: a new one is asked for, once, for the client's daemon does not go to the server any more"""
+    car.play(takes="eyJ.second.sig", token_next="eyJ.second.sig")
+    assert car.ask("check") == "offered" and [r[2] for r in car.requests()] == ["Bearer " + TOKEN, "Bearer eyJ.second.sig"]
+    car.play(token="", takes="eyJ.third.sig", token_next="eyJ.third.sig")
+    assert car.ask("check") == "offered", "none at all at first"
+    car.play(takes="eyJ.fourth.sig")
+    assert car.ask("check") == "no_server"
+
+
+def no_client(car):
+    """the client does not run: no agreement is left lying"""
+    car.ask("check")
+    (car.at / "play/no-client").touch()
+    assert car.ask("install car-2") == "failed" and car.file("go") is None
+
+
+def strange(car):
+    """what is asked is one of two things and nothing else; a link is not read"""
+    for word in ("", "install", "install ", "install a b", "install $(touch /play/ran)", "check; touch /play/ran", "install ../x", "inventory", "x" * 5000):
+        car.ask(word)
+        assert car.step() is None and not car.requests() and not (car.at / "play/ran").exists(), word
+    (car.at / "play/word").write_text("check\n")
+    (car.at / "run/ivx-update/ask").symlink_to("/play/word")
+    car.sh("/usr/libexec/ivx-update/ask")
+    assert car.step() is None and (car.at / "play/word").exists() and not (car.at / "run/ivx-update/ask").is_symlink()
+
+
+def not_roots(car):
+    """an agreement or an offer that UCM's user wrote, or linked, is none"""
+    go = car.at / "run/ivx-update/go"
+    text = f"car-2 {int(time.time()) + 900}\n"
+    go.write_text(text)
+    car.play(theias="/run/ivx-update/go")
+    assert car.client("car-2") == "did not ask"
+    (car.at / "mender/modules/v3/payloads/0000/tree/header/artifact_name").write_text("car-2")
+    assert car.scripts("Download_Leave") == 1
+    go.unlink()
+    car.play(theias="", real=text.strip())
+    go.symlink_to("/play/real")
+    assert car.client("car-2") == "did not ask" and car.scripts("Download_Leave") == 1
+    go.unlink()
+    (car.at / "run/ivx-update/offer").write_text('{"release": "car-9"}')
+    car.play(theias="/run/ivx-update/offer")
+    assert car.ask("install car-9") == "failed" and car.file("go") is None
+
+
+def links(car):
+    """root writes through no link that UCM's user laid"""
+    for n in ("state", "offer", "go"):
+        (car.at / f"play/victim-{n}").write_text("mine")
+        (car.at / "run/ivx-update" / n).symlink_to(f"/play/victim-{n}")
+    car.ask("check")
+    assert car.ask("install car-2") == "downloading"
+    for n in ("state", "offer", "go"):
+        assert (car.at / f"play/victim-{n}").read_text() == "mine" and not (car.at / "run/ivx-update" / n).is_symlink(), n
+
+
+def nothing_told(car):
+    """no token, link or address in any file, argument or message, whatever comes of it"""
+    car.ask("check")
+    car.ask("install car-2")
+    car.client("car-3")
+    car.sh("/usr/libexec/ivx-update/ask inventory")
+    car.play(code="500")
+    car.ask("check")
+    car.ask("check", server=False)
+    texts = {str(f): f.read_text() for d in ("run", "mender") for f in (car.at / d).rglob("*") if f.is_file()}
+    texts |= {"the arguments": "\n".join(car.told("arguments")), "the messages": car.said}
+    assert len(car.told("arguments")) > 10 and any("state" in t for t in texts)
+    for where, text in texts.items():
+        for what in (TOKEN, "first-token", "SECRET", ADDRESS, "/link/"):
+            assert what not in text, f"{what} in {where}"
+
+
+def inventory(car):
+    """what the car has goes to the server without the client's daemon, and with no agreement; what fails is tried again"""
+    car.play(code="200", answer="")
+    assert car.sh("/usr/libexec/ivx-update/ask inventory").returncode == 0
+    method, path, bearer, body = car.requests()[-1]
+    assert (method, path, bearer) == ("PUT", "/api/devices/v1/inventory/device/attributes", "Bearer " + TOKEN)
+    assert {x["name"]: x["value"] for x in body} == {"mac": ["1", "2"], "os": "IVX 1 = x", "mender_client_version": "5.2.1", "mender_client_version_provider": "external"}, body
+    assert car.step() is None and "send-inventory" not in car.told("client")
+    car.play(code="500")
+    assert car.sh("/usr/libexec/ivx-update/ask inventory").returncode == 1
+
+
+def words(car):
+    """a reason of any length and kind is one line that UCM can hold; the first reason stays"""
+    for a in ("'a\nb\"c\\\\ \t\303\251" + "x" * 400 + "'",):
+        assert car.sh(f"/usr/libexec/ivx-update/step failed {a} r1", False).returncode == 0
+        s = car.state()
+        assert s["runs"] == "r1" and len(s["reason"].encode()) <= 250 and re.fullmatch("[ -~]+", s["reason"]) and s.keys() == {"step", "runs", "reason", "at"}, s
+    first = car.state()["reason"]
+    car.sh("/usr/libexec/ivx-update/step back later; /usr/libexec/ivx-update/step over later", False)
+    assert car.state()["reason"] == first
+    car.sh("/usr/libexec/ivx-update/step done; /usr/libexec/ivx-update/step over later", False)
+    assert car.step() == "done"
+    car.sh("/usr/libexec/ivx-update/step back later", False)
+    assert car.step() == "failed"
+    assert not list((car.at / "run/ivx-update-own").iterdir()), "something is left"
+
+
+CASES = {f.__name__: f for f in (offered, up_to_date, no_agreement, agreed, expired, long_download, another, not_offered, nothing_there, other_module, broken_off, driving, busy, no_server, plain, signs_in, no_client, strange,
+                                 not_roots, links, nothing_told, inventory, words)}
+
+# Each rule taken away: (the file, what is replaced, by what, the case that must see it)
+ASK, STEP, CONSENT, SAME, FAILED, _OVER = "ivx-update-ask", "ivx-update-step", SCRIPTS[0], SCRIPTS[2], SCRIPTS[3], SCRIPTS[4]
+CONTROLS = [
+    (CONSENT, "[ -f $go ] && [ ! -L $go ] && [ \"$(stat -c %u $go)\" = 0 ] || exit 1", "[ -f $go ] || exit 0", "no_agreement"),
+    (CONSENT, '[ "$(stat -c %u $go)" = 0 ]', "true", "not_roots"),
+    (CONSENT, "[ ! -L $go ]", "true", "not_roots"),
+    (CONSENT, '[ "$until" -gt "$(date +%s)" ] 2>/dev/null', "true", "expired"),
+    (CONSENT, 'echo "$release" > /run/ivx-update-own/begun', ":", "nothing_there"),
+    (SAME, '[ "$is" = "$release" ]', "true", "another"),
+    (SAME, '[ "$(stat -c %u $go)" != 0 ]', "false", "not_roots"),
+    (SAME, "[ -L $go ]", "false", "not_roots"),
+    (SAME, '/usr/libexec/ivx-update/step failed "not', ': "not', "another"),
+    (FAILED, "/usr/libexec/ivx-update/step back", ":", "broken_off"),
+    (FAILED, "step back", "step failed", "another"),
+    (_OVER, "rm -f /run/ivx-update/go /run/ivx-update-own/begun", ":", "agreed"),
+    (_OVER, '/usr/libexec/ivx-update/step done "" "$release"', ":", "other_module"),
+    (_OVER, '!= "$release" ]', '= "" ]', "other_module"),
+    (_OVER, "/usr/libexec/ivx-update/step over", ":", "nothing_there"),
+    (_OVER, "systemctl start", ": start", "agreed"),
+    (ASK, '[ "$1" = "$offer" ]', "true", "not_offered"),
+    (ASK, '! roots "$AT/offer" ||', "", "not_roots"),
+    (ASK, 'mv -T -f "$OWN/$1" "$AT/$1"', 'cat "$OWN/$1" > "$AT/$1"', "links"),
+    (STEP, 'mv -T -f "$new" "$AT/state"', 'cat "$new" > "$AT/state"', "links"),
+    (ASK, "! under_way ||", "true ||", "busy"),
+    (ASK, '[ ! -e "$OWN/begun" ] || return 0', "", "busy"),
+    (ASK, '[ "$until" -gt "$(date +%s)" ] 2>/dev/null', "true", "expired"),
+    (ASK, "        204) release= ;;\n", "", "up_to_date"),
+    (ASK, "| put offer", "| cat > /dev/null", "offered"),
+    (ASK, 'printf %s "$release" | grep -q -x -E "$NAME" ||', "true ||", "no_server"),
+    (ASK, "35 | 51 | 58 | 59 | 60 | 77)", "35)", "no_server"),
+    (ASK, "-x -E 'https://", "-x -E 'https?://", "plain"),
+    (ASK, '[ "$code" = 401 ] && [ $try = first ] || break', "break", "signs_in"),
+    (ASK, "known || anew ||", "known ||", "signs_in"),
+    (ASK, 'rm -f "$AT/go"; "$STEP" failed', '"$STEP" failed', "no_client"),
+    (ASK, 'grep -q -x -E "check|install $NAME"', 'grep -q -E "check|install $NAME"', "strange"),
+    (ASK, '[ -L "$AT/ask" ]', "false", "strange"),
+    (ASK, "-K - 2>/dev/null", "-K - -A \"$token\" 2>/dev/null", "nothing_told"),
+    (ASK, 'answer=$(printf \'%s\\n\' "$is" | sed \'$d\')', 'answer=$(printf \'%s\\n\' "$is" | sed \'$d\' | tee "$OWN/answer")', "nothing_told"),
+    (ASK, 'reason="no way to it"', 'reason="no way to $server"', "nothing_told"),
+    (ASK, "(if length == 1 then .[0].value else map(.value) end)", ".[0].value", "inventory"),
+    (ASK, '[ "$code" = 200 ] || { say "no inventory', 'true || { say "no inventory', "inventory"),
+    (STEP, "tr -c ' -~' ' '", "cat", "words"),
+    (STEP, "| cut -c 1-250", "", "words"),
+    (STEP, '"back failed") exit 0', '"no") exit 0', "words"),
+]
+
+
+def run(name, texts):
+    """(None or what is wrong, what was said)"""
+    with tempfile.TemporaryDirectory() as t:
+        car = None
+        try:
+            car = Car(pathlib.Path(t), texts)
+            CASES[name](car)
+            return None, car.said
+        except (AssertionError, OSError, ValueError, subprocess.TimeoutExpired) as e:
+            return f"{type(e).__name__}: {e}"[:500], car.said if car else ""
+
+
+def main():
+    if sys.argv[1:]:
+        wrong, said = run(sys.argv[1], TEXTS)
+        print(said, wrong or "PASS", sep="\n")
+        return bool(wrong)
+    bad = 0
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        for name, (wrong, _) in zip(CASES, pool.map(lambda n: run(n, TEXTS), CASES)):
+            bad += bool(wrong)
+            print("FAIL" if wrong else "PASS", name, "-", CASES[name].__doc__, wrong or "")
+        for f, a, _, _ in CONTROLS:
+            assert TEXTS[f].count(a) == 1, f"{TEXTS[f].count(a)} times in {f}: {a}"
+        for (f, a, _, case), (wrong, _) in zip(CONTROLS, pool.map(lambda c: run(c[3], TEXTS | {c[0]: TEXTS[c[0]].replace(c[1], c[2])}), CONTROLS)):
+            bad += not wrong
+            print("seen" if wrong else "NOT SEEN", f"by {case} without:", a.strip().split("\n")[0][:80], "|", (wrong or "")[:110])
+    print("ALL GOOD" if not bad else f"{bad} WRONG")
+    return bool(bad)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

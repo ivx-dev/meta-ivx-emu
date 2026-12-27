@@ -1,0 +1,9 @@
+#!/bin/sh
+# Mender runs this before it goes to its server, for an update and for an inventory alike (/etc/mender/scripts). It goes only while a
+# person's agreement is on the car: /run/ivx-update/go, root's, "RELEASE EXPIRES" (/usr/libexec/ivx-update/ask). Anything but 0 and 21
+# ends this try, and nothing is reported to the server.
+go=/run/ivx-update/go
+[ -f $go ] && [ ! -L $go ] && [ "$(stat -c %u $go)" = 0 ] || exit 1
+read -r release until < $go && [ -n "$release" ] || exit 1
+[ "$until" -gt "$(date +%s)" ] 2>/dev/null || { rm -f $go; exit 1; }
+echo "$release" > /run/ivx-update-own/begun

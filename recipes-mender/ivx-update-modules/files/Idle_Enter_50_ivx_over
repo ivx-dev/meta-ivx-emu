@@ -1,0 +1,10 @@
+#!/bin/sh
+# Mender runs this whenever it has nothing more to do. If it went to its server by a person's agreement, that agreement is used up,
+# whatever came of it: nothing there, no way to the server, or an update of any kind (Theia's own modules know nothing of ours).
+[ -e /run/ivx-update-own/begun ] || exit 0
+release=$(cat /run/ivx-update-own/begun)
+rm -f /run/ivx-update/go /run/ivx-update-own/begun
+# What the client itself has as the car's release now: of an update by another module than ivx-bundle nothing else says that it went in.
+[ -z "$release" ] || [ "$(mender-update show-artifact 2>/dev/null | tail -n 1)" != "$release" ] || /usr/libexec/ivx-update/step done "" "$release"
+/usr/libexec/ivx-update/step over "the update server gave no release, or could not be reached"
+systemctl start --no-block ivx-update-inventory.service     # the server hears now what the car has, not hours later

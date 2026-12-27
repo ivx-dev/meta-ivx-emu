@@ -1029,15 +1029,26 @@ def person_newer(car):
     assert car.mender("libs") and "chess" not in car.has() and car.one("mine")[1] == "" and "chess goes: the new bundle has it no more" in car.said, car.said
 
 
+def heard(car):
+    """Where all that the module tells of an update is written from now on."""
+    step = car.at / "libexec/ivx-update/step"
+    step.parent.mkdir()
+    step.write_text('#!/bin/sh\nprintf "%s|" "$@" >> /var/play/steps; echo >> /var/play/steps\n')
+    step.chmod(0o755)
+    return car.at / "var/play/steps"
+
+
 def person_not_kept(car):
     """what does not go with the new bundle, or is not signed by a key of today, is left and said, and the bundle is taken; what belongs to the car comes back"""
     assert car.one("plugin @chess1.1.0")[0] == 0 and car.one("plugin @radio")[0] == 0 and car.one("remove news")[0] == 0
     assert car.mender("newsown") and car.has().get("news") == "3" and "news comes back: it belongs to the car" in car.said and car.one("mine")[1] == "added chess 1.1.0\nchanged radio 1.1.0\n", car.said
+    at = heard(car)
     shutil.copy(car.shop.out / "single/stranger.mender", car.at / "var/lib/ivx/bundles/.signed/ivx-plugin-chess-1.1.0.mender")         # the key has changed since
     assert car.mender("libs") and "chess" not in car.has() and "chess 1.1.0 is not kept: it is not signed by this fleet's release key" in car.said and "chess 1.1.0 is not kept: it is not signed" in car.one("record")[1] and car.has().get("radio") == "1.1.0", car.said
     assert not list((car.at / "var/lib/ivx/bundles/blibs+1").glob("ivx-plugin-chess*"))
     assert car.mender("libs2") and car.has() == all_of("2") | {"lib1": "1", "lib2": "2"} and "radio 1.1.0: not as the person had it: the packages do not go together" in car.said, car.said      # it wants the other shell
     assert car.one("mine")[1] == "" and car.state()[0][0] == "blibs2"
+    assert "failed" not in at.read_text(), "told as failed, and the bundle went in: " + at.read_text()
 
 
 def plus(car):
@@ -1491,7 +1502,30 @@ def plugin_no_way_back(car):
     assert "chess" not in car.has() and car.state() == ONE
 
 
-CASES = {f.__name__: f for f in (listing, listing_refused, plugin_alone, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
+def tells(car):
+    """each state of Mender's is told to the person who started it, with the first reason; the marketplace's ways are not"""
+    at = heard(car)
+
+    def told(bundle):
+        at.unlink(missing_ok=True)
+        car.sh(f"rm -rf /var/work; mkdir -p /var/work/header; cp -r /shop/bundles/{bundle} /var/work/files; printf car-{bundle} > /var/work/header/artifact_name")
+        assert car.module("Download") == 0
+        car.go_on()
+        return at.read_text().splitlines()
+
+    over = "over|the update ended before it was in place|"
+    assert told("2") == ["downloading|", "installing|", "done||car-2|", over], at.read_text()
+    said = told("2")
+    assert said == ["downloading|", "installing|", "failed|b2 is what runs|", over], said
+    said = told("3")
+    assert said[:2] == ["downloading|", "installing|"] and said[2].startswith("failed|b3 is not good") and said[3:] == ["back|the update was taken back|", over], said
+    at.unlink()
+    assert car.one("remove news")[0] == 0 and car.one("remove news")[0] == 1 and not at.exists(), "a plugin alone"
+    car.sh("mkdir -p /run/ivx-update; touch /run/ivx-update/go; ivx-bundle Cleanup /var/work; [ ! -e /run/ivx-update/go ]")
+    assert car.said.rstrip().endswith("-> 0"), "the agreement is left"
+
+
+CASES = {f.__name__: f for f in (tells, listing, listing_refused, plugin_alone, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -1500,6 +1534,12 @@ CASES |= {"nothing_cut_" + p.replace("-", "_"): nothing_cut(p) for p in ("ivx-sy
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
+    ('[ -n "${trying:-}" ] || tell failed', "tell failed", "person_not_kept"),
+    ('[ -n "${trying:-}" ] || tell failed', "true || tell failed", "tells"),
+    ('tell done "" "$(cat', ': "$(cat', "tells"),
+    ('tell back "the update', ': "the update', "tells"),
+    ("Download | Artifact* | Cleanup) ;; *) return 0 ;;", "*) ;;", "tells"),
+    ("rm -f /run/ivx-update/go\n", ":\n", "tells"),
     ('[ "${sound_was:-}" = "$(sound)" ] ||', "", "sound"),
     ('[ "${sound_was:-}" = "$(sound)" ] ||', "true ||", "sound"),
     ('[ "${sound_was:-}" = "$(sound)" ] ||', "! files_in \"$1\" | grep -q -E ' (/etc|/usr/share)/(pipewire|wireplumber)/.' ||", "sound"),
@@ -1518,7 +1558,7 @@ CONTROLS = [
     ("grep -q -E '^removable: *false' || { note \"$plugin comes", "grep -q x || { note \"$plugin comes", "person_not_kept"),
     ('        exchange_back "$with"\n', "", "person_not_kept"),
     ("$1 == \"package\" && $NF == f { found = 1 }", "", "person_clash"),
-    ('elif why=$( (fits) 2>&1); then', "elif true; then", "person_not_kept"),
+    ('elif why=$( (trying=1; fits) 2>&1); then', "elif true; then", "person_not_kept"),
     ("    if of_system \"$2\"; then\n", "    if false; then\n", "system_part"),
     ("of_system \"$p\" || [ \"$(whose \"$1\"", "[ \"$(whose \"$1\"", "system_part"),
     ("        of_system \"$p\" || [ -n", "        [ -n", "system_part"),

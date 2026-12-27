@@ -1,0 +1,14 @@
+[Unit]
+Description=IVX: tells the update server what this car has
+After=mender-authd.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/ivx-update/ask inventory
+TimeoutStartSec=300
+Restart=on-failure
+RestartSec=300
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+LimitCORE=0

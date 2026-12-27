@@ -1,0 +1,10 @@
+#!/bin/sh
+# Mender runs this when an artifact is there and its signature was good, before anything of it is laid: it must be the release that the
+# person agreed to. Whether the agreement ran out meanwhile is no matter: a download may take long. Not 0: the deployment fails.
+go=/run/ivx-update/go
+is=$(cat "${MENDER_DATASTORE_DIR:-/var/lib/mender}/modules/v3/payloads/0000/tree/header/artifact_name" 2>/dev/null)
+release=
+[ ! -f $go ] || [ -L $go ] || [ "$(stat -c %u $go)" != 0 ] || read -r release _ < $go
+[ -n "$is" ] && [ "$is" = "$release" ] && exit 0
+/usr/libexec/ivx-update/step failed "not the release the person agreed to"
+exit 1
