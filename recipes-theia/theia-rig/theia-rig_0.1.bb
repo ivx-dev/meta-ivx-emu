@@ -34,7 +34,8 @@ DIST = "${UNPACKDIR}/dist${THEIA_DIST}"
 
 # A tool of the build, in no package: it stands with the layer's scripts.
 COM_ZONE_ENV := "${@os.path.normpath(d.getVar('THISDIR') + '/../../scripts/com-zone-env.py')}"
-do_install[file-checksums] += "${COM_ZONE_ENV}:True"
+UCM_IMAGE_DIR := "${@os.path.normpath(d.getVar('THISDIR') + '/../../scripts/ucm-image-dir.py')}"
+do_install[file-checksums] += "${COM_ZONE_ENV}:True ${UCM_IMAGE_DIR}:True"
 
 do_install() {
     t=${D}/opt/theia
@@ -44,6 +45,8 @@ do_install() {
     # com's TLS from the security zone: its key's URI form, the station's certificate, the fleet's CA, OpenSSL with
     # pkcs11-provider for com alone. The supervisor's env for com stands above theia-run's exports.
     python3 ${COM_ZONE_ENV} $t/config/executor.json
+    # Where UCM asks for the update that a person starts (ivx-update-modules).
+    python3 ${UCM_IMAGE_DIR} $t/config/ucm.json
     # What Theia's supervisor starts of IVX is a file for each group beside Theia's tree, which an update of Theia leaves
     # alone (Theia 0.3.3 or later). Every package brings its own: a plugin (ivx-hmi 3e45ff3 or later, plugins/tree.cmake), a stand-in.
     install -d ${D}/usr/lib/theia/tree.d

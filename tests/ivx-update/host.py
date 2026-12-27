@@ -75,7 +75,7 @@ s.serve_forever()
 
 class Car:
     def __init__(self, at, texts):
-        self.at, self.said = at, ""
+        self.at, self.said, self.texts = at, "", texts
         for d in ("bin", "play", "run/ivx-update", "run/ivx-update-own", "scripts", "libexec", "mender/modules/v3/payloads/0000/tree/header", "inventory", "var/lib/mender"):
             (at / d).mkdir(parents=True)
         for folder, some in (("bin", PLAYED), ("scripts", {n: texts[n] for n in SCRIPTS}), ("libexec", {"ask": texts["ivx-update-ask"], "step": texts["ivx-update-step"]}),
@@ -420,6 +420,25 @@ def inventory(car):
     assert car.sh("/usr/libexec/ivx-update/ask inventory").returncode == 1
 
 
+def ucm_told(car):
+    """UCM's parameters name the folder that is made and that the helper reads; a Theia without the parameter is refused, its file left as it was"""
+    layer = FILES.parents[2]
+    recipe = (layer / "recipes-theia/theia-rig/theia-rig_0.1.bb").read_text()
+    assert "/../../scripts/ucm-image-dir.py" in recipe and "python3 ${UCM_IMAGE_DIR} $t/config/ucm.json" in recipe
+    f = car.at / "ucm.json"
+    old = {"nodes": {"ucm_daemon": {"go_budget_s": 2100, "image_dir": ""}}, "package": "system.services.ucm"}
+    f.write_text(json.dumps(old))
+    run = lambda: subprocess.run([sys.executable, layer / "scripts/ucm-image-dir.py", f], capture_output=True, text=True)  # noqa: E731
+    assert run().returncode == 0
+    new = json.loads(f.read_text())
+    folder = new["nodes"]["ucm_daemon"].pop("image_dir")
+    del old["nodes"]["ucm_daemon"]["image_dir"]
+    assert new == old, "something else was changed"
+    assert f"AT={folder}\n" in car.texts["ivx-update-ask"] and f"d {folder} 1770 root ivx-update -\n" in (FILES / "ivx-update.conf").read_text(), folder
+    f.write_text(json.dumps(old))
+    assert run().returncode != 0 and json.loads(f.read_text()) == old
+
+
 def words(car):
     """a reason of any length and kind is one line that UCM can hold; the first reason stays"""
     for a in ("'a\nb\"c\\\\ \t\303\251" + "x" * 400 + "'",):
@@ -437,7 +456,7 @@ def words(car):
 
 
 CASES = {f.__name__: f for f in (offered, up_to_date, no_agreement, agreed, expired, long_download, another, not_offered, nothing_there, other_module, broken_off, driving, busy, left_behind, refusal_shows, no_server, plain, signs_in, no_client, strange,
-                                 not_roots, links, nothing_told, inventory, words)}
+                                 not_roots, links, nothing_told, inventory, ucm_told, words)}
 
 # Each rule taken away: (the file, what is replaced, by what, the case that must see it)
 ASK, STEP, CONSENT, SAME, FAILED, _OVER = "ivx-update-ask", "ivx-update-step", SCRIPTS[0], SCRIPTS[2], SCRIPTS[3], SCRIPTS[4]
@@ -485,6 +504,7 @@ CONTROLS = [
     (ASK, 'reason="no way to it"', 'reason="no way to $server"', "nothing_told"),
     (ASK, "(if length == 1 then .[0].value else map(.value) end)", ".[0].value", "inventory"),
     (ASK, '[ "$code" = 200 ] || { say "no inventory', 'true || { say "no inventory', "inventory"),
+    (ASK, "AT=/run/ivx-update\n", "AT=/run/ivx-updates\n", "ucm_told"),
     (STEP, "tr -c ' -~' ' '", "cat", "words"),
     (STEP, "| cut -c 1-250", "", "words"),
     (STEP, '"back failed") exit 0', '"no") exit 0', "words"),
