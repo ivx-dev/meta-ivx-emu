@@ -28,7 +28,7 @@ RIGHTS = "group:ivx-news read:Vehicle.Speed actuate:Vehicle.Cabin.News.A"
 DOMAINS = "# played\nsets Vehicle.Cabin.News news\nsets Vehicle.Cabin.Radio radio\nreads Vehicle.Place maps\n"
 WIDER = "# more\ngroup:ivx-news\nread:Vehicle.Speed read:Vehicle.Cabin.*\nactuate:Vehicle.Cabin.News.A # and\nactuate:Vehicle.Cabin.News.B\n"
 WRONG = {"others": "actuate:Vehicle.Cabin.Radio.A", "nobodys": "actuate:Vehicle.Cabin.Newspaper", "above": "actuate:Vehicle.Cabin.*", "place": "read:Vehicle.Place.Latitude",
-         "aboveplace": "read:Vehicle.*", "hidden": "read:Vehicle.*.Latitude", "all": "read", "provides": "provide:Vehicle.Cabin.News.A", "quote": 'read:Vehicle.A","x":"', "nogroup": "group:others read:Vehicle.A", "othersgroup": "group:ivx-radio read:Vehicle.Speed", "empty": "# none"}
+         "aboveplace": "read:Vehicle.*", "hidden": "read:Vehicle.*.Latitude", "all": "read", "provides": "provide:Vehicle.Cabin.News.A", "quote": 'read:Vehicle.A","x":"', "nogroup": "group:others read:Vehicle.A", "othersgroup": "group:ivx-radio read:Vehicle.Speed", "theiasgroup": "group:theia read:Vehicle.Speed", "empty": "# none"}
 
 FOLDER = ("/usr/lib/tmpfiles.d/ivx-plugin-maps.conf", "# maps\nd /var/lib/ivx-plugin-state 0755 root root -\nd /var/lib/ivx-plugin-state/maps 0750 ivx-maps ivx-maps -")
 
@@ -198,7 +198,7 @@ def shown(out, name, version, how="good", *more, says=None, shell="1", tree=None
     if tree is False:                               # its process is a unit's, which a bundle brings
         del files[f"/usr/lib/theia/tree.d/ivx-{name}.json"]
     if package.endswith("-set"):
-        files = {f"/etc/ivx/vehicle/{name}-set.scope": "group:theia"}
+        files = {f"/etc/ivx/vehicle/{name}-set.scope": f"group:ivx-{name}"}
     for f, text in files.items():
         (root / f[1:]).parent.mkdir(parents=True, exist_ok=True)
         (root / f[1:]).write_text(text + "\n")
@@ -278,7 +278,7 @@ class Shop:
             jobs["domains"] = pool.submit(package, out, "ivx-vehicle-domains", "2", "good", "", [("/usr/share/ivx/vehicle-domains", DOMAINS + "sets Vehicle.Cabin.Newspaper news")])
             jobs["strayset"] = pool.submit(package, out / "core", "ivx-plugin-radio-set", "2", "good", "", [("/etc/ivx/vehicle/radio-set.scope", "actuate:Vehicle.Cabin.Radio.A")])
             for k, name, scope in (("sys", "ivx-radio-system", "radio"), ("sysset", "ivx-radio-system-set", "radio-set"), ("othersys", "ivx-news-system", "radio-set")):
-                jobs[k] = pool.submit(package, out, name, "1", "good", "", [(f"/etc/ivx/vehicle/{scope}.scope", "group:theia\nactuate:Vehicle.Cabin.Radio." + ("B" if scope == "radio" else "A")), *([unit(name)] if k == "sys" else [])])
+                jobs[k] = pool.submit(package, out, name, "1", "good", "", [(f"/etc/ivx/vehicle/{scope}.scope", f"group:ivx-{name.split('-')[1]}\nactuate:Vehicle.Cabin.Radio." + ("B" if scope == "radio" else "A")), *([unit(name)] if k == "sys" else [])])
             jobs["corescope"] = pool.submit(package, out / "core", "nina-car-core", "2", "good", "", [unit("nina-car-core"), ("/etc/ivx/vehicle/core.scope", "actuate:Vehicle.Cabin.News.A")])
             jobs["theia"] = pool.submit(package, out, "theia-runtime", "0.3.3")
             for v in ("6.12.0", "6.13.0"):

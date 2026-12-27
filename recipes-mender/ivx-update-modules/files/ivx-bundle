@@ -290,6 +290,7 @@ not_given() {
         [ "$(echo "$list" | grep -c '^group:')" -le 1 ] || echo "$name: more than one group"
         case "$group" in
             '') ;;
+            theia) echo "$name: the group theia is no plugin's: say its own" ;;       # all plugins ran as it once, and read each other's keys
             ivx-*)                              # a plugin's own, made with it (`users`), and no other's: a stand-in's is of its group in Theia's tree
                 its=$(files_in "$1" | sed -n "s,^$package /usr/lib/theia/tree[.]d/ivx-\([a-z0-9-]*\)[.]json\$,\1,p" | tr '\n' ' ')
                 case "$ids$its" in *" ${group#ivx-} "* | "${group#ivx-} "*) ;; *) echo "$name: the group $group is not its own" ;; esac ;;
