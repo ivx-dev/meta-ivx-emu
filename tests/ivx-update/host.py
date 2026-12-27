@@ -6,11 +6,13 @@ played update server (TLS, in a network of its own) with Mender's client, its D-
 
 Needs bwrap, curl, jq and openssl. What ivx-bundle says of an update: tests/ivx-update-modules.
 """
+import atexit
 import concurrent.futures
 import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -42,7 +44,6 @@ check-update) [ ! -e /play/no-client ] ;;
 esac
 """,
     "systemctl": '#!/bin/sh\necho "$*" >> /play/systemctl\n',
-    "ivx-system-ui": "#!/bin/sh\n",
     "theia-state": '#!/bin/sh\n[ "$(cat /play/car)" = "$2" ]\n',
     "sleep": "#!/bin/sh\nexec /usr/bin/sleep 0.02\n",
     "curl": '#!/bin/sh\necho "$*" >> /play/arguments\nexec /usr/bin/curl "$@"\n',
@@ -74,6 +75,14 @@ s.serve_forever()
 """
 
 
+# /usr/bin of the car: this machine's programs, and the System UI while /play/ui is there.
+USR_BIN = pathlib.Path(tempfile.mkdtemp(prefix="ivx-update-"))
+atexit.register(shutil.rmtree, USR_BIN)
+for one in os.listdir("/usr/bin"):
+    (USR_BIN / one).symlink_to("/host/" + one)
+(USR_BIN / "ivx-system-ui").symlink_to("/play/ui")
+
+
 class Car:
     def __init__(self, at, texts):
         self.at, self.said, self.texts = at, "", texts
@@ -89,6 +98,13 @@ class Car:
         (at / "mender/device_type").write_text("device_type=ivx-emu\n")
         self.play(token=TOKEN, takes=TOKEN, server=f"https://{ADDRESS}", runs="car-1", car="PARKED", server_py=SERVER)
         self.offers("car-2")
+        self.ui(True)
+
+    def ui(self, there):
+        f = self.at / "play/ui"
+        f.write_text("") if there else f.unlink()
+        if there:
+            f.chmod(0o755)
 
     def play(self, **files):
         for n, text in files.items():
@@ -100,7 +116,7 @@ class Car:
     def sh(self, command, server=True):
         a = self.at
         start = f"ip addr add {ADDRESS}/32 dev lo; rm -f /play/up; python3 -I /play/server.py & n=0; until [ -e /play/up ] || [ $n -gt 400 ]; do /usr/bin/sleep 0.02; n=$((n+1)); done; " if server else ""
-        r = subprocess.run(["bwrap", "--unshare-all", "--die-with-parent", "--uid", "0", "--gid", "0", "--cap-add", "ALL", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", f"{a}/var", "/var", *(w for d in ("bin", "sbin", "lib", "lib64") for w in ("--ro-bind", f"/usr/{d}", f"/usr/{d}")), "--ro-bind", "/etc/alternatives", "/etc/alternatives",
+        r = subprocess.run(["bwrap", "--unshare-all", "--die-with-parent", "--uid", "0", "--gid", "0", "--cap-add", "ALL", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", f"{a}/var", "/var", *(w for d in ("sbin", "lib", "lib64") for w in ("--ro-bind", f"/usr/{d}", f"/usr/{d}")), "--ro-bind", "/usr/bin", "/host", "--ro-bind", USR_BIN, "/usr/bin", "--ro-bind", "/etc/alternatives", "/etc/alternatives",
                             "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/sbin", "/sbin", "--bind", f"{a}/inventory", "/usr/share/mender/inventory",
                             "--bind", f"{a}/libexec", "/usr/libexec/ivx-update", "--bind", f"{a}/run", "/run", "--bind", f"{a}/play", "/play", "--bind", f"{a}/mender", "/var/lib/mender", "--bind", f"{a}/scripts", "/etc/mender/scripts",
                             "--ro-bind", f"{a}/bin", "/car", "--clearenv", "--setenv", "PATH", "/car:/usr/bin:/usr/sbin:/sbin", "--setenv", "CURL_CA_BUNDLE", "/play/cert", "--setenv", "HOME", "/tmp",
@@ -316,19 +332,24 @@ def refusal_shows(car):
 def first_bundle(car):
     """a car without the System UI: nobody can be asked, so what the station sends goes in; but only parked, and only until the screen is there"""
     assert car.client("first-1") == "did not ask", "with the System UI a person is asked"
-    ui = car.at / "bin/ivx-system-ui"
-    ui.unlink()
+    car.ui(False)
     car.play(car="DRIVING")
     assert car.client("first-1") == "held"
     car.play(car="PARKED")
     assert car.client("first-1") == "installs" and car.file("go") is None and not (car.at / "run/ivx-update-own/begun").exists()
-    ui.write_text("#!/bin/sh\n")
-    ui.chmod(0o755)
+    car.ui(True)
     assert car.client("first-2") == "did not ask"
     for unit in ("ivx-update-first.timer", "ivx-update-first.service"):
         assert "\nConditionPathExists=!/usr/bin/ivx-system-ui\n" in car.texts[unit], unit
     recipe = (FILES.parent / "ivx-update-modules_0.1.bb").read_text()
     assert re.search(r'^SYSTEMD_SERVICE.*ivx-update-first[.]timer', recipe, re.M) and "ExecStart=/usr/bin/mender-update check-update\n" in car.texts["ivx-update-first.service"]
+
+
+def no_path(car):
+    """with the System UI there the door stays shut, whatever PATH Mender's client gives its scripts"""
+    (car.at / "mender/modules/v3/payloads/0000/tree/header/artifact_name").write_text("first-1")
+    for one in ("Sync_Enter_05_ivx_consent", "Download_Leave_50_ivx_same"):
+        assert car.sh("PATH=/nowhere /bin/sh /etc/mender/scripts/" + one, False).returncode not in (0, 126, 127), one
 
 
 def no_server(car):
@@ -474,7 +495,7 @@ def words(car):
     assert not list((car.at / "run/ivx-update-own").iterdir()), "something is left"
 
 
-CASES = {f.__name__: f for f in (offered, up_to_date, no_agreement, agreed, expired, long_download, another, not_offered, nothing_there, other_module, broken_off, driving, busy, left_behind, refusal_shows, first_bundle, no_server, plain, signs_in, no_client, strange,
+CASES = {f.__name__: f for f in (offered, up_to_date, no_agreement, agreed, expired, long_download, another, not_offered, nothing_there, other_module, broken_off, driving, busy, left_behind, refusal_shows, first_bundle, no_path, no_server, plain, signs_in, no_client, strange,
                                  not_roots, links, nothing_told, inventory, ucm_told, words)}
 
 # Each rule taken away: (the file, what is replaced, by what, the case that must see it)
@@ -500,9 +521,11 @@ CONTROLS = [
     (ASK, '! roots "$AT/offer" ||', "", "not_roots"),
     (ASK, 'mv -T -f "$OWN/$1" "$AT/$1"', 'cat "$OWN/$1" > "$AT/$1"', "links"),
     (STEP, 'mv -T -f "$new" "$AT/state"', 'cat "$new" > "$AT/state"', "links"),
-    ("Sync_Enter_05_ivx_consent", "command -v ivx-system-ui > /dev/null || exit 0", "true", "first_bundle"),
-    ("Sync_Enter_05_ivx_consent", "command -v ivx-system-ui > /dev/null || exit 0", "exit 0", "first_bundle"),
-    ("Download_Leave_50_ivx_same", "command -v ivx-system-ui > /dev/null || exit 0", "true", "first_bundle"),
+    ("Sync_Enter_05_ivx_consent", "[ -x /usr/bin/ivx-system-ui ] || exit 0", "true", "first_bundle"),
+    ("Sync_Enter_05_ivx_consent", "[ -x /usr/bin/ivx-system-ui ] || exit 0", "exit 0", "first_bundle"),
+    ("Download_Leave_50_ivx_same", "[ -x /usr/bin/ivx-system-ui ] || exit 0", "true", "first_bundle"),
+    ("Sync_Enter_05_ivx_consent", "[ -x /usr/bin/ivx-system-ui ]", "command -v ivx-system-ui > /dev/null", "no_path"),
+    ("Download_Leave_50_ivx_same", "[ -x /usr/bin/ivx-system-ui ]", "command -v ivx-system-ui > /dev/null", "no_path"),
     ("ivx-update-first.timer", "ConditionPathExists=!", "ConditionPathExists=", "first_bundle"),
     (ASK, "if under_way; then", "if false; then", "busy"),
     (ASK, "if left_behind; then", "if false; then", "left_behind"),
