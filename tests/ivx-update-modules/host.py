@@ -1091,7 +1091,10 @@ def system_part(car):
     its = {"radio": "actuate:Vehicle.Cabin.Radio.B", "radio-set": "actuate:Vehicle.Cabin.Radio.A"}
     there = lambda: {n for n in ("ivx-radio-system", "ivx-radio-system-set") if car.sh(f"rpm -q {n} >/dev/null && echo yes || true").stdout.strip() == "yes"}  # noqa: E731
     assert car.mender("system") and car.rights() == MADE | its and len(there()) == 2, car.said
+    starts = lambda: int((car.at / "var/play/ivx-radio-system.service").read_text())  # noqa: E731
+    before = starts()
     assert car.one("plugin @radio")[0] == 0 and car.has()["radio"] == "1.1.0" and car.rights() == MADE | its and len(there()) == 2, car.said
+    assert starts() > before, "its unit runs the plugin's old program on"        # the programs of such a unit may be the plugin's
     assert car.one("remove radio")[0] == 0 and "radio" not in car.has() and car.rights() == MADE and len(there()) == 2, (car.rights(), car.said)
     assert "ivx-radio-system.service" in (car.at / "var/play/stopped").read_text().split(), "its unit runs on without the plugin"
     assert car.one("plugin @radio")[0] == 0 and car.rights() == MADE | its, (car.rights(), car.said)
