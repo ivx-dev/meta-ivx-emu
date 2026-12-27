@@ -12,17 +12,18 @@ IMAGE_INSTALL:append = " qtgrpc qtgrpc-qmlplugins usbutils qtimageformats-plugin
 # has no key: until one is put in she runs and does not talk.
 IMAGE_INSTALL:append = " nina-car-core ivx-nina-view nina-car-try"
 
-# For a test account, on the machine that builds: IVX_NINA_PROVISION is a folder like a person's ~/.config, set in the
-# build's local configuration alone. These names are taken from it and no other is looked at. No package, so that
-# neither a feed nor the shared state has a copy. Such an image is for this machine: whoever has it has the account.
+# For a test account, on the machine that builds: IVX_NINA_PROVISION is a folder, IVX_NINA_FILES the files in it that Nina gets, by their
+# places in her own .config. Both are set in the build's local configuration alone, and no other file is looked at. No package, so that
+# neither a feed nor the shared state has a copy. Such an image is a secret: whoever has it has the account.
 IVX_NINA_PROVISION ??= ""
-IVX_NINA_FILES = "fsttm/gemini.key nina/google-token.json nina/google-token-services.json nina/youtube.key"
+IVX_NINA_FILES ??= ""
 ROOTFS_POSTPROCESS_COMMAND:append = "${@' ivx_nina_provision;' if d.getVar('IVX_NINA_PROVISION') else ''}"
 do_rootfs[file-checksums] += "${@' '.join(d.getVar('IVX_NINA_PROVISION') + '/' + f + ':True' for f in d.getVar('IVX_NINA_FILES').split()) if d.getVar('IVX_NINA_PROVISION') else ''}"
 ivx_nina_provision() {
     home=${IMAGE_ROOTFS}${localstatedir}/lib/nina
     ids=$(awk -F: '$1 == "nina" {print $3 ":" $4}' ${IMAGE_ROOTFS}${sysconfdir}/passwd)
     [ -n "$ids" ] || bbfatal "no user nina in the image"
+    [ -n "${IVX_NINA_FILES}" ] || bbfatal "IVX_NINA_PROVISION is set and IVX_NINA_FILES is not"
     install -d -m 0700 $home $home/.config
     for f in ${IVX_NINA_FILES}; do
         if [ -f ${IVX_NINA_PROVISION}/$f ]; then
