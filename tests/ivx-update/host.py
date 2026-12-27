@@ -8,6 +8,7 @@ Needs bwrap, curl, jq and openssl. What ivx-bundle says of an update: tests/ivx-
 """
 import concurrent.futures
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -75,7 +76,7 @@ s.serve_forever()
 class Car:
     def __init__(self, at, texts):
         self.at, self.said = at, ""
-        for d in ("bin", "play", "run/ivx-update", "run/ivx-update-own", "scripts", "libexec", "mender/modules/v3/payloads/0000/tree/header", "inventory", "var"):
+        for d in ("bin", "play", "run/ivx-update", "run/ivx-update-own", "scripts", "libexec", "mender/modules/v3/payloads/0000/tree/header", "inventory", "var/lib/mender"):
             (at / d).mkdir(parents=True)
         for folder, some in (("bin", PLAYED), ("scripts", {n: texts[n] for n in SCRIPTS}), ("libexec", {"ask": texts["ivx-update-ask"], "step": texts["ivx-update-step"]}),
                              ("inventory", {"mender-inventory-a": "#!/bin/sh\necho mac=1\necho mac=2\necho os=IVX 1 = x\n", "mender-inventory-v": "#!/bin/sh\necho mender_client_version=5.2.1\n"})):
@@ -98,7 +99,7 @@ class Car:
     def sh(self, command, server=True):
         a = self.at
         start = f"ip addr add {ADDRESS}/32 dev lo; rm -f /play/up; python3 -I /play/server.py & n=0; until [ -e /play/up ] || [ $n -gt 400 ]; do /usr/bin/sleep 0.02; n=$((n+1)); done; " if server else ""
-        r = subprocess.run(["bwrap", "--unshare-all", "--die-with-parent", "--uid", "0", "--gid", "0", "--cap-add", "ALL", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", *(w for d in ("bin", "sbin", "lib", "lib64") for w in ("--ro-bind", f"/usr/{d}", f"/usr/{d}")), "--ro-bind", "/etc/alternatives", "/etc/alternatives",
+        r = subprocess.run(["bwrap", "--unshare-all", "--die-with-parent", "--uid", "0", "--gid", "0", "--cap-add", "ALL", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", f"{a}/var", "/var", *(w for d in ("bin", "sbin", "lib", "lib64") for w in ("--ro-bind", f"/usr/{d}", f"/usr/{d}")), "--ro-bind", "/etc/alternatives", "/etc/alternatives",
                             "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/sbin", "/sbin", "--bind", f"{a}/inventory", "/usr/share/mender/inventory",
                             "--bind", f"{a}/libexec", "/usr/libexec/ivx-update", "--bind", f"{a}/run", "/run", "--bind", f"{a}/play", "/play", "--bind", f"{a}/mender", "/var/lib/mender", "--bind", f"{a}/scripts", "/etc/mender/scripts",
                             "--ro-bind", f"{a}/bin", "/car", "--clearenv", "--setenv", "PATH", "/car:/usr/bin:/usr/sbin:/sbin", "--setenv", "CURL_CA_BUNDLE", "/play/cert", "--setenv", "HOME", "/tmp",
@@ -277,6 +278,40 @@ def busy(car):
     assert car.ask("check") == "downloading" and len(car.requests()) == n, "the client is at it"
 
 
+def left_behind(car):
+    """the client died before it said that it was done: after three hours that is over, but never while ivx-bundle lays something"""
+    begun, lock = car.at / "run/ivx-update-own/begun", car.at / "var/lib/ivx/bundles/.lock"
+    lock.parent.mkdir(parents=True)
+
+    def died(hours):
+        car.ask("check")
+        assert car.ask("install car-2") == "downloading" and car.client("car-2") == "installs"
+        os.utime(begun, (time.time() - hours * 3600,) * 2)
+
+    died(2.9)
+    n = len(car.requests())
+    assert car.ask("check") == "downloading" and begun.exists() and len(car.requests()) == n
+    os.utime(begun, (time.time() - 3.1 * 3600,) * 2)
+    lock.touch()
+    (car.at / "run/ivx-update/ask").write_text("check\n")
+    car.sh("exec 9> /var/lib/ivx/bundles/.lock; flock 9; /usr/libexec/ivx-update/ask 9>&-")
+    assert car.step() == "downloading" and begun.exists() and len(car.requests()) == n, "ivx-bundle was at it"
+    (car.at / "run/ivx-update/ask").write_text("install car-9\n")
+    car.sh("/usr/libexec/ivx-update/ask")
+    assert not begun.exists() and car.file("go") is None and car.step() == "failed"
+    assert "did not come to its end" in "\n".join(car.told("arguments")), "the old one is ended before the new word is heard"
+    lock.unlink()
+    died(3.1)
+    assert car.ask("check") == "offered" and not begun.exists() and len(car.requests()) > n
+
+
+def refusal_shows(car):
+    """asked while an update is under way, and `state` says something else: then it says that one is"""
+    car.ask("check")
+    (car.at / "run/ivx-update-own/begun").write_text("car-2\n")
+    assert car.step() == "offered" and car.ask("check") == "installing" and "last update" in car.state()["reason"]
+
+
 def no_server(car):
     """no way to the server, an answer that is none, a car that it does not know, a certificate that is not trusted, no sign-in"""
     assert car.ask("check", server=False) == "no_server" and car.state()["reason"] == "no way to it", car.state()
@@ -401,7 +436,7 @@ def words(car):
     assert not list((car.at / "run/ivx-update-own").iterdir()), "something is left"
 
 
-CASES = {f.__name__: f for f in (offered, up_to_date, no_agreement, agreed, expired, long_download, another, not_offered, nothing_there, other_module, broken_off, driving, busy, no_server, plain, signs_in, no_client, strange,
+CASES = {f.__name__: f for f in (offered, up_to_date, no_agreement, agreed, expired, long_download, another, not_offered, nothing_there, other_module, broken_off, driving, busy, left_behind, refusal_shows, no_server, plain, signs_in, no_client, strange,
                                  not_roots, links, nothing_told, inventory, words)}
 
 # Each rule taken away: (the file, what is replaced, by what, the case that must see it)
@@ -427,7 +462,12 @@ CONTROLS = [
     (ASK, '! roots "$AT/offer" ||', "", "not_roots"),
     (ASK, 'mv -T -f "$OWN/$1" "$AT/$1"', 'cat "$OWN/$1" > "$AT/$1"', "links"),
     (STEP, 'mv -T -f "$new" "$AT/state"', 'cat "$new" > "$AT/state"', "links"),
-    (ASK, "! under_way ||", "true ||", "busy"),
+    (ASK, "if under_way; then", "if false; then", "busy"),
+    (ASK, "if left_behind; then", "if false; then", "left_behind"),
+    (ASK, '-gt "$LEFT" ] || return 1', '-gt "$LEFT" ] || true', "left_behind"),
+    (ASK, '[ ! -e "$LAYS" ] || flock -n "$LAYS" true 2>/dev/null', "true", "left_behind"),
+    (ASK, '"$STEP" over "the update did not', ': "the update did not', "left_behind"),
+    (ASK, '"$STEP" installing', ": installing", "refusal_shows"),
     (ASK, '[ ! -e "$OWN/begun" ] || return 0', "", "busy"),
     (ASK, '[ "$until" -gt "$(date +%s)" ] 2>/dev/null', "true", "expired"),
     (ASK, "        204) release= ;;\n", "", "up_to_date"),

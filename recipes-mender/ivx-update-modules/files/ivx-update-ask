@@ -15,6 +15,8 @@ umask 022
 AT=/run/ivx-update
 OWN=/run/ivx-update-own                 # root's alone. begun: Mender's client went to its server by the agreement, for the release in it
 STEP=/usr/libexec/ivx-update/step
+LAYS=/var/lib/ivx/bundles/.lock         # ivx-bundle holds it while it lays something
+LEFT=10800                              # seconds; UCM believes an update for as long
 VALID=1800                              # seconds that an agreement is good for
 NAME='[A-Za-z0-9][A-Za-z0-9._+-]{0,70}'
 
@@ -59,6 +61,14 @@ request() {
         [ "$code" = 401 ] && [ $try = first ] || break
         anew || { reason="the car is not signed in to it"; return 1; }
     done
+}
+
+# `begun` is older than three hours, and nothing is being laid: the client ended before it could say so. While ivx-bundle holds its lock it is no
+# such thing, however old: it waits up to three hours for the car to be parked.
+left_behind() {
+    since=$(stat -c %Y "$OWN/begun" 2>/dev/null) || return 1
+    [ $(($(date +%s) - since)) -gt "$LEFT" ] || return 1
+    [ ! -e "$LAYS" ] || flock -n "$LAYS" true 2>/dev/null
 }
 
 # An agreement that is still good and not used yet, or an update that began by one.
@@ -120,7 +130,18 @@ asked=
 [ ! -f "$AT/ask" ] || [ -L "$AT/ask" ] || asked=$(head -c 200 "$AT/ask" | head -n 1)
 rm -rf "$AT/ask"
 printf '%s\n' "$asked" | grep -q -x -E "check|install $NAME" || { say "asked for nothing that is known here"; exit 0; }
-! under_way || { say "an update is under way: not now"; exit 0; }
+if left_behind; then
+    rm -f "$OWN/begun" "$AT/go"
+    "$STEP" over "the update did not come to its end"
+fi
+if under_way; then
+    say "an update is under way: not now"
+    case "$(jq -r '.step // ""' "$AT/state" 2>/dev/null)" in
+        downloading | installing) ;;
+        *) "$STEP" installing "the last update is not quite at its end" ;;
+    esac
+    exit 0
+fi
 rm -f "$AT/go"
 case "$asked" in
     check) check ;;
