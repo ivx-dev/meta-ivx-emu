@@ -44,14 +44,14 @@ anew() {
     done
     return 1
 }
-# METHOD PATH, the body (JSON) on stdin. Sets code and answer; not 0: why is in reason. All goes to curl on its stdin: arguments can be seen.
+# METHOD PATH, the body (JSON, or nothing) on stdin. Sets code and answer; not 0: why is in reason. All goes to curl on its stdin: arguments can be seen.
 request() {
-    body=$(jq -c . | jq -R .)
+    body=$(jq -c . | jq -r '"data-raw = " + (tojson | tojson)')
     code="" answer=""
     known || anew || { reason="the car is not signed in to it"; return 1; }
     for try in first second; do
         rc=0
-        is=$(printf 'url = "%s%s"\nrequest = "%s"\nheader = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\ndata-raw = %s\nwrite-out = "\\n%%{http_code}"\n' \
+        is=$(printf 'url = "%s%s"\nrequest = "%s"\nheader = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n%s\nwrite-out = "\\n%%{http_code}"\n' \
             "${server%/}" "$2" "$1" "$token" "$body" | curl -q -s --proto "=${server%%:*}" --noproxy 127.0.0.1,localhost,::1 --connect-timeout 10 --max-time 30 --max-filesize 1000000 -K - 2>/dev/null) || rc=$?
         case $rc in
             0) ;;
@@ -89,6 +89,11 @@ check() {
     if ! request POST /api/devices/v2/deployments/device/deployments/next < "$OWN/provides"; then
         "$STEP" no_server "$reason"
         return
+    fi
+    # A server that has only the older way, as the client asks it then (mender-update/deployments/deployments.cpp).
+    if [ "$code" = 404 ]; then
+        of=$(jq -r '.device_provides | "artifact_name=\(.artifact_name // "" | @uri)&device_type=\(.device_type // "" | @uri)"' "$OWN/provides")
+        request GET "/api/devices/v1/deployments/device/deployments/next?$of" < /dev/null || { "$STEP" no_server "$reason"; return; }
     fi
     case "$code" in
         204) release= ;;

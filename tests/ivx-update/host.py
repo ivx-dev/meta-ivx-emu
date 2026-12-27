@@ -39,7 +39,7 @@ esac
     "mender-update": r"""#!/bin/sh
 echo "$*" >> /play/client
 case "$1" in
-show-provides) printf 'artifact_name=car-1\nrootfs-image.ivx-bundle.version=a "b" = c\\d\n' ;;
+show-provides) printf 'artifact_name=%s\nrootfs-image.ivx-bundle.version=a "b" = c\\d\n' "$(cat /play/name)" ;;
 show-artifact) cat /play/runs ;;
 check-update) [ ! -e /play/no-client ] ;;
 esac
@@ -59,15 +59,16 @@ class H(http.server.BaseHTTPRequestHandler):
     def do(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
         with open(P / "requests", "a") as f:
-            f.write(json.dumps([self.command, self.path, self.headers.get("Authorization"), json.loads(body)]) + "\n")
+            f.write(json.dumps([self.command, self.path, self.headers.get("Authorization"), json.loads(body or "null")]) + "\n")
         (P / "port").write_text(str(self.server.server_port))
         good = self.headers.get("Authorization") == "Bearer " + (P / "takes").read_text().strip()
         code, answer = (int((P / "code").read_text()), (P / "answer").read_text()) if good else (401, "{}")
+        if good and self.path.startswith("/api/devices/v2/") and (P / "older").exists(): code, answer = 404, "404 page not found"
         self.send_response(code)
         if code != 204: self.send_header("Content-Length", str(len(answer)))
         self.end_headers()
         if code != 204: self.wfile.write(answer.encode())
-    do_POST = do_PUT = do
+    do_GET = do_POST = do_PUT = do
     def log_message(self, *a): pass
 for port in (80, 41001, 41002):         # 80: who asks without a port is heard too
     threading.Thread(target=http.server.HTTPServer(("127.0.0.1", port), H).serve_forever, daemon=True).start()
@@ -100,7 +101,7 @@ class Car:
         subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", at / "play/key", "-out", at / "play/cert", "-days", "2",
                         "-subj", "/CN=played", "-addext", "subjectAltName=IP:" + ADDRESS], check=True, capture_output=True)
         (at / "mender/device_type").write_text("device_type=ivx-emu\n")
-        self.play(token=TOKEN, takes=TOKEN, server=PROXY, runs="car-1", car="PARKED", server_py=SERVER)
+        self.play(token=TOKEN, takes=TOKEN, server=PROXY, name="car-1", runs="car-1", car="PARKED", server_py=SERVER)
         self.offers("car-2")
         self.ui(True)
 
@@ -356,6 +357,24 @@ def no_path(car):
         assert car.sh("PATH=/nowhere /bin/sh /etc/mender/scripts/" + one, False).returncode not in (0, 126, 127), one
 
 
+def older_server(car):
+    """a server without the newer way answers 404: it is asked the older way, as the client does, with this car's release and kind in the address; its own 404 is no answer, and no other answer is a reason to ask twice"""
+    car.play(older="", name="a car&artifact_name=x#1")
+    (car.at / "mender/device_type").write_text("device_type=ivx emu&x\n")
+    assert car.ask("check") == "offered" and json.loads(car.file("offer"))["release"] == "car-2", car.state()
+    assert [r[0] for r in car.requests()] == ["POST", "GET"] and car.requests()[1] == ["GET", "/api/devices/v1/deployments/device/deployments/next?artifact_name=a%20car%26artifact_name%3Dx%231&device_type=ivx%20emu%26x", "Bearer " + TOKEN, None], car.requests()
+    car.offers(None)
+    assert car.ask("check") == "up_to_date"
+    car.play(code="404", answer="{}")
+    assert car.ask("check") == "no_server" and "answered with 404" in car.state()["reason"] and len(car.requests()) == 6
+    car.play(takes="eyJ.another.sig")
+    assert car.ask("check") == "no_server" and {r[0] for r in car.requests()[6:]} == {"POST"}, "not signed in"
+    (car.at / "play/older").unlink()
+    for code in ("500", "403", "400"):
+        car.play(takes=TOKEN, code=code)
+        assert car.ask("check") == "no_server" and car.requests()[-1][0] == "POST", code
+
+
 def no_server(car):
     """no way to the server, an answer that is none, a car that it does not know, a certificate that is not trusted, no sign-in"""
     assert car.ask("check", server=False) == "no_server" and car.state()["reason"] == "no way to it", car.state()
@@ -516,7 +535,7 @@ def words(car):
     assert not list((car.at / "run/ivx-update-own").iterdir()), "something is left"
 
 
-CASES = {f.__name__: f for f in (offered, up_to_date, no_agreement, agreed, expired, long_download, another, not_offered, nothing_there, other_module, broken_off, driving, busy, left_behind, refusal_shows, first_bundle, no_path, no_server, plain, own_proxy, signs_in, no_client, strange,
+CASES = {f.__name__: f for f in (offered, up_to_date, no_agreement, agreed, expired, long_download, another, not_offered, nothing_there, other_module, broken_off, driving, busy, left_behind, refusal_shows, first_bundle, no_path, older_server, no_server, plain, own_proxy, signs_in, no_client, strange,
                                  not_roots, links, nothing_told, inventory, ucm_told, words)}
 
 # Each rule taken away: (the file, what is replaced, by what, the case that must see it)
@@ -562,6 +581,10 @@ CONTROLS = [
     (ASK, "35 | 51 | 58 | 59 | 60 | 77)", "35)", "no_server"),
     (ASK, '-x -E "https://', '-x -E "https?://', "plain"),
     (ASK, "|$OF_THE_CAR", "", "own_proxy"),
+    (ASK, '    if [ "$code" = 404 ]; then', "    if false; then", "older_server"),
+    (ASK, '(.device_type // "" | @uri)', '(.device_type // "")', "older_server"),
+    (ASK, '(.artifact_name // "" | @uri)', '(.artifact_name // "")', "older_server"),
+    (ASK, '    if [ "$code" = 404 ]; then', '    if [ "$code" != 200 ] && [ "$code" != 204 ]; then', "older_server"),
     (ASK, "OF_THE_CAR='http://(127[.]0[.]0[.]1|localhost|", "OF_THE_CAR='http://([^/]*|", "plain"),
     (ASK, ":[1-9][0-9]{0,4}/?'", "(:[1-9][0-9]{0,4})?/?'", "plain"),
     (ASK, ":[1-9][0-9]{0,4}/?'", ":[1-9][0-9]{0,4}.*'", "plain"),
