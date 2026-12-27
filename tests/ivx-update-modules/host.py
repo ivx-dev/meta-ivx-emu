@@ -460,7 +460,7 @@ class Car:
                             "--bind", f"{a}/libexec", "/usr/libexec", "--bind", f"{a}/share-ivx", "/usr/share/ivx", "--bind", f"{a}/sound", "/usr/share/wireplumber", "--bind", f"{a}/theia", "/usr/lib/theia",
                             "--bind", f"{a}/system", "/usr/lib/systemd/system", "--bind", f"{a}/var", "/var", "--bind", f"{a}/etc", "/etc/ivx", "--ro-bind", f"{a}/kuksa", "/etc/kuksa-val", "--ro-bind", f"{a}/group", "/etc/group", "--ro-bind", str(self.shop.out), "/shop",
                             "--ro-bind", f"{a}/bin", "/car", "--ro-bind", ARTIFACT, "/tool/mender-artifact", "--ro-bind", f"{a}/trust", "/security-zone/trust/release", "--ro-bind", str(FILES), "/files", "--clearenv", "--setenv", "PATH", "/car:/tool:/usr/bin:/usr/sbin", "--setenv", "HOME", "/var/root",
-                            "--setenv", "IVX_BUNDLE_WAIT_S", str(getattr(self, "wait", 2)), "--setenv", "IVX_BUNDLE_STABLE_S", "0", "--setenv", "IVX_BUNDLE_PARKED_S", "3", "sh", "-c", command],
+                            "--setenv", "IVX_BUNDLE_WAIT_S", str(getattr(self, "wait", 2)), "--setenv", "IVX_BUNDLE_STABLE_S", "0", "--setenv", "IVX_BUNDLE_PARKED_S", "3", "--setenv", "IVX_BUNDLE_TELL_S", "1", "sh", "-c", command],
                            capture_output=True, text=True, timeout=60)
         self.said += f"$ {command}\n{r.stdout}{''.join(x + chr(10) for x in r.stderr.splitlines() if 'Alien' not in x and 'you know what' not in x)}-> {r.returncode}\n"
         return r
@@ -1502,6 +1502,24 @@ def plugin_no_way_back(car):
     assert "chess" not in car.has() and car.state() == ONE
 
 
+def tells_waiting(car):
+    """while it waits for the car to be parked it says so, again and again, and no more when it goes on"""
+    at = heard(car)
+    (car.at / "var/play/car").write_text("DRIVING\n")
+    assert not car.mender("2")
+    said, waits = at.read_text().splitlines(), "installing|waiting for the car to be parked|"
+    assert said[0] == "installing|" and said.count(waits) >= 2 and next(s for s in said[1:] if s != waits) == "failed|not now: the car was not parked|", said
+    at.unlink()
+    (car.at / "var/play/asked").unlink()
+    (car.at / "var/play/car").write_text("later\n")
+    assert car.mender("2")
+    said = at.read_text().splitlines()
+    assert said[:4] == ["installing|", waits, "installing|", "done|||"], said
+    at.unlink()
+    (car.at / "var/play/car").write_text("PARKED\n")
+    assert car.mender("more") and waits not in at.read_text()
+
+
 def tells(car):
     """each state of Mender's is told to the person who started it, with the first reason; the marketplace's ways are not"""
     at = heard(car)
@@ -1525,7 +1543,7 @@ def tells(car):
     assert car.said.rstrip().endswith("-> 0"), "the agreement is left"
 
 
-CASES = {f.__name__: f for f in (tells, listing, listing_refused, plugin_alone, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (tells, tells_waiting, listing, listing_refused, plugin_alone, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -1534,6 +1552,9 @@ CASES |= {"nothing_cut_" + p.replace("-", "_"): nothing_cut(p) for p in ("ivx-sy
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
+    ('tell installing "waiting', ': "waiting', "tells_waiting"),
+    ("next=$(($(date +%s) + TELL))", "next=$end", "tells_waiting"),
+    ('[ "$next" = 0 ] || tell installing', "true", "tells_waiting"),
     ('[ -n "${trying:-}" ] || tell failed', "tell failed", "person_not_kept"),
     ('[ -n "${trying:-}" ] || tell failed', "true || tell failed", "tells"),
     ('tell done "" "$(cat', ': "$(cat', "tells"),

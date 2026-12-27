@@ -85,6 +85,7 @@ AGAIN=3                              # a unit that systemd had to start again so
 STABLE="${IVX_BUNDLE_STABLE_S:-10}"  # and then stays
 APART="${IVX_BUNDLE_APART_S:-2}"         # between the new start of one group of Theia's tree and the next
 
+TELL="${IVX_BUNDLE_TELL_S:-600}"        # how often it says meanwhile that it waits: UCM and ivx-update/ask believe no update that is silent for 3 h
 PARKED="${IVX_BUNDLE_PARKED_S:-10800}"  # how long it waits for the car to be parked; Mender ends a module after 4 h
 
 say() { echo "ivx-bundle: $*"; }
@@ -511,11 +512,14 @@ put_back() {
 # Until the car is known to be parked. Ready, driving, no answer: not now.
 parked() {
     end=$(($(date +%s) + PARKED))
+    next=0                                      # when to say again that it waits
     # In a car with nothing no program knows the vehicle, so none says that it is parked; State Management runs then and says no more.
     until theia-state --is PARKED >/dev/null 2>&1 || { [ "$(in_state current)" = nothing ] && theia-state --is RUNNING >/dev/null 2>&1; }; do
         [ "$(date +%s)" -lt "$end" ] || return 1
+        if [ "$(date +%s)" -ge "$next" ]; then tell installing "waiting for the car to be parked"; next=$(($(date +%s) + TELL)); fi
         sleep 5
     done
+    [ "$next" = 0 ] || tell installing          # it waits no more
 }
 
 # Whether the packages $2 (files of bundle $1) can come and the packages $3 go: what stands against it. Tried on copies of rpm's database.
