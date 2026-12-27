@@ -19,6 +19,8 @@ IMAGE_INSTALL:append = " ivx-zone"
 # The Mender client polls fast in development.
 MENDER_UPDATE_POLL_INTERVAL_SECONDS = "60"
 MENDER_INVENTORY_POLL_INTERVAL_SECONDS = "300"
+# The users of plugins that are units of their own are in the base, whichever of the plugins a bundle brings.
+IMAGE_INSTALL:append = " ivx-service-users"
 # AGL assigns system users static ids: theia (the supervisor's account) is 910.
 USERADD_UID_TABLES:append = " files/ivx-passwd"
 USERADD_GID_TABLES:append = " files/ivx-group"

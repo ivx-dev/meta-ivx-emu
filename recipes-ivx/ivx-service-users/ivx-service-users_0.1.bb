@@ -1,0 +1,19 @@
+SUMMARY = "The users and groups of plugins that are systemd units of their own"
+DESCRIPTION = "The phone and Android Auto run as users of their own, for D-Bus and the kernel tell who may by the user. Their \
+packages come with a bundle, one without the other; the users are the base's, for a unit that names a group which is not there does not \
+start, and the phone's unit names Android Auto's group (its hand-over socket). They have no login and own nothing until those packages come. \
+A package that needs them asks for this one: into a base without it such a bundle does not go."
+LICENSE = "Apache-2.0"
+LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
+
+# The name is not ivx-plugin-... nor ivx-...-system: those are the application's, and an empty base (IVX_BARE) is made without them.
+inherit useradd
+# Static ids in files/ivx-passwd and files/ivx-group.
+USERADD_PACKAGES = "${PN}"
+GROUPADD_PARAM:${PN} = "--system ivx-phone; --system ivx-android-auto"
+USERADD_PARAM:${PN} = "--system --gid ivx-phone --no-create-home --home-dir /nonexistent --shell /sbin/nologin ivx-phone; \
+                       --system --gid ivx-android-auto --no-create-home --home-dir /nonexistent --shell /sbin/nologin ivx-android-auto"
+S = "${UNPACKDIR}"
+do_configure[noexec] = "1"
+do_compile[noexec] = "1"
+ALLOW_EMPTY:${PN} = "1"
