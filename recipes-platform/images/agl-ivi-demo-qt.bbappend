@@ -94,6 +94,7 @@ ivx_bare() {
             ${systemd_system_unitdir}/*.*) find ${IMAGE_ROOTFS}${sysconfdir}/systemd/system -name $(basename $f) -type l -delete ;;
         esac
     done
+    out=$(python3 ${IVX_PLUGIN_USERS} ${IMAGE_ROOTFS} --remove 2>&1) || bbfatal "the plugins' users: $out"       # the car makes them with the bundle
     out=$($rpm -U --test --ignoresize --ignorearch $first/*.rpm 2>&1) || bbfatal "the first bundle does not go into the bare image: $out"
     bbnote "taken out: $(echo $(cat ${T}/bare-set))"
 }
