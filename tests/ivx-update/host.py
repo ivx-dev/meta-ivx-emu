@@ -22,6 +22,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 FILES = HERE.parents[1] / "recipes-mender/ivx-update-modules/files"
 SCRIPTS = ("Sync_Enter_05_ivx_consent", "Sync_Enter_10_parked", "Download_Leave_50_ivx_same", "Download_Error_50_ivx_failed", "Idle_Enter_50_ivx_over")
 TEXTS = {n: (FILES / n).read_text() for n in ("ivx-update-ask", "ivx-update-step", "ivx-update-first.timer", "ivx-update-first.service", *SCRIPTS)}
+PROXY = "http://127.0.0.1:41001"        # what the real mender-auth gives for its server: its own proxy (another port with each token)
 ADDRESS, TOKEN, LINK = "192.0.2.1", "eyJ.first-token.sig", "https://192.0.2.1/link/artifact?signature=SECRET"
 
 # What the car has beside ours. /play holds how each does.
@@ -32,7 +33,7 @@ echo "$w" >> /play/bus
 [ ! -e /play/no-authd ] || exit 1
 case "$w" in
 GetJwtToken) printf '{"type":"ss","data":["%s","%s"]}\n' "$(cat /play/token)" "$(cat /play/server)" ;;
-FetchJwtToken) [ ! -e /play/token.next ] || mv /play/token.next /play/token; echo '{"type":"b","data":[true]}' ;;
+FetchJwtToken) for f in token server; do [ ! -e /play/$f.next ] || mv /play/$f.next /play/$f; done; echo '{"type":"b","data":[true]}' ;;
 esac
 """,
     "mender-update": r"""#!/bin/sh
@@ -52,13 +53,14 @@ esac
     "stat": '#!/bin/sh\nfor f in "$@"; do :; done\nif grep -q -x "$f" /play/theias 2>/dev/null; then echo 910; else exec /usr/bin/stat "$@"; fi\n',
 }
 SERVER = r"""
-import http.server, json, pathlib, ssl
+import http.server, json, pathlib, ssl, threading
 P = pathlib.Path("/play")
 class H(http.server.BaseHTTPRequestHandler):
     def do(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
         with open(P / "requests", "a") as f:
             f.write(json.dumps([self.command, self.path, self.headers.get("Authorization"), json.loads(body)]) + "\n")
+        (P / "port").write_text(str(self.server.server_port))
         good = self.headers.get("Authorization") == "Bearer " + (P / "takes").read_text().strip()
         code, answer = (int((P / "code").read_text()), (P / "answer").read_text()) if good else (401, "{}")
         self.send_response(code)
@@ -67,6 +69,8 @@ class H(http.server.BaseHTTPRequestHandler):
         if code != 204: self.wfile.write(answer.encode())
     do_POST = do_PUT = do
     def log_message(self, *a): pass
+for port in (80, 41001, 41002):         # 80: who asks without a port is heard too
+    threading.Thread(target=http.server.HTTPServer(("127.0.0.1", port), H).serve_forever, daemon=True).start()
 s = http.server.HTTPServer(("192.0.2.1", 443), H)
 c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain("/play/cert", "/play/key")
 s.socket = c.wrap_socket(s.socket, server_side=True)
@@ -96,7 +100,7 @@ class Car:
         subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", at / "play/key", "-out", at / "play/cert", "-days", "2",
                         "-subj", "/CN=played", "-addext", "subjectAltName=IP:" + ADDRESS], check=True, capture_output=True)
         (at / "mender/device_type").write_text("device_type=ivx-emu\n")
-        self.play(token=TOKEN, takes=TOKEN, server=f"https://{ADDRESS}", runs="car-1", car="PARKED", server_py=SERVER)
+        self.play(token=TOKEN, takes=TOKEN, server=PROXY, runs="car-1", car="PARKED", server_py=SERVER)
         self.offers("car-2")
         self.ui(True)
 
@@ -115,7 +119,7 @@ class Car:
 
     def sh(self, command, server=True):
         a = self.at
-        start = f"ip addr add {ADDRESS}/32 dev lo; rm -f /play/up; python3 -I /play/server.py & n=0; until [ -e /play/up ] || [ $n -gt 400 ]; do /usr/bin/sleep 0.02; n=$((n+1)); done; " if server else ""
+        start = f"ip link set lo up; ip addr add {ADDRESS}/32 dev lo; rm -f /play/up; python3 -I /play/server.py & n=0; until [ -e /play/up ] || [ $n -gt 400 ]; do /usr/bin/sleep 0.02; n=$((n+1)); done; " if server else ""
         r = subprocess.run(["bwrap", "--unshare-all", "--die-with-parent", "--uid", "0", "--gid", "0", "--cap-add", "ALL", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", f"{a}/var", "/var", *(w for d in ("sbin", "lib", "lib64") for w in ("--ro-bind", f"/usr/{d}", f"/usr/{d}")), "--ro-bind", "/usr/bin", "/host", "--ro-bind", USR_BIN, "/usr/bin", "--ro-bind", "/etc/alternatives", "/etc/alternatives",
                             "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/sbin", "/sbin", "--bind", f"{a}/inventory", "/usr/share/mender/inventory",
                             "--bind", f"{a}/libexec", "/usr/libexec/ivx-update", "--bind", f"{a}/run", "/run", "--bind", f"{a}/play", "/play", "--bind", f"{a}/mender", "/var/lib/mender", "--bind", f"{a}/scripts", "/etc/mender/scripts",
@@ -359,6 +363,7 @@ def no_server(car):
         car.play(code=code, answer=answer)
         assert car.ask("check") == "no_server" and why in car.state()["reason"], car.state()
         assert car.file("offer") is None
+    car.play(server=f"https://{ADDRESS}")
     cert = (car.at / "play/cert").read_text()
     assert car.sh("CURL_CA_BUNDLE=/etc/alternatives/README; export CURL_CA_BUNDLE; echo check > /run/ivx-update/ask; /usr/libexec/ivx-update/ask").returncode == 0 and "certificate" in car.state()["reason"], car.state()
     assert cert
@@ -368,9 +373,25 @@ def no_server(car):
 
 
 def plain(car):
-    """a server's address that is not https gets no token"""
-    car.play(server=f"http://{ADDRESS}")
-    assert car.ask("check") == "no_server" and "not signed in" in car.state()["reason"] and not car.requests(), "curl alone stopped it"
+    """the token goes by TLS, or to mender-auth's proxy on this car and nowhere else: no other address gets it"""
+    for server in (f"http://{ADDRESS}", f"http://{ADDRESS}:41001", "http://127.0.0.1.example.org:41001", "http://localhost.example.org:41001", "http://me@127.0.0.1:41001", "http://127.0.0.1:41001@example.org",
+                   "http://localhost", "http://127.0.0.1", "http://127.0.0.1:", "http://127.0.0.1:0", "http://127.0.0.1:x", "http://127.0.0.1:410011", "http://127.0.0.1:41001/there", "http://127x0x0x1:41001",
+                   "http://127.0.0.2:41001", "ftp://127.0.0.1:41001", "HTTP://127.0.0.1:41001", "x http://127.0.0.1:41001", "file:///play/answer", ""):
+        car.play(server=server)
+        assert car.ask("check") == "no_server" and "not signed in" in car.state()["reason"] and not car.requests(), server
+
+
+def own_proxy(car):
+    """mender-auth's own proxy is its server, by each of its names; with a new token it has another port; and the server itself by TLS"""
+    for n, server in enumerate((PROXY, PROXY + "/", "http://localhost:41001", f"https://{ADDRESS}"), 1):
+        car.play(server=server)
+        assert car.ask("check") == "offered" and len(car.requests()) == n and car.requests()[-1][2] == "Bearer " + TOKEN, (server, car.state())
+        assert car.sh("/usr/libexec/ivx-update/ask inventory").returncode == 0, server
+        (car.at / "play/requests").write_text("".join(json.dumps(r) + "\n" for r in car.requests()[:n]))
+    pattern = re.search(r"OF_THE_CAR='(.*)'", car.texts["ivx-update-ask"])[1]
+    assert subprocess.run(["grep", "-x", "-E", pattern], input="http://[::1]:41001\nhttp://x:41001\n", capture_output=True, text=True).stdout == "http://[::1]:41001\n"
+    car.play(server=PROXY, takes="eyJ.second.sig", token_next="eyJ.second.sig", server_next="http://127.0.0.1:41002")
+    assert car.ask("check") == "offered" and (car.at / "play/port").read_text() == "41002", car.state()
 
 
 def signs_in(car):
@@ -444,7 +465,7 @@ def nothing_told(car):
     texts |= {"the arguments": "\n".join(car.told("arguments")), "the messages": car.said}
     assert len(car.told("arguments")) > 10 and any("state" in t for t in texts)
     for where, text in texts.items():
-        for what in (TOKEN, "first-token", "SECRET", ADDRESS, "/link/"):
+        for what in (TOKEN, "first-token", "SECRET", ADDRESS, "/link/", "127.0.0.1:41001"):
             assert what not in text, f"{what} in {where}"
 
 
@@ -495,7 +516,7 @@ def words(car):
     assert not list((car.at / "run/ivx-update-own").iterdir()), "something is left"
 
 
-CASES = {f.__name__: f for f in (offered, up_to_date, no_agreement, agreed, expired, long_download, another, not_offered, nothing_there, other_module, broken_off, driving, busy, left_behind, refusal_shows, first_bundle, no_path, no_server, plain, signs_in, no_client, strange,
+CASES = {f.__name__: f for f in (offered, up_to_date, no_agreement, agreed, expired, long_download, another, not_offered, nothing_there, other_module, broken_off, driving, busy, left_behind, refusal_shows, first_bundle, no_path, no_server, plain, own_proxy, signs_in, no_client, strange,
                                  not_roots, links, nothing_told, inventory, ucm_told, words)}
 
 # Each rule taken away: (the file, what is replaced, by what, the case that must see it)
@@ -539,7 +560,14 @@ CONTROLS = [
     (ASK, "| put offer", "| cat > /dev/null", "offered"),
     (ASK, 'printf %s "$release" | grep -q -x -E "$NAME" ||', "true ||", "no_server"),
     (ASK, "35 | 51 | 58 | 59 | 60 | 77)", "35)", "no_server"),
-    (ASK, "-x -E 'https://", "-x -E 'https?://", "plain"),
+    (ASK, '-x -E "https://', '-x -E "https?://', "plain"),
+    (ASK, "|$OF_THE_CAR", "", "own_proxy"),
+    (ASK, "OF_THE_CAR='http://(127[.]0[.]0[.]1|localhost|", "OF_THE_CAR='http://([^/]*|", "plain"),
+    (ASK, ":[1-9][0-9]{0,4}/?'", "(:[1-9][0-9]{0,4})?/?'", "plain"),
+    (ASK, ":[1-9][0-9]{0,4}/?'", ":[1-9][0-9]{0,4}.*'", "plain"),
+    (ASK, "127[.]0[.]0[.]1", "127.0.0.1", "plain"),
+    (ASK, "http://(127", "http://.*(127", "plain"),
+    (ASK, '--proto "=${server%%:*}"', "--proto =https", "own_proxy"),
     (ASK, '[ "$code" = 401 ] && [ $try = first ] || break', "break", "signs_in"),
     (ASK, "known || anew ||", "known ||", "signs_in"),
     (ASK, 'rm -f "$AT/go"; "$STEP" failed', '"$STEP" failed', "no_client"),

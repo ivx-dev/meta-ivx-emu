@@ -25,11 +25,13 @@ roots() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %u "$1")" = 0 ]; }
 put() { cat > "$OWN/$1" && mv -T -f "$OWN/$1" "$AT/$1"; }
 
 auth() { busctl --system --json=short call io.mender.AuthenticationManager /io/mender/AuthenticationManager io.mender.Authentication1 "$1" 2>/dev/null; }
-# Sets token and server; not 0: the client has none.
+# Sets token and server; not 0: the client has none. The server is mender-auth's own proxy on this car, http://127.0.0.1:PORT, another port with
+# each token: it goes on to the update server by TLS (client 5.2.1, mender-auth/ipc/server.cpp). Only if that cannot start, the server itself.
+OF_THE_CAR='http://(127[.]0[.]0[.]1|localhost|\[::1\]):[1-9][0-9]{0,4}/?'
 known() {
     is=$(auth GetJwtToken) || return 1
     token=$(printf %s "$is" | jq -r '.data[0] // ""' 2>/dev/null) && server=$(printf %s "$is" | jq -r '.data[1] // ""' 2>/dev/null) || return 1
-    printf %s "$token" | grep -q -x -E '[A-Za-z0-9._=-]+' && printf %s "$server" | grep -q -x -E 'https://[]A-Za-z0-9.:/_[-]+'
+    printf %s "$token" | grep -q -x -E '[A-Za-z0-9._=-]+' && printf %s "$server" | grep -q -x -E "https://[]A-Za-z0-9.:/_[-]+|$OF_THE_CAR"
 }
 # A new token: nobody else asks for one while the client's daemon does not go to its server.
 anew() {
@@ -50,7 +52,7 @@ request() {
     for try in first second; do
         rc=0
         is=$(printf 'url = "%s%s"\nrequest = "%s"\nheader = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\ndata-raw = %s\nwrite-out = "\\n%%{http_code}"\n' \
-            "${server%/}" "$2" "$1" "$token" "$body" | curl -q -s --proto =https --connect-timeout 10 --max-time 30 --max-filesize 1000000 -K - 2>/dev/null) || rc=$?
+            "${server%/}" "$2" "$1" "$token" "$body" | curl -q -s --proto "=${server%%:*}" --noproxy 127.0.0.1,localhost,::1 --connect-timeout 10 --max-time 30 --max-filesize 1000000 -K - 2>/dev/null) || rc=$?
         case $rc in
             0) ;;
             35 | 51 | 58 | 59 | 60 | 77) reason="it does not show a certificate that this car trusts"; return 1 ;;
