@@ -162,8 +162,15 @@ parts() {
 }
 
 # The payload in $1 as a whole bundle in $AT/.new: what it does not bring is the car's own, of the bundle that runs.
+# A package that it brings and the car's own bundle has too, the same, is not kept twice.
 gather() {
-    rm -rf "$AT/.new" && mkdir "$AT/.new" && cp -r "$1/." "$AT/.new/" || return 1
+    rm -rf "$AT/.new" && mkdir "$AT/.new" && cp "$1/bundle" "$AT/.new/" || return 1
+    other="$AT/$now/bundle"; [ -f "$other" ] || other=/dev/null
+    { awk '$1 != "package" && $1 != "config" { next } FILENAME == ARGV[1] { has[$2 " " $4] = $5; next } ($2 " " $4) in has { print "same", has[$2 " " $4], $5 }' "$other" "$1/bundle"
+      (cd "$1" && ls -A) | sed '/^bundle$/d; s/^/file /'; } | while read -r what file as; do
+        if [ "$what" = same ]; then [ ! -e "$1/$as" ] || ln "$AT/$now/$file" "$AT/.new/$as" 2>/dev/null || true
+        else [ -e "$AT/.new/$file" ] || cp -r "$1/$file" "$AT/.new/$file" || exit 1; fi
+    done || return 1
     [ -n "$(field "$1" from)" ] || return 0
     list_of "$1" | sed -n 's/^package //p' | while read -r package _ sum file; do
         [ ! -e "$AT/.new/$file" ] || continue
@@ -358,12 +365,27 @@ anew() {
             !lines { if ($1 == "=") lines = 1; else if ($1 == "laid") laid[$2]; else if ($1 == "package" && $5 in laid) { now[$2]; its[$2] } else if ($1 == "needs" && $3 in now) its[$2]; next }
             $1 in its'
 }
-# Who else starts anew for that one plugin, in bundle $1 after $2. The System UI: it reads once, as it starts, which plugins there are, and
-# has their views in itself. The audio service, which reads them once too: only if there is sound in what the plugin says of itself, and
-# that is, but for its version, not what it was. Nina reads a plugin anew when it comes to her, and runs on.
+# IVI Core's own door for one plugin while the System UI runs on (ivx-docs, IVX-HMI-LIVE). One from before has none, and starts anew instead;
+# so does one that did not do on the way back what it was told ($ui_anew). $there: IVI Core has that plugin, if only as a refused one.
+LIVE=/usr/libexec/ivx/ivx-plugins
+live() { [ -n "${only:-}" ] && [ -z "${ui_anew:-}" ] && [ -x "$LIVE" ] && systemctl is-active -q ivx-system-ui.service; }
+# Before the files of the plugin go, if bundle $1, which comes, is without it.
+lets_go() {
+    [ -n "$there" ] && live && [ -z "$(of_plugin "$1" "$only")" ] || return 0
+    "$LIVE" remove "$only" && there=
+}
+# When its process runs, if bundle $1 has it.
+takes() {
+    live && [ -n "$(of_plugin "$1" "$only")" ] || return 0
+    if [ -n "$there" ]; then "$LIVE" replace "$only"; else there=1; "$LIVE" add "$only"; fi
+}
+
+# Who else starts anew for that one plugin, in bundle $1 after $2. The System UI, where it has no such door: it reads once, as it starts, which
+# plugins there are. The audio service, which reads them once too: only if there is sound in what the plugin says of itself, and that is,
+# but for its version, not what it was. Nina reads a plugin anew when it comes to her, and runs on.
 readers() {
     [ -n "${only:-}" ] || return 0
-    echo ivx-system-ui.service
+    live || echo ivx-system-ui.service
     said_then=$(yaml_of "$2" "$only" | grep -v '^version:') || true
     said_now=$(yaml_of "$1" "$only" | grep -v '^version:') || true
     [ "$said_then" = "$said_now" ] || ! printf '%s\n' "$said_then" "$said_now" | grep -q audio || echo ivx-audiod.service
@@ -488,10 +510,14 @@ runs() {
         sleep 1
     done
     say "it took: units started $((restarted - since)) s, Theia's groups $((checked - restarted)) s, until all ran $(($(date +%s) - checked)) s"
+    ui=; ! live || ui=ivx-system-ui.service      # it runs on, and has the plugin's view in itself from here on
     if [ -z "$bad" ]; then
-        was=$(pids $list)
+        was=$(pids $list $ui)
+        takes "$1" || bad=" $only (the System UI does not take it)"
+    fi
+    if [ -z "$bad" ]; then
         sleep "$STABLE"
-        [ "$was" = "$(pids $list)" ] || bad="$bad (a-unit-started-again:$list)"
+        [ "$was" = "$(pids $list $ui)" ] || bad="$bad (a-unit-started-again:$list $ui)"
     fi
     [ -n "$bad" ] || configured "$1" || bad="$bad its-configuration"
     [ -z "$bad" ] || { say "does not run:$bad" >&2; return 1; }
@@ -600,8 +626,11 @@ back() {
 
 # There is room for what is in folder $1.
 room() {
-    unpacked=$( (cd "$1" && rpm -qp --qf '%{SIZE}\n' ./*.rpm 2>/dev/null) | awk '{ s += $1 } END { printf "%d", s / 1024 }')
-    need=$(($(du -sk "$1" | cut -f1) + unpacked + 10240))
+    # A package that the car's bundle has the same is not kept twice (`gather`), and laid again it takes the place of its own files, one
+    # after the other: the largest such package is counted once. Any other needs its place before the former one's files go.
+    need=$( (cd "$1" && { differ . "$AT/$now" | sed 's/^/new /'; du -k ./*.rpm | sed 's/^/kept /'; rpm -qp --qf 'laid %{SIZE} %{NAME}\n' ./*.rpm 2>/dev/null; list_of .; }) |
+        awk '{ sub(/[.]\//, "") } $1 == "new" { new[$2] } $1 == "kept" { kept[$3] = $2 } $1 == "laid" { laid[$3] = $2 / 1024 } $1 == "package" { file[$2] = $5 }
+             END { for (p in laid) if (file[p] in new) s += laid[p] + kept[file[p]]; else if (laid[p] > most) most = laid[p]; printf "%d", s + most + 10240 }')
     free=$(df -Pk "$AT" | awk 'NR == 2 { print $4 }')
     [ "$free" -gt "$need" ] || no "refused: $free KiB are free, $need are wanted"
 }
@@ -872,14 +901,17 @@ change() {
     PARKED=0                                    # a person waits for the answer: now or not at all
     parked || no "only while the car is parked"
     ran=$now made=$name before=$(in_state former)       # names that nothing below has: `lay` calls the time `now`
+    there=$(of_plugin "$AT/$ran" "$only")
     begin
     why=
-    if ! lay "$AT/$made" "$AT/$ran" "$AT/$made"; then why="could not be laid"
+    if ! lets_go "$AT/$made"; then why="is not let go by the System UI"
+    elif ! lay "$AT/$made" "$AT/$ran" "$AT/$made"; then why="could not be laid"
     elif ! runs "$AT/$made" "$AT/$ran"; then why="does not run"; fi
     if [ -n "$why" ]; then
+        lets_go "$AT/$ran" || ui_anew=1
         back "$ran" "$made" || no "$1 $why, and the way back failed: a person is needed"
         [ "${before:--}" = - ] || write state "current $ran\nformer $before\n"        # that way back is as good as it was
-        runs "$AT/$ran" "$AT/$made" || no "$1 $why, and $ran does not run again: a person is needed"
+        runs "$AT/$ran" "$AT/$made" || { live && ui_anew=1 && runs "$AT/$ran" "$AT/$made"; } || no "$1 $why, and $ran does not run again: a person is needed"
         clean
         no "$1 $why: the car is as it was"
     fi

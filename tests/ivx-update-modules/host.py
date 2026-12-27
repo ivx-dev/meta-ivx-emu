@@ -86,6 +86,18 @@ for f in "$@"; do while read -r kind folder more; do [ "$kind" != d ] || mkdir -
 if [ -e /var/play/cut-folders ]; then rm /var/play/cut-folders; kill -9 -1; fi
 """
 PLAYED["udevadm"] = '#!/bin/sh\necho "udev $1" >> /var/play/begun\n'
+PLAYED["df"] = '#!/bin/sh\n[ ! -e /var/play/free ] || { printf "x\\nx x x %s\\n" $(cat /var/play/free); exit; }\nexec /usr/bin/df "$@"\n'
+# IVI Core's door, as ivi-core/Registry.cpp has it: what it has it does not add, what it has not it neither exchanges nor lets go. A refused
+# one it has too. live-refuses: how often it says no; live-ends: the System UI ends just after.
+LIVE = """#!/bin/sh
+P=/var/play
+echo "$* $([ -e /usr/share/ivx/plugins/$2/plugin.yaml ] && echo lies || echo gone)" >> $P/live
+if grep -q -x "$2" $P/core; then [ "$1" != add ]; else [ "$1" = add ]; fi || { echo "ivx-plugins: $*: not so" >&2; echo "wrong $*" >> $P/live; exit 1; }
+[ "$1" != add ] || echo "$2" >> $P/core
+[ "$1" != remove ] || sed -i "/^$2\$/d" $P/core
+[ ! -e $P/live-ends ] || { rm $P/live-ends; echo $(($(cat $P/ivx-system-ui.service) + 1)) > $P/ivx-system-ui.service; }
+[ ! -s $P/live-refuses ] || [ "$1" = remove ] || { sed -i 1d $P/live-refuses; echo "ivx-plugins: $*: refused" >&2; exit 1; }
+"""
 PLAYED["sleep"] = "#!/bin/sh\nexec /usr/bin/sleep 0.2\n"
 ARTIFACT = os.environ.get("MENDER_ARTIFACT") or shutil.which("mender-artifact") or sys.exit("mender-artifact is not here: set MENDER_ARTIFACT")
 CUT = "if [ -e /var/play/%s ]; then rm /var/play/%s; kill -9 -1; fi"
@@ -522,7 +534,7 @@ class Car:
             short = name.removeprefix("ivx-plugin-")
             f = self.at / "libexec/ivx" / name
             assert (f if f.exists() else f.parent / short / short).read_text().split()[0] == out[name], f"{name}: rpm says {out[name]}, the disk not"
-        assert {"ivx-plugin-" + f.name if f.is_dir() else f.name for f in (self.at / "libexec/ivx").iterdir()} - {"ivx-target-apply"} == programs, "a file that no package has"
+        assert {"ivx-plugin-" + f.name if f.is_dir() else f.name for f in (self.at / "libexec/ivx").iterdir()} - {"ivx-target-apply", "ivx-plugins"} == programs, "a file that no package has"
         return {k.removeprefix("ivx-plugin-"): v for k, v in out.items() if k not in ("theia-runtime", "qtbase")}
 
     def state(self):
@@ -1403,6 +1415,61 @@ def plugin_leaves_the_rest(car):
     assert car.has() == all_of("1") | {"ivx-audiod": "1", "ivx-config-emu": "1"} and car.one("mine")[1] == "", car.said
 
 
+def with_door(car):
+    """the System UI of this car has the door: (what it was told since, how often it was started)"""
+    f = car.at / "libexec/ivx/ivx-plugins"
+    f.write_text(LIVE)
+    f.chmod(0o755)
+    (car.at / "var/play/core").write_text("radio\nnews\n")
+    said = car.at / "var/play/live"
+
+    def told():
+        out = said.read_text().splitlines() if said.exists() else []
+        said.write_text("")
+        return out
+    return told, lambda: int((car.at / "var/play/ivx-system-ui.service").read_text())
+
+
+def plugin_live(car):
+    """IVI Core takes one plugin in, exchanges it and lets it go while the System UI runs on: told after its files lie and its process runs, and before they go"""
+    told, starts = with_door(car)
+    first = starts()
+    for what, does, words in (("plugin @chess1.1.0", 0, ["add chess lies"]), ("plugin @chess1.2.0", 0, ["replace chess lies"]), ("plugin @chessbad", 1, ["replace chess lies"]),
+                              ("remove chess", 0, ["remove chess lies"]), ("plugin @chessbad", 1, []), ("plugin @radio", 0, ["replace radio lies"])):
+        assert car.one(what)[0] == does and told() == words and starts() == first, (what, words, starts(), car.said)
+    assert car.has() == all_of("1") | {"radio": "1.1.0"}, car.said
+
+
+def plugin_live_refused(car):
+    """what IVI Core does not take is not kept: the former one is there again, or none, and the System UI runs on; it is started anew only when it does not take the former one either"""
+    told, starts = with_door(car)
+    first, no = starts(), car.at / "var/play/live-refuses"
+    no.write_text("x\n")
+    code, _, said = car.one("plugin @chess1.1.0")
+    assert code == 1 and "does not run: the car is as it was" in said and car.has() == all_of("1") and told() == ["add chess lies", "remove chess lies"] and starts() == first, car.said
+    assert car.one("plugin @chess1.1.0")[0] == 0 and told() == ["add chess lies"], car.said
+    no.write_text("x\n")
+    assert car.one("plugin @chess1.2.0")[0] == 1 and car.has()["chess"] == "1.1.0" and told() == ["replace chess lies"] * 2 and starts() == first, car.said
+    no.write_text("x\nx\n")
+    assert car.one("plugin @chess1.2.0")[0] == 1 and car.has()["chess"] == "1.1.0" and told() == ["replace chess lies"] * 2 and starts() == first + 1, car.said
+    (car.at / "var/play/live-ends").write_text("")
+    assert car.one("plugin @chess1.2.0")[0] == 1 and "a-unit-started-again" in car.said and car.has()["chess"] == "1.1.0", car.said
+
+
+def little_room(car):
+    """what the car has the same is not kept twice and not counted: a disk with room for the rest takes the bundle, one without does not"""
+    free, parts = car.at / "var/play/free", car.shop.out / "bundles/heard"
+    more = sum(f.stat().st_size // 1024 + 6 for f in parts.iterdir() if f.name.startswith(("ivx-audiod", "ivx-config")))
+    free.write_text("10241\n")
+    assert not car.mender("heard") and "are wanted" in car.said and car.has() == all_of("1"), car.said
+    free.write_text(f"{10240 + more}\n")
+    car.said = ""
+    assert car.mender("heard"), car.said
+    b1, new = car.at / "var/lib/ivx/bundles/b1", car.at / "var/lib/ivx/bundles/bheard"
+    same = [f for f in new.glob("*.rpm") if (b1 / f.name).exists()]
+    assert len(same) == 4 and all(f.stat().st_ino == (b1 / f.name).stat().st_ino for f in same), sorted(new.iterdir())
+
+
 def plugin_of_bundle(car):
     """one that the bundle brought: exchanged, taken out with its rights, and back without them, which only a bundle gives"""
     assert car.one("plugin @radio")[0] == 0 and car.has() == all_of("1") | {"radio": "1.1.0"} and car.one("mine")[1] == "changed radio 1.1.0\n", car.said
@@ -1576,7 +1643,7 @@ def tells(car):
     assert car.said.rstrip().endswith("-> 0"), "the agreement is left"
 
 
-CASES = {f.__name__: f for f in (tells, tells_waiting, listing, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (tells, tells_waiting, listing, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, little_room, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -1729,7 +1796,17 @@ CONTROLS = [
     ('if [ -n "$(field "$3" from)" ] ||', "if false ||", "partial"),
     ('from)" ] || [ -n "${only:-}" ]; then', 'from)" ]; then', "plugin_leaves_the_rest"),
     ('[ -n "${only:-}" ] || { cat; return; }', "cat; return", "plugin_leaves_the_rest"),
-    ("    echo ivx-system-ui.service\n", "", "plugin_leaves_the_rest"),
+    ("    live || echo ivx-system-ui.service\n", "", "plugin_leaves_the_rest"),
+    ("    live || echo ivx-system-ui.service\n", "    echo ivx-system-ui.service\n", "plugin_live"),
+    ('"$LIVE" remove "$only" && there=', "there=", "plugin_live"),
+    ('if [ -n "$there" ]; then "$LIVE" replace', 'if true; then "$LIVE" replace', "plugin_live"),
+    ('takes "$1" || bad=', 'takes "$1" || true; false && bad=', "plugin_live_refused"),
+    ('        lets_go "$AT/$ran" || ui_anew=1\n', "", "plugin_live_refused"),
+    ('{ live && ui_anew=1 &&', "{ false &&", "plugin_live_refused"),
+    ('"$(pids $list $ui)" ]', '"$(pids $list; echo "$was" | tail -n 2)" ]', "plugin_live_refused"),
+    ('ln "$AT/$now/$file" "$AT/.new/$as"', "true", "little_room"),
+    ("if (file[p] in new) s", "if (1) s", "little_room"),
+    ('[ "$free" -gt "$need" ] ||', "true ||", "little_room"),
     ("|| echo ivx-audiod.service", "|| true", "plugin_leaves_the_rest"),
     ('[ "$said_then" = "$said_now" ] || !', "!", "plugin_leaves_the_rest"),
     ("| grep -q audio || echo", "| grep -q . || echo", "plugin_leaves_the_rest"),
@@ -1755,7 +1832,7 @@ CONTROLS = [
     ("            enabled*) ;;", "            enabled*) continue ;;", "does_not_run"),
     ('systemctl try-restart "$u" 2>/dev/null || true; continue', "continue", "when_asked"),
     ("grep -q 'home shown'", "true", "does_not_run"),
-    ('[ "$was" = "$(pids $list)" ] ||', "true ||", "does_not_run"),
+    ('[ "$was" = "$(pids $list $ui)" ] ||', "true ||", "does_not_run"),
     ('|| rpm -e --nodeps "$former_only" || return 1', "|| true", "new_plugin_back"),
     ("&& give_back &&", "&&", "kept"),
     ('write mark "$now $name\\n"', ":", "cut_nina_car_core_2"),
