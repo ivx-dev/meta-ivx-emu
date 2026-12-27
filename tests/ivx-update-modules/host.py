@@ -246,6 +246,7 @@ class Shop:
                 jobs["news" + v] = pool.submit(plugin, out, "news", v, "good", ("/etc/ivx/vehicle/news.scope", RIGHTS.replace(" ", "\n")))
             # A plugin whose process is no child of Theia's: its unit is a package beside it, which only a bundle brings.
             jobs["own"] = pool.submit(shown, out, "own", "1.0.0", tree=False)
+            jobs["audiod"] = pool.submit(package, out, "ivx-audiod", "1", "good", "", [unit("ivx-audiod")])
             jobs["asked"] = pool.submit(package, out, "ivx-asked", "1", "bad", "", [unit("ivx-asked")])
             jobs["ownunit"] = pool.submit(package, out, "ivx-own-unit", "1", "good", "ivx-plugin-own", [unit("ivx-plugin-own"), unit("ivx-plugin-own").replace(".service", ".path")])
             jobs["maps3"] = pool.submit(plugin, out, "maps", "3", "good", FOLDER)
@@ -279,6 +280,7 @@ class Shop:
         self.bundles = {}
         for v in "123456789":
             self.bundle(v, *(p + v for p in ("ui", "core", "radio", "news")))
+        self.bundle("heard", "ui1", "core1", "radio1", "news1", "audiod", "cfgemu1")
         self.bundle("falls", *(p + "10" for p in ("ui", "core", "radio", "news")))
         self.bundle("more", "ui2", "core2", "radio2", "news2", "maps2")
         self.bundle("morebad", "ui3", "core3", "radio3", "news3", "maps3")
@@ -340,6 +342,9 @@ class Shop:
                           ("/usr/share/ivx/plugins/chess/view/Card.qml", "x")) for v in ("1.1.0", "1.2.0")}
         for v, f in chess.items():
             self.artifact("chess" + v, "chess", v, f)
+        self.artifact("chessbad", "chess", "1.3.0", shown(o / "one", "chess", "1.3.0", "bad"))
+        for v, roles in (("1.0.0", "Music"), ("1.1.0", "Music"), ("1.2.0", "Music, Call")):      # one with sound
+            self.artifact("loud" + v, "loud", v, shown(o / "one", "loud", v, "good", ("/usr/share/ivx/plugins/loud/plugin.yaml", f"name: loud\nversion: {v}\naudio: {{roles: [{roles}]}}")))
         # Bundles with the person's plugin in them already, an older one and a newer; one whose News belongs to the car
         for v, f in chess.items():
             self.rpm["chess" + v] = f
@@ -427,7 +432,7 @@ class Car:
 
     def __init__(self, shop, module, at, own_bundle=True):
         self.shop, self.at, self.said = shop, at, ""
-        for d in ("libexec/ivx", "share-ivx/plugins", "sound", "theia/tree.d", "system", "var/play", "var/lib/ivx/bundles", "var/lib/ivx/plugins",
+        for d in ("libexec/ivx", "share-ivx/plugins", "sound", "theia/tree.d", "tmpfiles.d", "rules.d", "system", "var/play", "var/lib/ivx/bundles", "var/lib/ivx/plugins",
                   "var/lib/ivx-plugin-state/radio", "var/root", "bin", "etc/vehicle", "kuksa"):
             (at / d).mkdir(parents=True)
         for name, text in {**PLAYED, "ivx-bundle": module}.items():
@@ -460,7 +465,7 @@ class Car:
                             "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
                             "--symlink", "usr/sbin", "/sbin", "--ro-bind", "/etc/alternatives", "/etc/alternatives",
                             "--bind", f"{a}/libexec", "/usr/libexec", "--bind", f"{a}/share-ivx", "/usr/share/ivx", "--bind", f"{a}/sound", "/usr/share/wireplumber", "--bind", f"{a}/theia", "/usr/lib/theia",
-                            "--bind", f"{a}/system", "/usr/lib/systemd/system", "--bind", f"{a}/var", "/var", "--bind", f"{a}/etc", "/etc/ivx", "--ro-bind", f"{a}/kuksa", "/etc/kuksa-val", "--ro-bind", f"{a}/group", "/etc/group", "--ro-bind", str(self.shop.out), "/shop",
+                            "--bind", f"{a}/system", "/usr/lib/systemd/system", "--bind", f"{a}/tmpfiles.d", "/usr/lib/tmpfiles.d", "--bind", f"{a}/rules.d", "/usr/lib/udev/rules.d", "--bind", f"{a}/var", "/var", "--bind", f"{a}/etc", "/etc/ivx", "--ro-bind", f"{a}/kuksa", "/etc/kuksa-val", "--ro-bind", f"{a}/group", "/etc/group", "--ro-bind", str(self.shop.out), "/shop",
                             "--ro-bind", f"{a}/bin", "/car", "--ro-bind", ARTIFACT, "/tool/mender-artifact", "--ro-bind", f"{a}/trust", "/security-zone/trust/release", "--ro-bind", str(FILES), "/files", "--clearenv", "--setenv", "PATH", "/car:/tool:/usr/bin:/usr/sbin", "--setenv", "HOME", "/var/root",
                             "--setenv", "IVX_BUNDLE_WAIT_S", str(getattr(self, "wait", 2)), "--setenv", "IVX_BUNDLE_STABLE_S", "0", "--setenv", "IVX_BUNDLE_PARKED_S", "3", "--setenv", "IVX_BUNDLE_TELL_S", "1", "sh", "-c", command],
                            capture_output=True, text=True, timeout=60)
@@ -1098,7 +1103,8 @@ def system_part(car):
     assert car.one("remove radio")[0] == 0 and "radio" not in car.has() and car.rights() == MADE and len(there()) == 2, (car.rights(), car.said)
     assert "ivx-radio-system.service" in (car.at / "var/play/stopped").read_text().split(), "its unit runs on without the plugin"
     assert car.one("plugin @radio")[0] == 0 and car.rights() == MADE | its, (car.rights(), car.said)
-    assert car.one("remove radio")[0] == 0 and car.mender("2") and not there() and car.rights() == MADE, car.said
+    assert car.one("remove radio")[0] == 0 and car.mender("system") and "radio" not in car.has() and car.rights() == MADE and len(there()) == 2, (car.rights(), car.said)    # a bundle lays its lists of rights anew
+    assert car.mender("2") and not there() and car.rights() == MADE, car.said
 
 
 def new_domain(car):
@@ -1382,6 +1388,21 @@ def plugin_alone(car):
     assert len(base) == 1 and base[0].startswith("base b1 "), base
 
 
+def plugin_leaves_the_rest(car):
+    """a plugin that comes, is exchanged, does not run or goes: only it is laid and started anew, and the System UI, which reads the plugins as it starts; the audio service only when the plugin's sound is other than before; never Nina, the configuration or another plugin"""
+    on(car, "heard")
+    tree, now = car.at / "var/play/tree", lambda: {u: int(f.read_text()) if (f := car.at / f"var/play/{u}.service").exists() else 0 for u in ("ivx-system-ui", "ivx-audiod", "nina-car-core", "ivx-target")}
+    for what, does, sound in (("plugin @chess1.1.0", 0, 0), ("plugin @chess1.2.0", 0, 0), ("plugin @chessbad", 1, 0), ("remove chess", 0, 0), ("plugin @loud1.0.0", 0, 1),
+                              ("plugin @loud1.1.0", 0, 0), ("plugin @loud1.2.0", 0, 1), ("remove loud", 0, 1)):
+        was, files = now(), laid(car)
+        tree.write_text("")
+        assert car.one(what)[0] == does, (what, car.said)
+        assert now() == was | {"ivx-system-ui": was["ivx-system-ui"] + 1 + does, "ivx-audiod": was["ivx-audiod"] + sound}, (what, was, now())
+        assert {k: v for k, v in laid(car).items() if k not in ("chess", "loud")} == {k: v for k, v in files.items() if k not in ("chess", "loud")}, (what, "another program was laid again")
+        assert {x.split()[-1] for x in tree.read_text().splitlines() if "--check" in x} <= {"ivx-chess", "ivx-loud"}, (what, tree.read_text())
+    assert car.has() == all_of("1") | {"ivx-audiod": "1", "ivx-config-emu": "1"} and car.one("mine")[1] == "", car.said
+
+
 def plugin_of_bundle(car):
     """one that the bundle brought: exchanged, taken out with its rights, and back without them, which only a bundle gives"""
     assert car.one("plugin @radio")[0] == 0 and car.has() == all_of("1") | {"radio": "1.1.0"} and car.one("mine")[1] == "changed radio 1.1.0\n", car.said
@@ -1555,7 +1576,7 @@ def tells(car):
     assert car.said.rstrip().endswith("-> 0"), "the agreement is left"
 
 
-CASES = {f.__name__: f for f in (tells, tells_waiting, listing, listing_refused, plugin_alone, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (tells, tells_waiting, listing, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -1634,7 +1655,7 @@ CONTROLS = [
     ('whole "$AT/.new" || no "refused: the plugin', 'true || no "refused: the plugin', "plugin_refused"),
     ('[ "$(whose "$AT/.new" "$p")" = "$plugin" ] ||', "true ||", "plugin_refused"),
     ('[ "$(version_of "$AT/.new" "$plugin")" = "$version" ] ||', "true ||", "plugin_refused"),
-    ('NEW="$AT/.new"\n    fits\n    PARKED', 'NEW="$AT/.new"\n    some=$(parts "$NEW" "$AT/$now" "$NEW")\n    PARKED', "plugin_refused"),
+    ('    fits\n    PARKED', '    some=$(parts "$NEW" "$AT/$now" "$NEW")\n    PARKED', "plugin_refused"),
     ("    PARKED=0 ", "    true ", "plugin_driving"),
     ('parked || no "only', 'true || no "only', "plugin_driving"),
     ('        back "$ran" "$made" || no "$1 $why, and the way', '        true || no "$1 $why, and the way', "plugin_bad"),
@@ -1705,7 +1726,16 @@ CONTROLS = [
     ('[ "$(field "$NEW" theia)" = "$has" ] ||', "true ||", "theia"),
     ('[ "${from#* }" = "$(digest "$AT/$now")" ]', "true", "partial_elsewhere"),
     ('has=$(not_as "$AT/$now" | cut -d\' \' -f1)', "has=", "partial_elsewhere"),
-    ('if [ -n "$(field "$3" from)" ]; then', "if false; then", "partial"),
+    ('if [ -n "$(field "$3" from)" ] ||', "if false ||", "partial"),
+    ('from)" ] || [ -n "${only:-}" ]; then', 'from)" ]; then', "plugin_leaves_the_rest"),
+    ('[ -n "${only:-}" ] || { cat; return; }', "cat; return", "plugin_leaves_the_rest"),
+    ("    echo ivx-system-ui.service\n", "", "plugin_leaves_the_rest"),
+    ("|| echo ivx-audiod.service", "|| true", "plugin_leaves_the_rest"),
+    ('[ "$said_then" = "$said_now" ] || !', "!", "plugin_leaves_the_rest"),
+    ("| grep -q audio || echo", "| grep -q . || echo", "plugin_leaves_the_rest"),
+    ('[ -n "${only:-}" ] || systemctl restart ivx-target', "systemctl restart ivx-target", "plugin_leaves_the_rest"),
+    ('BEGIN { its["ivx-" only "-system"]; its["ivx-" only "-system-set"] }', "", "system_part"),
+    ('else if ($1 == "needs" && $3 in now) its[$2]; next', "; next", "plugin_with_unit"),
     ('{ differ "$1" "$2"; not_as "$1" | cut -d\' \' -f2; }', "true", "partial"),
     ('"$AT/$1" "$AT/$2" "$AT/$2"', '"$AT/$1" "$AT/$2" "$AT/$1"', "partial_bad"),
     ('grep -q -x -F -e "gone $p" "$NEW/bundle" ||', "true ||", "library_goes"),

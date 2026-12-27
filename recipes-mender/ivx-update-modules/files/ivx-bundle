@@ -155,9 +155,10 @@ not_as() {
         awk '$1 == "package" { file[$2] = $5 } $1 == "is" { is[$2 " " $3] } $1 == "should" && !(($2 " " $3) in is) { print $2, file[$2] }'
 }
 
-# What is to be laid of bundle $1 where $2 is or was begun, by the way of bundle $3: a partial one, or a whole one.
+# What is to be laid of bundle $1 where $2 is or was begun, by the way of bundle $3: a partial one, or a whole one. When a person changes
+# one plugin ($only, see `change`), only what is not there already.
 parts() {
-    if [ -n "$(field "$3" from)" ]; then { differ "$1" "$2"; not_as "$1" | cut -d' ' -f2; } | sort -u; else list_of "$1" | sed -n 's/^package .* //p'; fi
+    if [ -n "$(field "$3" from)" ] || [ -n "${only:-}" ]; then { differ "$1" "$2"; not_as "$1" | cut -d' ' -f2; } | sort -u; else list_of "$1" | sed -n 's/^package .* //p'; fi
 }
 
 # The payload in $1 as a whole bundle in $AT/.new: what it does not bring is the car's own, of the bundle that runs.
@@ -199,7 +200,7 @@ config_fits() {
 configured() {
     [ -n "$(field "$1" config)" ] || return 0
     [ -x "$APPLY" ] || { say "there is no applier for its configuration" >&2; return 1; }
-    systemctl restart ivx-target.service 2>/dev/null || true
+    [ -n "${only:-}" ] || systemctl restart ivx-target.service 2>/dev/null || true        # one plugin is no configuration
     "$APPLY" --check
 }
 
@@ -343,9 +344,30 @@ live_files() {
     { for p in $(names "$1"); do ! of_system "$p" || [ -n "$(whose "$1" "$p")" ] || echo "- $p"; done; files_in "$1"; } |
         awk '$1 == "-" { off[$2]; next } !($1 in off)'
 }
-units() { live_files "$1" | sed -n 's,^.*/systemd/system/\([^/@]*[.]service\)$,\1,p' | sort -u; }
+units() { live_files "$1" | anew "$1" | sed -n 's,^.*/systemd/system/\([^/@]*[.]service\)$,\1,p' | sort -u; }
 all_units() { live_files "$1" | sed -n 's,^.*/systemd/system/\([^/@]*[.]\(service\|path\|socket\|timer\)\)$,\1,p' | sort -u; }
-groups() { (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^/usr/lib/theia/tree[.]d/\([^/]*\)[.]json$,\1,p' | sort -u; }
+groups() { files_in "$1" | anew "$1" | sed -n 's,^[^ ]* /usr/lib/theia/tree[.]d/\([^/]*\)[.]json$,\1,p' | sort -u; }
+
+# Of the lines PACKAGE PATH on stdin, those of what starts anew with bundle $1: all; or, when a person changes one plugin ($only), of what
+# was laid now ($some), of what asks for one of those by its name, and of the plugin's system part, whose programs may be the plugin's.
+anew() {
+    [ -n "${only:-}" ] || { cat; return; }
+    { echo "$some" | sed 's/^/laid /'; list_of "$1"; (cd "$1" && rpm -qp --qf '[needs %{=NAME} %{REQUIRENAME}\n]' ./*.rpm 2>/dev/null </dev/null); echo =; cat; } |
+        awk -v only="$only" '
+            BEGIN { its["ivx-" only "-system"]; its["ivx-" only "-system-set"] }
+            !lines { if ($1 == "=") lines = 1; else if ($1 == "laid") laid[$2]; else if ($1 == "package" && $5 in laid) { now[$2]; its[$2] } else if ($1 == "needs" && $3 in now) its[$2]; next }
+            $1 in its'
+}
+# Who else starts anew for that one plugin, in bundle $1 after $2. The System UI: it reads once, as it starts, which plugins there are, and
+# has their views in itself. The audio service, which reads them once too: only if there is sound in what the plugin says of itself, and
+# that is, but for its version, not what it was. Nina reads a plugin anew when it comes to her, and runs on.
+readers() {
+    [ -n "${only:-}" ] || return 0
+    echo ivx-system-ui.service
+    said_then=$(yaml_of "$2" "$only" | grep -v '^version:') || true
+    said_now=$(yaml_of "$1" "$only" | grep -v '^version:') || true
+    [ "$said_then" = "$said_now" ] || ! printf '%s\n' "$said_then" "$said_now" | grep -q audio || echo ivx-audiod.service
+}
 
 # The settings that the sound server reads as it starts, as one number.
 sound() { find /etc/pipewire /etc/wireplumber /usr/share/pipewire /usr/share/wireplumber -type f -exec sha256sum {} + 2>/dev/null | sort | sha256sum; }
@@ -375,14 +397,15 @@ lay() {
     sync
 }
 
-# Starts what bundle $1 has, and says what of it does not run. What is broken is told at once; what only takes long is waited for.
+# Starts what bundle $1 has, after $2, and says what of it does not run. What is broken is told at once; what only
+# takes long is waited for. For one plugin ($only) that is the plugin and who reads it; the rest of the car runs on.
 runs() {
     systemctl daemon-reload
     if [ ! -f "$1/bundle" ]; then theia-tree reload; return; fi         # nothing: nothing to start
     # What the packages' scripts were not let do (see `lay`): the sound server reads its settings anew, if they are others now (all
     # sound breaks off with it), and what waits for a file, a socket or a time does so.
     [ "${sound_was:-}" = "$(sound)" ] || systemctl try-restart pipewire.service || true
-    if files_in "$1" | grep -q '/udev/rules[.]d/.'; then            # the devices were there before the rules
+    if files_in "$1" | anew "$1" | grep -q '/udev/rules[.]d/.'; then            # the devices were there before the rules
         { udevadm control --reload && udevadm trigger --action=add && udevadm settle -t 20; } || true
     fi
     for u in $(all_units "$1" | grep -v '[.]service$'); do
@@ -390,7 +413,7 @@ runs() {
     done
     since=$(date +%s)
     list=
-    for u in $(units "$1"); do
+    for u in $( { units "$1"; for one in $(readers "$1" "${2:-}"); do live_files "$1" | sed -n "s,^.*/systemd/system/\($one\)\$,\1,p"; done; } | sort -u); do
         # What the car's start does not start is not demanded. The word, not the exit: that is 0 for `static` too, a unit that D-Bus or
         # another unit starts when it is needed (ivx-phone-obex). If it runs, it runs anew.
         case "$(systemctl is-enabled "$u" 2>/dev/null)" in
@@ -844,6 +867,7 @@ persons_bad() {
 # What the car composed for $1, a plugin, is laid, or the car is as it was.
 change() {
     NEW="$AT/.new"
+    only=${1%% *}                               # nothing but this one is laid and started anew, forth and back
     fits
     PARKED=0                                    # a person waits for the answer: now or not at all
     parked || no "only while the car is parked"
@@ -851,11 +875,11 @@ change() {
     begin
     why=
     if ! lay "$AT/$made" "$AT/$ran" "$AT/$made"; then why="could not be laid"
-    elif ! runs "$AT/$made"; then why="does not run"; fi
+    elif ! runs "$AT/$made" "$AT/$ran"; then why="does not run"; fi
     if [ -n "$why" ]; then
         back "$ran" "$made" || no "$1 $why, and the way back failed: a person is needed"
         [ "${before:--}" = - ] || write state "current $ran\nformer $before\n"        # that way back is as good as it was
-        runs "$AT/$ran" || no "$1 $why, and $ran does not run again: a person is needed"
+        runs "$AT/$ran" "$AT/$made" || no "$1 $why, and $ran does not run again: a person is needed"
         clean
         no "$1 $why: the car is as it was"
     fi
