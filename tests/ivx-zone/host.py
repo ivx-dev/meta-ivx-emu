@@ -727,7 +727,7 @@ exec {img.bin}/openssl "$@"
               and "ExecStart=/usr/libexec/ivx/ivx-zone theia-cert" in unit_files["ivx-zone-theia-cert.service"]
               and "RemainAfterExit=yes" in unit_files["ivx-zone-theia-cert.service"]
               and "After=ivx-zone-theia.service" in unit_files["ivx-zone-theia-cert.service"], sorted(unit_files))
-        recipe_now = (FILES.parent / "ivx-zone_0.1.bb").read_text()
+        recipe_now = (FILES.parent / "ivx-zone_0.2.bb").read_text()
         check("enrolment: the recipe installs and enables the path unit", "ivx-zone-theia-cert.path" in recipe_now
               and "ivx-zone-theia-cert.service ${D}" in recipe_now)
 
@@ -770,7 +770,7 @@ exec {img.bin}/openssl "$@"
         for f in ("mender-authd.conf", "sshd-zone.conf"):
             t = (FILES / f).read_text()
             check(f"{f}: requires the zone", "Requires=ivx-zone.service" in t and "After=ivx-zone.service" in t, t)
-        recipe = (FILES.parent / "ivx-zone_0.1.bb").read_text()
+        recipe = (FILES.parent / "ivx-zone_0.2.bb").read_text()
         tsvc = (FILES / "ivx-zone-theia.service").read_text() if (FILES / "ivx-zone-theia.service").exists() else ""
         check("theia: its unit runs 'ivx-zone theia' after the zone's first unit, which it needs, and before Theia",
               "ExecStart=/usr/libexec/ivx/ivx-zone theia" in tsvc and "Requires=ivx-zone.service" in tsvc

@@ -98,7 +98,7 @@ def main():
             f.write_text(json.dumps(tree))
             done = subprocess.run([sys.executable, script, f], capture_output=True, text=True)
             check(f"refused, nothing changed: {what}", done.returncode != 0 and json.loads(f.read_text()) == tree, done.stderr)
-        recipe = (RIG / "theia-rig_0.1.bb").read_text()
+        recipe = (RIG / "theia-rig_0.2.bb").read_text()
         check("theia-rig runs it on the installed tree, and lays no /etc/theia/pki any more",
               "python3 ${COM_ZONE_ENV} $t/config/executor.json" in recipe and "/../../scripts/com-zone-env.py" in recipe and "theia/pki" not in recipe)
         unit = (RIG / "files/theia-supervisor.service").read_text()
