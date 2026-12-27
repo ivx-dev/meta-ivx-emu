@@ -91,7 +91,7 @@ PLAYED["df"] = '#!/bin/sh\n[ ! -e /var/play/free ] || { printf "x\\nx x x %s\\n"
 # one it has too. live-refuses: how often it says no; live-ends: the System UI ends just after.
 LIVE = """#!/bin/sh
 P=/var/play
-echo "$* $([ -e /usr/share/ivx/plugins/$2/plugin.yaml ] && echo lies || echo gone)" >> $P/live
+echo "$* $([ -e /usr/share/ivx/plugins/$2/plugin.yaml ] && echo lies || echo gone) $(grep -q -e "--check ivx-$2" $P/tree 2>/dev/null && echo runs || echo before)" >> $P/live
 if grep -q -x "$2" $P/core; then [ "$1" != add ]; else [ "$1" = add ]; fi || { echo "ivx-plugins: $*: not so" >&2; echo "wrong $*" >> $P/live; exit 1; }
 [ "$1" != add ] || echo "$2" >> $P/core
 [ "$1" != remove ] || sed -i "/^$2\$/d" $P/core
@@ -1426,16 +1426,18 @@ def with_door(car):
     def told():
         out = said.read_text().splitlines() if said.exists() else []
         said.write_text("")
+        (car.at / "var/play/tree").write_text("")
         return out
     return told, lambda: int((car.at / "var/play/ivx-system-ui.service").read_text())
 
 
 def plugin_live(car):
-    """IVI Core takes one plugin in, exchanges it and lets it go while the System UI runs on: told after its files lie and its process runs, and before they go"""
+    """IVI Core takes one plugin in, exchanges it and lets it go while the System UI runs on: a new one is told before its process starts, an exchanged one when it runs, one that goes before its files do"""
     told, starts = with_door(car)
     first = starts()
-    for what, does, words in (("plugin @chess1.1.0", 0, ["add chess lies"]), ("plugin @chess1.2.0", 0, ["replace chess lies"]), ("plugin @chessbad", 1, ["replace chess lies"]),
-                              ("remove chess", 0, ["remove chess lies"]), ("plugin @chessbad", 1, []), ("plugin @radio", 0, ["replace radio lies"])):
+    for what, does, words in (("plugin @chess1.1.0", 0, ["add chess lies before"]), ("plugin @chess1.2.0", 0, ["replace chess lies runs"]), ("plugin @chessbad", 1, ["replace chess lies runs"]),
+                              ("remove chess", 0, ["remove chess lies before"]), ("plugin @chessbad", 1, ["add chess lies before", "remove chess lies runs"]),
+                              ("plugin @radio", 0, ["replace radio lies runs"])):
         assert car.one(what)[0] == does and told() == words and starts() == first, (what, words, starts(), car.said)
     assert car.has() == all_of("1") | {"radio": "1.1.0"}, car.said
 
@@ -1446,12 +1448,12 @@ def plugin_live_refused(car):
     first, no = starts(), car.at / "var/play/live-refuses"
     no.write_text("x\n")
     code, _, said = car.one("plugin @chess1.1.0")
-    assert code == 1 and "does not run: the car is as it was" in said and car.has() == all_of("1") and told() == ["add chess lies", "remove chess lies"] and starts() == first, car.said
-    assert car.one("plugin @chess1.1.0")[0] == 0 and told() == ["add chess lies"], car.said
+    assert code == 1 and "does not run: the car is as it was" in said and car.has() == all_of("1") and told() == ["add chess lies before", "remove chess lies runs"] and starts() == first, car.said
+    assert car.one("plugin @chess1.1.0")[0] == 0 and told() == ["add chess lies before"], car.said
     no.write_text("x\n")
-    assert car.one("plugin @chess1.2.0")[0] == 1 and car.has()["chess"] == "1.1.0" and told() == ["replace chess lies"] * 2 and starts() == first, car.said
+    assert car.one("plugin @chess1.2.0")[0] == 1 and car.has()["chess"] == "1.1.0" and told() == ["replace chess lies runs"] * 2 and starts() == first, car.said
     no.write_text("x\nx\n")
-    assert car.one("plugin @chess1.2.0")[0] == 1 and car.has()["chess"] == "1.1.0" and told() == ["replace chess lies"] * 2 and starts() == first + 1, car.said
+    assert car.one("plugin @chess1.2.0")[0] == 1 and car.has()["chess"] == "1.1.0" and told() == ["replace chess lies runs"] * 2 and starts() == first + 1, car.said
     (car.at / "var/play/live-ends").write_text("")
     assert car.one("plugin @chess1.2.0")[0] == 1 and "a-unit-started-again" in car.said and car.has()["chess"] == "1.1.0", car.said
 
@@ -1799,7 +1801,9 @@ CONTROLS = [
     ("    live || echo ivx-system-ui.service\n", "", "plugin_leaves_the_rest"),
     ("    live || echo ivx-system-ui.service\n", "    echo ivx-system-ui.service\n", "plugin_live"),
     ('"$LIVE" remove "$only" && there=', "there=", "plugin_live"),
-    ('if [ -n "$there" ]; then "$LIVE" replace', 'if true; then "$LIVE" replace', "plugin_live"),
+    ('    adds "$1" || bad=', "    true || bad=", "plugin_live"),
+    ('live && [ -z "$added" ] && [ -n', "live && [ -n", "plugin_live"),
+    ('adds "$1" || bad=', 'adds "$1" || true; false && bad=', "plugin_live_refused"),
     ('takes "$1" || bad=', 'takes "$1" || true; false && bad=', "plugin_live_refused"),
     ('        lets_go "$AT/$ran" || ui_anew=1\n', "", "plugin_live_refused"),
     ('{ live && ui_anew=1 &&', "{ false &&", "plugin_live_refused"),

@@ -368,16 +368,24 @@ anew() {
 # IVI Core's own door for one plugin while the System UI runs on (ivx-docs, IVX-HMI-LIVE). One from before has none, and starts anew instead;
 # so does one that did not do on the way back what it was told ($ui_anew). $there: IVI Core has that plugin, if only as a refused one.
 LIVE=/usr/libexec/ivx/ivx-plugins
+# Is the System UI there: asked of systemd, for it is a unit. When it is a child of Theia's supervisor (IVX-PLT-SUP, its last step), this
+# is asked of the tree (theia-tree), here, in `up` and in `pids`.
 live() { [ -n "${only:-}" ] && [ -z "${ui_anew:-}" ] && [ -x "$LIVE" ] && systemctl is-active -q ivx-system-ui.service; }
 # Before the files of the plugin go, if bundle $1, which comes, is without it.
 lets_go() {
     [ -n "$there" ] && live && [ -z "$(of_plugin "$1" "$only")" ] || return 0
     "$LIVE" remove "$only" && there=
 }
-# When its process runs, if bundle $1 has it.
+# If bundle $1 has it. A plugin that is new to IVI Core: before its process starts, which IVI Core then knows as soon as it says that it is
+# there. One that is exchanged: when its new process runs.
+adds() {
+    live && [ -z "$there" ] && [ -n "$(of_plugin "$1" "$only")" ] || return 0
+    there=1 added=1
+    "$LIVE" add "$only"
+}
 takes() {
-    live && [ -n "$(of_plugin "$1" "$only")" ] || return 0
-    if [ -n "$there" ]; then "$LIVE" replace "$only"; else there=1; "$LIVE" add "$only"; fi
+    live && [ -z "$added" ] && [ -n "$(of_plugin "$1" "$only")" ] || return 0
+    "$LIVE" replace "$only"
 }
 
 # Who else starts anew for that one plugin, in bundle $1 after $2. The System UI, where it has no such door: it reads once, as it starts, which
@@ -433,6 +441,11 @@ runs() {
     for u in $(all_units "$1" | grep -v '[.]service$'); do
         ! systemctl is-enabled -q "$u" 2>/dev/null || systemctl start "$u" || true
     done
+    ui= added=
+    ! live || ui=ivx-system-ui.service           # it runs on, and has the plugin's view in itself from here on
+    ui_was=$([ -z "$ui" ] || pids $ui)
+    bad=
+    adds "$1" || bad=" $only (the System UI does not take it)"
     since=$(date +%s)
     list=
     for u in $( { units "$1"; for one in $(readers "$1" "${2:-}"); do live_files "$1" | sed -n "s,^.*/systemd/system/\($one\)\$,\1,p"; done; } | sort -u); do
@@ -449,7 +462,6 @@ runs() {
     counts=
     for u in $list; do counts="$counts $u=$(again "$u")"; done  # from here on, not from the unit's life before
     restarted=$(date +%s)
-    bad=
     # The folder read again. "Does not answer" (exit 3) is a supervisor that is starting anew, as on a car with much to do: asked again
     # when it answers, until the time is up. Any other no is the folder's own.
     until=$(($(date +%s) + WAIT))
@@ -510,9 +522,8 @@ runs() {
         sleep 1
     done
     say "it took: units started $((restarted - since)) s, Theia's groups $((checked - restarted)) s, until all ran $(($(date +%s) - checked)) s"
-    ui=; ! live || ui=ivx-system-ui.service      # it runs on, and has the plugin's view in itself from here on
     if [ -z "$bad" ]; then
-        was=$(pids $list $ui)
+        was=$(pids $list; [ -z "$ui" ] || echo "$ui_was")
         takes "$1" || bad=" $only (the System UI does not take it)"
     fi
     if [ -z "$bad" ]; then
