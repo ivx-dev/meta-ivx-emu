@@ -1,0 +1,11 @@
+[Unit]
+Description=IVX: a car without its application asks the update server for it, every two minutes
+# Only while there is none: with it, a person asks (ivx-update-ask).
+ConditionPathExists=!/usr/bin/ivx-system-ui
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=2min
+
+[Install]
+WantedBy=timers.target

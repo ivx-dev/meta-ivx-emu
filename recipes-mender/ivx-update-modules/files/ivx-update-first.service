@@ -1,0 +1,12 @@
+[Unit]
+Description=IVX: a car without its application asks the update server for it
+ConditionPathExists=!/usr/bin/ivx-system-ui
+After=mender-updated.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/mender-update check-update
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+LimitCORE=0

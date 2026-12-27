@@ -19,7 +19,7 @@ import time
 HERE = pathlib.Path(__file__).resolve().parent
 FILES = HERE.parents[1] / "recipes-mender/ivx-update-modules/files"
 SCRIPTS = ("Sync_Enter_05_ivx_consent", "Sync_Enter_10_parked", "Download_Leave_50_ivx_same", "Download_Error_50_ivx_failed", "Idle_Enter_50_ivx_over")
-TEXTS = {n: (FILES / n).read_text() for n in ("ivx-update-ask", "ivx-update-step", *SCRIPTS)}
+TEXTS = {n: (FILES / n).read_text() for n in ("ivx-update-ask", "ivx-update-step", "ivx-update-first.timer", "ivx-update-first.service", *SCRIPTS)}
 ADDRESS, TOKEN, LINK = "192.0.2.1", "eyJ.first-token.sig", "https://192.0.2.1/link/artifact?signature=SECRET"
 
 # What the car has beside ours. /play holds how each does.
@@ -42,6 +42,7 @@ check-update) [ ! -e /play/no-client ] ;;
 esac
 """,
     "systemctl": '#!/bin/sh\necho "$*" >> /play/systemctl\n',
+    "ivx-system-ui": "#!/bin/sh\n",
     "theia-state": '#!/bin/sh\n[ "$(cat /play/car)" = "$2" ]\n',
     "sleep": "#!/bin/sh\nexec /usr/bin/sleep 0.02\n",
     "curl": '#!/bin/sh\necho "$*" >> /play/arguments\nexec /usr/bin/curl "$@"\n',
@@ -312,6 +313,24 @@ def refusal_shows(car):
     assert car.step() == "offered" and car.ask("check") == "installing" and "last update" in car.state()["reason"]
 
 
+def first_bundle(car):
+    """a car without the System UI: nobody can be asked, so what the station sends goes in; but only parked, and only until the screen is there"""
+    assert car.client("first-1") == "did not ask", "with the System UI a person is asked"
+    ui = car.at / "bin/ivx-system-ui"
+    ui.unlink()
+    car.play(car="DRIVING")
+    assert car.client("first-1") == "held"
+    car.play(car="PARKED")
+    assert car.client("first-1") == "installs" and car.file("go") is None and not (car.at / "run/ivx-update-own/begun").exists()
+    ui.write_text("#!/bin/sh\n")
+    ui.chmod(0o755)
+    assert car.client("first-2") == "did not ask"
+    for unit in ("ivx-update-first.timer", "ivx-update-first.service"):
+        assert "\nConditionPathExists=!/usr/bin/ivx-system-ui\n" in car.texts[unit], unit
+    recipe = (FILES.parent / "ivx-update-modules_0.1.bb").read_text()
+    assert re.search(r'^SYSTEMD_SERVICE.*ivx-update-first[.]timer', recipe, re.M) and "ExecStart=/usr/bin/mender-update check-update\n" in car.texts["ivx-update-first.service"]
+
+
 def no_server(car):
     """no way to the server, an answer that is none, a car that it does not know, a certificate that is not trusted, no sign-in"""
     assert car.ask("check", server=False) == "no_server" and car.state()["reason"] == "no way to it", car.state()
@@ -455,7 +474,7 @@ def words(car):
     assert not list((car.at / "run/ivx-update-own").iterdir()), "something is left"
 
 
-CASES = {f.__name__: f for f in (offered, up_to_date, no_agreement, agreed, expired, long_download, another, not_offered, nothing_there, other_module, broken_off, driving, busy, left_behind, refusal_shows, no_server, plain, signs_in, no_client, strange,
+CASES = {f.__name__: f for f in (offered, up_to_date, no_agreement, agreed, expired, long_download, another, not_offered, nothing_there, other_module, broken_off, driving, busy, left_behind, refusal_shows, first_bundle, no_server, plain, signs_in, no_client, strange,
                                  not_roots, links, nothing_told, inventory, ucm_told, words)}
 
 # Each rule taken away: (the file, what is replaced, by what, the case that must see it)
@@ -481,6 +500,10 @@ CONTROLS = [
     (ASK, '! roots "$AT/offer" ||', "", "not_roots"),
     (ASK, 'mv -T -f "$OWN/$1" "$AT/$1"', 'cat "$OWN/$1" > "$AT/$1"', "links"),
     (STEP, 'mv -T -f "$new" "$AT/state"', 'cat "$new" > "$AT/state"', "links"),
+    ("Sync_Enter_05_ivx_consent", "command -v ivx-system-ui > /dev/null || exit 0", "true", "first_bundle"),
+    ("Sync_Enter_05_ivx_consent", "command -v ivx-system-ui > /dev/null || exit 0", "exit 0", "first_bundle"),
+    ("Download_Leave_50_ivx_same", "command -v ivx-system-ui > /dev/null || exit 0", "true", "first_bundle"),
+    ("ivx-update-first.timer", "ConditionPathExists=!", "ConditionPathExists=", "first_bundle"),
     (ASK, "if under_way; then", "if false; then", "busy"),
     (ASK, "if left_behind; then", "if false; then", "left_behind"),
     (ASK, '-gt "$LEFT" ] || return 1', '-gt "$LEFT" ] || true', "left_behind"),
