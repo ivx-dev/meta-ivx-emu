@@ -45,7 +45,7 @@ how() { n=${1%.service}; cat /usr/libexec/ivx/$n 2>/dev/null || cat /usr/libexec
 for u in "$@"; do :; done
 case "$1" in
 daemon-reload) if [ -e $P/cut-start ]; then rm $P/cut-start; kill -9 -1; fi ;;
-is-enabled) [ "$u" != off.service ] ;;
+is-enabled) if [ "$u" = ivx-asked.service ]; then echo static; else echo enabled; fi ;;      # both exit 0, as systemd has it
 start | try-restart) echo "$*" >> $P/begun ;;
 stop) echo "$u" >> $P/stopped ;;
 restart) shift; for u in "$@"; do echo $(($(cat $P/$u 2>/dev/null || echo 0) + 1)) > $P/$u; done ;;
@@ -246,6 +246,7 @@ class Shop:
                 jobs["news" + v] = pool.submit(plugin, out, "news", v, "good", ("/etc/ivx/vehicle/news.scope", RIGHTS.replace(" ", "\n")))
             # A plugin whose process is no child of Theia's: its unit is a package beside it, which only a bundle brings.
             jobs["own"] = pool.submit(shown, out, "own", "1.0.0", tree=False)
+            jobs["asked"] = pool.submit(package, out, "ivx-asked", "1", "bad", "", [unit("ivx-asked")])
             jobs["ownunit"] = pool.submit(package, out, "ivx-own-unit", "1", "good", "ivx-plugin-own", [unit("ivx-plugin-own"), unit("ivx-plugin-own").replace(".service", ".path")])
             jobs["maps3"] = pool.submit(plugin, out, "maps", "3", "good", FOLDER)
             jobs["maps2"] = pool.submit(plugin, out, "maps", "2", "good", FOLDER, *WAITS)
@@ -302,6 +303,7 @@ class Shop:
         self.bundle("partless", "ui1", "core1", "news1", start="1", gone=["ivx-plugin-radio"])
         self.bundle("partmore", *one, "news1", "lib1", start="1")
         self.bundle("libs", *one, "news1", "lib1", "lib2")
+        self.bundle("asked", "ui2", "core2", "radio2", "news2", "asked")
         self.bundle("own", *one, "news1", "own", "ownunit")
         self.bundle("ownless", *one, "news1", start="own", gone=["ivx-plugin-own", "ivx-own-unit"])
         self.bundle("system", *one, "news1", "sys", "sysset")
@@ -1167,6 +1169,13 @@ def slow(car):
     assert car.mender("7") and car.has() == all_of("7") and "it took:" in car.said
 
 
+def when_asked(car):
+    """a unit that nothing starts with the car (D-Bus does, when it is asked for) does not run: no reason against the bundle; it is not started, and anew only if it runs"""
+    assert car.mender("asked") and car.has() == all_of("2") | {"ivx-asked": "1"}, (car.said, car.has())
+    assert not (car.at / "var/play/ivx-asked.service").exists(), "restarted with the others"
+    assert "try-restart ivx-asked.service" in (car.at / "var/play/begun").read_text().splitlines()
+
+
 def broken(car):
     """a unit that systemd starts again and again, one that it gave up: back at once, not when the time is over"""
     for v, why in (("8", "nina-car-core.service (starts again and again)"), ("9", "nina-car-core.service (failed)")):
@@ -1543,7 +1552,7 @@ def tells(car):
     assert car.said.rstrip().endswith("-> 0"), "the agreement is left"
 
 
-CASES = {f.__name__: f for f in (tells, tells_waiting, listing, listing_refused, plugin_alone, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (tells, tells_waiting, listing, listing_refused, plugin_alone, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -1709,6 +1718,9 @@ CONTROLS = [
     ("|| echo \"starts again and again\"", "|| true", "broken"),
     ("|| { echo failed; return; }", "|| true", "broken"),
     ("- ${c#*=}))", "))", "life_before"),
+    ("            enabled*) ;;", "            enabled* | static) ;;", "when_asked"),
+    ("            enabled*) ;;", "            enabled*) continue ;;", "does_not_run"),
+    ('systemctl try-restart "$u" 2>/dev/null || true; continue', "continue", "when_asked"),
     ("grep -q 'home shown'", "true", "does_not_run"),
     ('[ "$was" = "$(pids $list)" ] ||', "true ||", "does_not_run"),
     ('|| rpm -e --nodeps "$former_only" || return 1', "|| true", "new_plugin_back"),

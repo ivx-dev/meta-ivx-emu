@@ -391,7 +391,12 @@ runs() {
     since=$(date +%s)
     list=
     for u in $(units "$1"); do
-        systemctl is-enabled -q "$u" 2>/dev/null || continue    # what the image does not start is not demanded
+        # What the car's start does not start is not demanded. The word, not the exit: that is 0 for `static` too, a unit that D-Bus or
+        # another unit starts when it is needed (ivx-phone-obex). If it runs, it runs anew.
+        case "$(systemctl is-enabled "$u" 2>/dev/null)" in
+            enabled*) ;;
+            *) systemctl try-restart "$u" 2>/dev/null || true; continue ;;
+        esac
         list="$list $u"
         systemctl reset-failed "$u" 2>/dev/null || true
     done
