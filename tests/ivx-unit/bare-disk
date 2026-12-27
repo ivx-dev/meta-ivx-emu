@@ -27,7 +27,6 @@ for p in $gone; do sed -i "/^package $p /d" bare/bundle; done
 for f in $(sed -n 's/^package .* //p' bare/bundle); do cp $now/$f bare/; done
 printf 'current bare\nformer -\n' > state
 find /var/lib/ivx/bundles -mindepth 1 -maxdepth 2 -path '/var/lib/ivx/bundles/image-*' -delete
-systemctl --root=/ disable nina-car-core.service
 rpm -e --nodeps $gone
 find /etc/ivx/vehicle -name 'ivx-cabin*.token' -delete
 find /etc/ivx/vehicle -name 'ivx-climate*.token' -delete

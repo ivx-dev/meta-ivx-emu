@@ -205,7 +205,7 @@ class Proof:
     def prepare(self, theia_state):
         g, b = self.g, self.b
         g.on(fresh=True)
-        g.must("rm -f /var/lib/nina/.config/fsttm/gemini.key; systemctl restart nina-car-core")
+        g.must("rm -f /var/lib/nina/.config/fsttm/gemini.key; PATH=$PATH:/opt/theia/bin theia-tree restart nina_core")
         g.pki.provision(g, pki_dir=g.run / "pki")
         if g.must(KEY) == "made":
             print("      the image has no key of its tokens: one was made in the guest, and the tokens signed anew")
@@ -278,13 +278,13 @@ class Proof:
         # An image has made its tokens of the .scope files and has them no more.
         wrong = self.g.ssh("rpm -V --nomtime --noconfig " + " ".join(sorted(has)) + " | grep -v '^missing .*/etc/ivx/vehicle/[^/]*[.]scope$'")[1].strip()
         assert not wrong, f"the disk is not what rpm says: {wrong[:600]}"
-        self.g.wait("Home", "journalctl -b -u ivx-system-ui -o cat --no-pager | grep -q 'home shown' && systemctl is-active -q ivx-system-ui nina-car-core ivx-audiod")
-        pids = self.g.must("systemctl show -p MainPID ivx-system-ui nina-car-core ivx-audiod | sort")
+        self.g.wait("Home", "journalctl -b -u ivx-system-ui -o cat --no-pager | grep -q 'home shown' && systemctl is-active -q ivx-system-ui ivx-audiod && pgrep -x nina-car-core")
+        pids = self.g.must("(systemctl show -p MainPID ivx-system-ui ivx-audiod; pgrep -x nina-car-core) | sort")
         for f in self.g.must("ls /usr/lib/theia/tree.d | grep '^ivx-'").split():
             if any(f"/usr/lib/theia/tree.d/{f}" in repack.ask(self.b.old[p], "[%{FILENAMES}\\n]").splitlines() for p in has):
                 self.g.must(f"PATH=$PATH:/opt/theia/bin; theia-tree list | grep -q -w {f.removesuffix('.json')}")
         time.sleep(6)
-        assert pids == self.g.must("systemctl show -p MainPID ivx-system-ui nina-car-core ivx-audiod | sort"), "a unit started again"
+        assert pids == self.g.must("(systemctl show -p MainPID ivx-system-ui ivx-audiod; pgrep -x nina-car-core) | sort"), "a unit started again"
 
     def state(self):
         return self.g.must(f"cat {AT}/state; ls {AT}/mark 2>/dev/null; true").split()

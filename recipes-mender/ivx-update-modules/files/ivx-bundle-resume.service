@@ -2,7 +2,7 @@
 Description=IVX: an update that was cut off is taken back
 ConditionPathExists=/var/lib/ivx/bundles/mark
 RequiresMountsFor=/var/lib/ivx/bundles
-Before=ivx-audiod.service ivx-system-ui.service nina-car-core.service theia-supervisor.service mender-updated.service
+Before=ivx-audiod.service ivx-system-ui.service theia-supervisor.service mender-updated.service
 
 [Service]
 Type=oneshot

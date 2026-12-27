@@ -5,3 +5,5 @@ ivx-phone::913:
 ivx-android-auto::914:
 ivx-projection::915:
 ivx-update::916:
+ivx-android-auto.engine::917:
+ivx-android-auto.bridge::918:

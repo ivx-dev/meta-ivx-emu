@@ -3,3 +3,5 @@ nina::911:911:Nina:/var/lib/nina:/sbin/nologin
 ivx-zone::912:912:IVX security zone:/security-zone:/sbin/nologin
 ivx-phone::913:913:IVX plugin phone:/nonexistent:/sbin/nologin
 ivx-android-auto::914:914:IVX plugin android-auto:/nonexistent:/sbin/nologin
+ivx-android-auto.engine::917:917:IVX plugin android-auto:/nonexistent:/sbin/nologin
+ivx-android-auto.bridge::918:918:IVX plugin android-auto:/nonexistent:/sbin/nologin

@@ -87,7 +87,7 @@ def enrolled(g, begin, first, asked=False):
                                                       "644 root root /security-zone/certs/update.pub", "644 root root /var/lib/mender/device-id"], modes)
     lies = g.must(zone.IN_A_FILE)
     check("no private key for the server in a file", not lies, lies)
-    failed = g.ssh("systemctl --failed --no-legend; systemctl show -p NRestarts --value theia-supervisor ivx-system-ui nina-car-core | sort -u")[1].split()
+    failed = g.ssh("systemctl --failed --no-legend; systemctl show -p NRestarts --value theia-supervisor ivx-system-ui | sort -u")[1].split()
     check("no unit failed or started twice", failed == ["0"], failed)
     if g.must("sed -n 's/^current //p' /var/lib/ivx/bundles/state") == "nothing":
         return
