@@ -374,7 +374,12 @@ live() { [ -n "${only:-}" ] && [ -z "${ui_anew:-}" ] && [ -x "$LIVE" ] && system
 # Before the files of the plugin go, if bundle $1, which comes, is without it.
 lets_go() {
     [ -n "$there" ] && live && [ -z "$(of_plugin "$1" "$only")" ] || return 0
-    "$LIVE" remove "$only" && there=
+    rc=0; "$LIVE" remove "$only" || rc=$?
+    case $rc in
+        0) there= ;;
+        3) there= ui_anew=1 ;;                  # it keeps a library in the System UI (view.restart): that starts anew when the files are gone
+        *) return 1 ;;
+    esac
 }
 # If bundle $1 has it. A plugin that is new to IVI Core: before its process starts, which IVI Core then knows as soon as it says that it is
 # there. One that is exchanged: when its new process runs.
@@ -425,6 +430,24 @@ lay() {
     folders=$( (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^/usr/lib/tmpfiles[.]d/\([^/]*[.]conf\)$,\1,p' | sort -u)
     [ -z "$folders" ] || systemd-tmpfiles --create $folders || return 1
     sync
+}
+
+# Waits until the units $1 are up that were started at $since, and says in $bad which are not.
+come_up() {
+    waiting=$1
+    until=$(($(date +%s) + WAIT))
+    while :; do
+        left=
+        for u in $waiting; do
+            up "$u" "$since" && continue
+            why=$(broken "$u" "$counts")
+            if [ -n "$why" ]; then bad="$bad $u ($why)"; else left="$left $u"; fi
+        done
+        waiting=$left
+        [ -n "$left" ] && [ -z "$bad" ] || break
+        [ "$(date +%s)" -lt "$until" ] || { bad="$bad$left (not up after $WAIT s)"; break; }
+        sleep 1
+    done
 }
 
 # Starts what bundle $1 has, after $2, and says what of it does not run. What is broken is told at once; what only
@@ -507,24 +530,21 @@ runs() {
         done
     fi
     checked=$(date +%s)
-    until=$((checked + WAIT))
-    waiting=$list
-    while :; do
-        left=
-        for u in $waiting; do
-            up "$u" "$since" && continue
-            why=$(broken "$u" "$counts")
-            if [ -n "$why" ]; then bad="$bad $u ($why)"; else left="$left $u"; fi
-        done
-        waiting=$left
-        [ -n "$left" ] && [ -z "$bad" ] || break
-        [ "$(date +%s)" -lt "$until" ] || { bad="$bad$left (not up after $WAIT s)"; break; }
-        sleep 1
-    done
+    come_up "$list"
     say "it took: units started $((restarted - since)) s, Theia's groups $((checked - restarted)) s, until all ran $(($(date +%s) - checked)) s"
     if [ -z "$bad" ]; then
         was=$(pids $list; [ -z "$ui" ] || echo "$ui_was")
-        takes "$1" || bad=" $only (the System UI does not take it)"
+        rc=0; takes "$1" || rc=$?
+        if [ "$rc" = 3 ]; then                  # as above: for this plugin alone the System UI starts anew
+            say "$only: the System UI starts anew for it"
+            ui_anew=1 ui= since=$(date +%s)
+            list="$list ivx-system-ui.service"
+            systemctl reset-failed ivx-system-ui.service 2>/dev/null || true
+            systemctl restart ivx-system-ui.service || true
+            counts="$counts ivx-system-ui.service=$(again ivx-system-ui.service)"
+            come_up ivx-system-ui.service
+            was=$(pids $list)
+        elif [ "$rc" != 0 ]; then bad=" $only (the System UI does not take it)"; fi
     fi
     if [ -z "$bad" ]; then
         sleep "$STABLE"

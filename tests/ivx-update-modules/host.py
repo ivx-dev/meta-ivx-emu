@@ -55,6 +55,7 @@ show) case "$(how $u)" in *flaps*|*dies*) echo $(($(cat $P/$u) + 1)) > $P/$u ;; 
 esac
 """,
     "journalctl": r"""#!/bin/sh
+[ ! -e /var/play/dark ] || [ "$(cat /var/play/ivx-system-ui.service)" -gt "$(cat /var/play/dark)" ] || exit 0    # dark up to that start
 grep -q dark /usr/libexec/ivx/ivx-system-ui || echo "ivx-system-ui: home shown"
 """,
     "theia-tree": r"""#!/bin/sh
@@ -93,6 +94,7 @@ LIVE = """#!/bin/sh
 P=/var/play
 echo "$* $([ -e /usr/share/ivx/plugins/$2/plugin.yaml ] && echo lies || echo gone) $(grep -q -e "--check ivx-$2" $P/tree 2>/dev/null && echo runs || echo before)" >> $P/live
 if grep -q -x "$2" $P/core; then [ "$1" != add ]; else [ "$1" = add ]; fi || { echo "ivx-plugins: $*: not so" >&2; echo "wrong $*" >> $P/live; exit 1; }
+[ "$1" = add ] || [ ! -e $P/live-keeps ] || { echo "ivx-plugins: $*: keeps a library" >&2; exit 3; }
 [ "$1" != add ] || echo "$2" >> $P/core
 [ "$1" != remove ] || sed -i "/^$2\$/d" $P/core
 [ ! -e $P/live-ends ] || { rm $P/live-ends; echo $(($(cat $P/ivx-system-ui.service) + 1)) > $P/ivx-system-ui.service; }
@@ -1458,6 +1460,23 @@ def plugin_live_refused(car):
     assert car.one("plugin @chess1.2.0")[0] == 1 and "a-unit-started-again" in car.said and car.has()["chess"] == "1.1.0", car.said
 
 
+def plugin_live_keeps(car):
+    """one that keeps a library in the System UI: that starts anew for its next version and when it goes, and for no other plugin; a screen that then stays dark is not kept"""
+    told, starts = with_door(car)
+    first, keeps = starts(), car.at / "var/play/live-keeps"
+    assert car.one("plugin @chess1.1.0")[0] == 0 and starts() == first
+    keeps.write_text("")
+    told()
+    assert car.one("plugin @chess1.2.0")[0] == 0 and told() == ["replace chess lies runs"] and starts() == first + 1 and "starts anew for it" in car.said, car.said
+    assert car.one("remove chess")[0] == 0 and told() == ["remove chess lies before"] and starts() == first + 2 and car.has() == all_of("1"), car.said
+    keeps.unlink()
+    (car.at / "var/play/core").write_text("radio\nnews\n")
+    assert car.one("plugin @radio")[0] == 0 and starts() == first + 2, car.said
+    keeps.write_text("")
+    (car.at / "var/play/dark").write_text(f"{starts() + 1}\n")
+    assert car.one("plugin @news")[0] == 1 and "ivx-system-ui.service (not up" in car.said and car.has()["news"] == "1", car.said
+
+
 def little_room(car):
     """what the car has the same is not kept twice and not counted: a disk with room for the rest takes the bundle, one without does not"""
     free, parts = car.at / "var/play/free", car.shop.out / "bundles/heard"
@@ -1645,7 +1664,7 @@ def tells(car):
     assert car.said.rstrip().endswith("-> 0"), "the agreement is left"
 
 
-CASES = {f.__name__: f for f in (tells, tells_waiting, listing, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, little_room, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (tells, tells_waiting, listing, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, little_room, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -1800,14 +1819,17 @@ CONTROLS = [
     ('[ -n "${only:-}" ] || { cat; return; }', "cat; return", "plugin_leaves_the_rest"),
     ("    live || echo ivx-system-ui.service\n", "", "plugin_leaves_the_rest"),
     ("    live || echo ivx-system-ui.service\n", "    echo ivx-system-ui.service\n", "plugin_live"),
-    ('"$LIVE" remove "$only" && there=', "there=", "plugin_live"),
+    ('rc=0; "$LIVE" remove "$only" || rc=$?', "rc=0", "plugin_live"),
     ('    adds "$1" || bad=', "    true || bad=", "plugin_live"),
     ('live && [ -z "$added" ] && [ -n', "live && [ -n", "plugin_live"),
     ('adds "$1" || bad=', 'adds "$1" || true; false && bad=', "plugin_live_refused"),
-    ('takes "$1" || bad=', 'takes "$1" || true; false && bad=', "plugin_live_refused"),
+    ('elif [ "$rc" != 0 ]; then bad=', 'elif false; then bad=', "plugin_live_refused"),
     ('        lets_go "$AT/$ran" || ui_anew=1\n', "", "plugin_live_refused"),
     ('{ live && ui_anew=1 &&', "{ false &&", "plugin_live_refused"),
     ('"$(pids $list $ui)" ]', '"$(pids $list; echo "$was" | tail -n 2)" ]', "plugin_live_refused"),
+    ("        3) there= ui_anew=1 ;;", "        3) there= ;;", "plugin_live_keeps"),
+    ('if [ "$rc" = 3 ]; then     ', 'if false; then     ', "plugin_live_keeps"),
+    ('            come_up ivx-system-ui.service\n', "", "plugin_live_keeps"),
     ('ln "$AT/$now/$file" "$AT/.new/$as"', "true", "little_room"),
     ("if (file[p] in new) s", "if (1) s", "little_room"),
     ('[ "$free" -gt "$need" ] ||', "true ||", "little_room"),
@@ -1828,7 +1850,7 @@ CONTROLS = [
     ('[ -n "$now" ] && whole "$AT/$now"; }', '[ -n "$now" ]; }', "spoiled_way_back"),
     ('theia-tree reload --check "$g" || : > "$AT/.fails.$g"', 'theia-tree reload --check "$g" || true', "does_not_run"),
     ('[ ! -e "$AT/.fails.$g" ] || {', 'true || {', "does_not_run"),
-    ("until=$((checked + WAIT))", "until=$((since + WAIT))", "slow"),
+    ("waiting=$1\n    until=$(($(date +%s) + WAIT))", "waiting=$1\n    until=$((since + WAIT))", "slow"),
     ("|| echo \"starts again and again\"", "|| true", "broken"),
     ("|| { echo failed; return; }", "|| true", "broken"),
     ("- ${c#*=}))", "))", "life_before"),
