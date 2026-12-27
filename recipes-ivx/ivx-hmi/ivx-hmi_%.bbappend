@@ -5,7 +5,7 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 # The seats and the cabin's air are the emulator's Databroker's (ivx-flexgw-sim publishes them); the stand-in reads the seats with a token
 # of its own, made with the image. The climate is its own plugin (ivx-plugin-hvac), which brings its rights itself.
-SRC_URI += "file://vehicle-standin file://ivx-vehicle-standin.scope file://ivx-dials-standin.service file://70-ivx-fingers.rules file://heard-from-standin.conf file://page.yaml file://pages-address.conf file://tree.d"
+SRC_URI += "file://vehicle-standin file://ivx-vehicle-standin.scope file://ivx-dials-standin.service file://70-ivx-fingers.rules file://heard-from-standin.conf file://page.yaml file://pages-address.conf file://projection.conf file://tree.d"
 DEPENDS += "grpc grpc-native protobuf protobuf-native"
 EXTRA_OECMAKE += "-DIVX_VEHICLE_STANDIN=ON -DIVX_VEHICLE_BROKER=ON -DIVX_WEATHER_STANDIN=ON -DIVX_DIALS_STANDIN=ON"
 # Whom MET Norway can reach about this image's questions: without it the weather asks nobody, and CMake only warns.
@@ -21,6 +21,8 @@ PACKAGECONFIG:append = " pane screen"
 # nothing where it does not: here it must be there.
 DEPENDS += "qtwebengine"
 RDEPENDS:ivx-system-ui += "qtwebengine-prebuilt openvirtualkeyboard"
+# projection.conf names a group of the base: a bundle with this shell does not go into a base without it.
+RDEPENDS:ivx-system-ui += "ivx-service-users (>= 0.2)"
 FILES:ivx-system-ui += "${sysconfdir}/ivx/services.d/page.yaml ${systemd_system_unitdir}/ivx-system-ui.service.d"
 do_configure:append() {
     grep -q '^Qt6WebEngineQuick_DIR:PATH=/' ${B}/CMakeCache.txt || bbfatal "Qt WebEngine was not found: no plugin's page would be shown"
@@ -41,6 +43,7 @@ FILES:ivx-audiod += "${systemd_system_unitdir}/ivx-audiod.service.d"
 
 do_install:append() {
     install -D -m 0644 ${UNPACKDIR}/pages-address.conf ${D}${systemd_system_unitdir}/ivx-system-ui.service.d/pages-address.conf
+    install -D -m 0644 ${UNPACKDIR}/projection.conf ${D}${systemd_system_unitdir}/ivx-system-ui.service.d/projection.conf
     install -D -m 0644 ${UNPACKDIR}/page.yaml ${D}${sysconfdir}/ivx/services.d/page.yaml
     install -D -m 0644 ${UNPACKDIR}/heard-from-standin.conf ${D}${systemd_system_unitdir}/ivx-audiod.service.d/heard-from-standin.conf
     install -D -m 0644 ${UNPACKDIR}/vehicle-standin ${D}${sysconfdir}/ivx/vehicle-standin
