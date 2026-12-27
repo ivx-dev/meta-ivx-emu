@@ -11,13 +11,17 @@ LICENSE = "Apache-2.0"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
 
 THEIA_DIST ??= "${TOPDIR}/../theia-dist"
-THEIA_RELEASE ??= "runtime-0.3.5"
+THEIA_RELEASE ??= "runtime-0.3.6"
 
 SRC_URI = "file://theia-supervisor.service \
            file://tipc.conf \
            file://${THEIA_DIST}/ota;subdir=dist \
            file://${THEIA_DIST}/manifest;subdir=dist"
 S = "${UNPACKDIR}"
+
+# The users that a file of the supervisor's tree may name for its child: IVX's services that are somebody of their own. Any
+# other name is refused, and root always (Theia 0.3.6).
+IVX_CHILD_USERS ??= "nina"
 
 inherit allarch systemd
 require recipes-theia/theia-user.inc
@@ -33,9 +37,10 @@ DEPENDS = "theia-runtime"
 DIST = "${UNPACKDIR}/dist${THEIA_DIST}"
 
 # A tool of the build, in no package: it stands with the layer's scripts.
+CHILD_USERS := "${@os.path.normpath(d.getVar('THISDIR') + '/../../scripts/child-users.py')}"
 COM_ZONE_ENV := "${@os.path.normpath(d.getVar('THISDIR') + '/../../scripts/com-zone-env.py')}"
 UCM_IMAGE_DIR := "${@os.path.normpath(d.getVar('THISDIR') + '/../../scripts/ucm-image-dir.py')}"
-do_install[file-checksums] += "${COM_ZONE_ENV}:True ${UCM_IMAGE_DIR}:True"
+do_install[file-checksums] += "${COM_ZONE_ENV}:True ${CHILD_USERS}:True ${UCM_IMAGE_DIR}:True"
 
 do_install() {
     t=${D}/opt/theia
@@ -45,11 +50,14 @@ do_install() {
     # com's TLS from the security zone: its key's URI form, the station's certificate, the fleet's CA, OpenSSL with
     # pkcs11-provider for com alone. The supervisor's env for com stands above theia-run's exports.
     python3 ${COM_ZONE_ENV} $t/config/executor.json
+    python3 ${CHILD_USERS} $t/config/executor.json ${IVX_CHILD_USERS}
     # Where UCM asks for the update that a person starts (ivx-update-modules).
     python3 ${UCM_IMAGE_DIR} $t/config/ucm.json
     # What Theia's supervisor starts of IVX is a file for each group beside Theia's tree, which an update of Theia leaves
     # alone (Theia 0.3.3 or later). Every package brings its own: a plugin (ivx-hmi 3e45ff3 or later, plugins/tree.cmake), a stand-in.
     install -d ${D}/usr/lib/theia/tree.d
+    # The same for what is installed on the car, a plugin from the marketplace: root's alone. The tree is read by whoever starts it.
+    install -d ${D}${localstatedir}/lib/theia/tree.d
     install -m 0644 ${DIST}/manifest/machines.json $t/config/machines.json
     # The installed tree is the first release (colony's stage-release).
     ln -s /opt/theia $t/releases/${THEIA_RELEASE}
@@ -66,7 +74,7 @@ do_install() {
     done
 }
 
-FILES:${PN} = "/opt/theia /usr/lib/theia/tree.d ${sysconfdir} ${systemd_system_unitdir} ${datadir}/mender/modules"
+FILES:${PN} = "/opt/theia /usr/lib/theia/tree.d ${localstatedir}/lib/theia ${sysconfdir} ${systemd_system_unitdir} ${datadir}/mender/modules"
 
 # The climate's package (ivx-hvac-plugin's; ivx-hmi's simple one is removed). Set in the build's local configuration.
 IVX_CLIMATE_PLUGIN ??= "ivx-plugin-hvac"

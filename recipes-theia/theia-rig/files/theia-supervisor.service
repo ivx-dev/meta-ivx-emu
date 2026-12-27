@@ -3,15 +3,11 @@
 # colony's theia-supervisor.service.j2 for a single head unit (machine master,
 # instance 0, node-scope TIPC).
 #
-# It waits for the device's identity: com serves mutual TLS only, with the
-# certificate in the security zone (/security-zone/certs/device.crt, its key in
-# the zone's token), and a missing certificate would make the supervisor restart
-# com forever. A station lays the certificate; the zone's ivx-zone-theia-cert
-# checks it and starts this unit; every boot after that starts it here.
-#
-# It also waits until etcd answers; After= alone does not cover an etcd that
-# failed to start. If etcd is not healthy in time, this unit fails and systemd
-# tries again.
+# It waits for nobody: IVX's own services are its children too (ivx-docs,
+# IVX-PLT-SUP), and Nina needs neither the car's certificate nor etcd. What a
+# child needs is that child's word in the tree: com, which serves mutual TLS
+# only, waits for the certificate in the security zone (needs_path); per lives
+# without etcd until it answers.
 #
 # systemd restarts the supervisor always and never gives up (the owner's
 # decision, s-e6ae0573): its process ends when one group has used up its restart
@@ -20,7 +16,6 @@
 Description=Theia supervisor (master): the execution manager
 After=network-online.target etcd.service
 Wants=network-online.target etcd.service
-ConditionPathExists=/security-zone/certs/device.crt
 StartLimitIntervalSec=0
 
 [Service]
@@ -28,14 +23,14 @@ Type=simple
 Environment=THEIA_ROOT_DIR=/opt/theia
 Environment=THEIA_MACHINE=master
 Environment=THEIA_MACHINE_INSTANCE=0
-ExecStartPre=/bin/sh -c 'until etcdctl --endpoints=http://127.0.0.1:2379 --command-timeout=2s endpoint health; do sleep 1; done'
-TimeoutStartSec=90
 ExecStart=/opt/theia/bin/theia-run
 User=theia
 Group=theia
 # The supervisor stops its children itself. If systemd signalled them too, it would restart
 # them in the middle of the stop. What is left after the timeout is killed.
 KillMode=mixed
+# What a child of the tree may ask for at most (rtprio_limit): the sound server's own priority.
+LimitRTPRIO=88
 # It gives each child with memory_max_bytes a control group of its own.
 Delegate=yes
 Restart=always

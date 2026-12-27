@@ -80,7 +80,10 @@ def main():
         check("com's entry: the zone's key, certificate and CA, mutual TLS required, OpenSSL and p11-kit for com alone",
               done.returncode == 0 and all(env.get(k) == v for k, v in want.items()), (done.stderr, env))
         check("com's entry keeps what it had (its logger, its level)", all(env.get(k) == v for k, v in com_entries(before)[0]["env"].items()))
+        check("com waits for the zone's certificate, and no other child does",
+              [e["name"] for e in _walk(after) if "needs_path" in e] == ["com"] and com[0]["needs_path"] == want["THEIA_COM_TLS_CERT"])
         for e in com_entries(after):
+            del e["needs_path"]
             e["env"] = {k: v for k, v in e["env"].items() if k not in want}
         check("nothing but com's entry is changed", after == before)
         once = ex.read_text()
@@ -99,8 +102,20 @@ def main():
         check("theia-rig runs it on the installed tree, and lays no /etc/theia/pki any more",
               "python3 ${COM_ZONE_ENV} $t/config/executor.json" in recipe and "/../../scripts/com-zone-env.py" in recipe and "theia/pki" not in recipe)
         unit = (RIG / "files/theia-supervisor.service").read_text()
-        check("Theia's supervisor waits for the zone's certificate, not for /etc/theia/pki",
-              "ConditionPathExists=/security-zone/certs/device.crt" in unit and "/etc/theia/pki" not in unit)
+        said = [x for x in unit.splitlines() if not x.startswith("#")]
+        check("Theia's supervisor waits for no certificate and no etcd: IVX's services are its children too",
+              not any(x.startswith("Condition") or "etcdctl" in x for x in said) and "LimitRTPRIO=88" in said, unit)
+        users = RIG.parent.parent / "scripts/child-users.py"
+        tree = json.loads(ex.read_text())
+        done = subprocess.run([sys.executable, users, ex, "nina", "ivx-phone"], capture_output=True, text=True)
+        check("the tree's root names who a child may be, and nothing else of it is changed",
+              done.returncode == 0 and json.loads(ex.read_text()) == tree | {"child_users": ["nina", "ivx-phone"]}, done.stderr)
+        for what, more in (("root", ["root"]), ("no name", ["Nina x"]), ("a second time", ["nina"])):
+            ex.write_text(json.dumps(tree | ({"child_users": []} if what == "a second time" else {})))
+            was = ex.read_text()
+            done = subprocess.run([sys.executable, users, ex, *more], capture_output=True, text=True)
+            check(f"refused, nothing changed: a child's user, {what}", done.returncode != 0 and ex.read_text() == was, done.stderr)
+        check("theia-rig runs it on the installed tree", "python3 ${CHILD_USERS} $t/config/executor.json ${IVX_CHILD_USERS}" in recipe)
 
         # --- the image's programs, and the gRPC server built against the image's grpc
         img = zone_test.Image(at, rpms)
