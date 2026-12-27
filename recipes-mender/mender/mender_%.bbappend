@@ -9,3 +9,8 @@ python () {
     if d.getVar("MENDER_ARTIFACT_VERIFY_KEY"):
         bb.fatal("MENDER_ARTIFACT_VERIFY_KEY is set: this layer gives the client a list of the fleet's two release keys (ArtifactVerifyKeys)")
 }
+SRC_URI += "file://ivx-quiet.conf"
+do_install:append() {
+    install -D -m 0644 ${UNPACKDIR}/ivx-quiet.conf ${D}${systemd_system_unitdir}/mender-authd.service.d/ivx-quiet.conf
+}
+FILES:mender-auth += "${systemd_system_unitdir}/mender-authd.service.d"
