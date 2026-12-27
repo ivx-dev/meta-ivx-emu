@@ -1,6 +1,6 @@
 [Unit]
 Description=IVX: Theia's identity key in the security zone (emulated): made once, its certificate request, com's key form
-# The zone's first unit lays the layout and the unit's id; this one needs it. Trouble here stops Theia alone, never the
+# The zone's first unit lays the layout and the unit's id; this one needs it. Trouble here stops com alone, never the
 # update client or the shell server, which need only the first unit.
 Requires=ivx-zone.service
 After=ivx-zone.service

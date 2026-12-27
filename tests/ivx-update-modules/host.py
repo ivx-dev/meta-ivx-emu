@@ -24,13 +24,13 @@ FILES = HERE.parents[1] / "recipes-mender/ivx-update-modules/files"
 MODULE = (FILES / "ivx-bundle").read_text()
 LIST = FILES / "ivx-bundle-list"
 # The rights that the news have in each version, and whose the played car's domains are.
-RIGHTS = "group:theia read:Vehicle.Speed actuate:Vehicle.Cabin.News.A"
+RIGHTS = "group:ivx-news read:Vehicle.Speed actuate:Vehicle.Cabin.News.A"
 DOMAINS = "# played\nsets Vehicle.Cabin.News news\nsets Vehicle.Cabin.Radio radio\nreads Vehicle.Place maps\n"
-WIDER = "# more\ngroup:theia\nread:Vehicle.Speed read:Vehicle.Cabin.*\nactuate:Vehicle.Cabin.News.A # and\nactuate:Vehicle.Cabin.News.B\n"
+WIDER = "# more\ngroup:ivx-news\nread:Vehicle.Speed read:Vehicle.Cabin.*\nactuate:Vehicle.Cabin.News.A # and\nactuate:Vehicle.Cabin.News.B\n"
 WRONG = {"others": "actuate:Vehicle.Cabin.Radio.A", "nobodys": "actuate:Vehicle.Cabin.Newspaper", "above": "actuate:Vehicle.Cabin.*", "place": "read:Vehicle.Place.Latitude",
-         "aboveplace": "read:Vehicle.*", "hidden": "read:Vehicle.*.Latitude", "all": "read", "provides": "provide:Vehicle.Cabin.News.A", "quote": 'read:Vehicle.A","x":"', "nogroup": "group:others read:Vehicle.A", "empty": "# none"}
+         "aboveplace": "read:Vehicle.*", "hidden": "read:Vehicle.*.Latitude", "all": "read", "provides": "provide:Vehicle.Cabin.News.A", "quote": 'read:Vehicle.A","x":"', "nogroup": "group:others read:Vehicle.A", "othersgroup": "group:ivx-radio read:Vehicle.Speed", "empty": "# none"}
 
-FOLDER = ("/usr/lib/tmpfiles.d/ivx-plugin-maps.conf", "# maps\nd /var/lib/ivx-plugin-state 0755 root root -\nd /var/lib/ivx-plugin-state/maps 0750 theia theia -")
+FOLDER = ("/usr/lib/tmpfiles.d/ivx-plugin-maps.conf", "# maps\nd /var/lib/ivx-plugin-state 0755 root root -\nd /var/lib/ivx-plugin-state/maps 0750 ivx-maps ivx-maps -")
 
 QT = "libQt6Core.so.6(Qt_6_PRIVATE_API)(64bit)"        # all that rpm knows of it, in every Qt 6
 
@@ -86,6 +86,14 @@ PLAYED["systemd-tmpfiles"] = """#!/bin/sh
 for f in "$@"; do while read -r kind folder more; do [ "$kind" != d ] || mkdir -p "$folder"; done < /usr/lib/tmpfiles.d/$f || exit 1; done
 if [ -e /var/play/cut-folders ]; then rm /var/play/cut-folders; kill -9 -1; fi
 """
+PLAYED["useradd"] = """#!/bin/sh
+for u in "$@"; do :; done
+w=; while [ $# -gt 0 ]; do [ "$1" != --comment ] || w=$2; shift; done
+[ ! -e /var/play/no-useradd ] || exit 4
+n=$(($(wc -l < /etc/passwd) + 700)); echo "$u:x:$n:$n:$w:/nonexistent:/sbin/nologin" >> /etc/passwd; echo "$u:x:$n:" >> /etc/group; echo "$u" >> /var/play/users
+"""
+PLAYED["chown"] = '#!/bin/sh\necho "$*" >> /var/play/chowned\n'      # one user only is known where this runs
+PLAYED["chgrp"] = '#!/bin/sh\necho "$1" >> /var/play/grouped\n[ "$1" != 0 ] || exec /usr/bin/chgrp "$@"\n'
 PLAYED["udevadm"] = '#!/bin/sh\necho "udev $1" >> /var/play/begun\n'
 PLAYED["df"] = '#!/bin/sh\n[ ! -e /var/play/free ] || { printf "x\\nx x x %s\\n" $(cat /var/play/free); exit; }\nexec /usr/bin/df "$@"\n'
 # IVI Core's door, as ivi-core/Registry.cpp has it: what it has it does not add, what it has not it neither exchanges nor lets go. A refused
@@ -174,7 +182,7 @@ def order(plugin, **more):
     """A plugin's group for Theia's supervisor, as ivx-plugin's tool writes it."""
     own = f"/usr/libexec/ivx/{plugin}/{plugin}"
     change = more.pop("child", {})
-    child = {"name": plugin, "type": "worker", "restart": "permanent", "shutdown": 1000, "memory_max_bytes": 1 << 26, "start_cmd": [own],
+    child = {"name": plugin, "type": "worker", "user": "ivx-" + plugin, "restart": "permanent", "shutdown": 1000, "memory_max_bytes": 1 << 26, "start_cmd": [own],
              "nodes": [{"name": plugin + "_plugin", "reporting": True, "tipc_type": "0xD0495301", "tipc_instance": "6"}], "env": {"THEIA_CONFIG": own + ".json", "IVX_WORDS": 'a, {b}: [c]'}}
     return json.dumps({"name": "ivx-" + plugin, "version": "0.1.0", "strategy": "one_for_one", "max_restarts": 3, "max_seconds": 5, "on_limit": "stop_group", "children": [child | change]} | more, indent=2)
 
@@ -231,12 +239,12 @@ def not_only_its_own():
         "provides": ({"head": "Provides: nina-car-core = 9"}, "the word nina-car-core"), "library": ({"head": "Provides: libcar.so.1()(64bit)"}, "libcar.so.1()(64bit), which is of nina-car-core"),
         "user": ({"head": "Provides: user(evil) = dSBldmlsIDAgIi0i"}, "the word user(evil)"), "group": ({"head": "Provides: group(evil)"}, "the word group(evil)"), "word": ({"head": "Provides: anything"}, "the word anything"),
         "twin": ({**tree(child={"user": "root"}), "twin": ("/usr/lib/theia/tree.d/ivx-extra.json", own + "-z")}, "ivx-extra.json, which cannot be read"),
-        "folderlink": line("L+ /etc/shadow - - - - /x"), "folderwrite": line("w /etc/passwd - - - - x"), "folderelsewhere": line("d /etc/extra 0750 theia theia -"), "folderopen": line("d /var/lib/ivx-plugin-state/extra 0777 theia theia -"),
-        "folderofroot": line("d /var/lib/ivx-plugin-state/extra 0750 root root -"), "folderother": line("d /var/lib/ivx-plugin-state/radio 0750 theia theia -"), "folderbelow": line("d /var/lib/ivx-plugin-state/extra/../../x 0750 theia theia -"),
+        "folderlink": line("L+ /etc/shadow - - - - /x"), "folderwrite": line("w /etc/passwd - - - - x"), "folderelsewhere": line("d /etc/extra 0750 theia theia -"), "folderopen": line("d /var/lib/ivx-plugin-state/extra 0777 ivx-extra ivx-extra -"),
+        "folderoftheia": line("d /var/lib/ivx-plugin-state/extra 0750 theia theia -"), "folderofroot": line("d /var/lib/ivx-plugin-state/extra 0750 root root -"), "folderother": line("d /var/lib/ivx-plugin-state/radio 0750 ivx-extra ivx-extra -"), "folderbelow": line("d /var/lib/ivx-plugin-state/extra/../../x 0750 ivx-extra ivx-extra -"),
         "shell": (tree(child={"start_cmd": ["/bin/sh", "-c", "x"]}), "the program /bin/sh"), "otherprogram": (tree(child={"start_cmd": ["/usr/libexec/ivx/radio/radio"]}), "the program /usr/libexec/ivx/radio/radio"),
         "dots": (tree(child={"start_cmd": ["/usr/libexec/ivx/extra/../radio/radio"]}), "the program /usr/libexec/ivx/extra/.."), "oneword": (tree(child={"start_cmd": "/bin/sh"}), "the program"),
         "cpu": (tree(child={"nodes": [{"name": "x", "cpus": [0]}]}), "its group: cpus"), "sched": (tree(child={"nodes": [{"name": "x", "sched": "fifo", "sched_prio": 99}]}), "its group: sched"),
-        "asroot": (tree(child={"user": "root"}), "its group: user"), "preload": (tree(child={"env": {"LD_PRELOAD": "/x"}}), "its group: LD_PRELOAD"), "supervisor": (tree(child={"type": "supervisor"}), "its group: the type"),
+        "asroot": (tree(child={"user": "root"}), "its group: the user"), "astheia": (tree(child={"user": "theia"}), "its group: the user"), "asother": (tree(child={"user": "ivx-radio"}), "its group: the user"), "asnobody": ({"tree": order("extra").replace('"user": "ivx-extra",', "")}, "its group: a program without its user"), "preload": (tree(child={"env": {"LD_PRELOAD": "/x"}}), "its group: LD_PRELOAD"), "supervisor": (tree(child={"type": "supervisor"}), "its group: the type"),
         "groupname": (tree(name="ivx-radio"), "its group: the name"), "escaped": ({"tree": order("extra").replace("start_cmd", "start\\u005fcmd")}, "its group: a \\"),
         "noprogram": ({"tree": '{"name": "ivx-extra", "children": []}'}, "no name or no program"), "package": ({"package": "extra"}, "the package extra"), "system": ({"package": "ivx-extra-system"}, "the package ivx-extra-system"), "set": ({"package": "ivx-plugin-extra-set"}, "the package ivx-plugin-extra-set")}
 
@@ -256,7 +264,7 @@ class Shop:
                 jobs["ui" + v] = pool.submit(package, out, "ivx-system-ui", v, ui, "", [unit("ivx-system-ui")])
                 jobs["core" + v] = pool.submit(package, out, "nina-car-core", v, core, "", [unit("nina-car-core")], "libcar.so.1()(64bit)")
                 jobs["radio" + v] = pool.submit(plugin, out, "radio", v, radio)
-                jobs["set" + v] = pool.submit(package, out, "ivx-plugin-radio-set", v, "good", "ivx-plugin-radio", [("/etc/ivx/vehicle/radio-set.scope", "group:theia\nactuate:Vehicle.Cabin.Radio.A")])
+                jobs["set" + v] = pool.submit(package, out, "ivx-plugin-radio-set", v, "good", "ivx-plugin-radio", [("/etc/ivx/vehicle/radio-set.scope", "group:ivx-radio\nactuate:Vehicle.Cabin.Radio.A")])
                 jobs["news" + v] = pool.submit(plugin, out, "news", v, "good", ("/etc/ivx/vehicle/news.scope", RIGHTS.replace(" ", "\n")))
             # A plugin whose process is no child of Theia's: its unit is a package beside it, which only a bundle brings.
             jobs["own"] = pool.submit(shown, out, "own", "1.0.0", tree=False)
@@ -352,10 +360,12 @@ class Shop:
         for k in ("release", "spare"):
             subprocess.run(["openssl", "rsa", "-in", o / f"{k}.key", "-pubout", "-out", o / f"trust/{k}.pem"], check=True, capture_output=True)
         scope = "/etc/ivx/vehicle/%s.scope"
-        chess = {v: shown(o, "chess", v, "good", ("/usr/lib/tmpfiles.d/ivx-plugin-chess.conf", "# x\nd /run/ivx-plugins 0755 root root -\nd /run/ivx-plugins/chess 0700 theia theia -\nd /var/lib/ivx-plugin-state 0755 root root -\nd /var/lib/ivx-plugin-state/chess 0750 theia theia -"),
+        chess = {v: shown(o, "chess", v, "good", ("/usr/lib/tmpfiles.d/ivx-plugin-chess.conf", "# x\nd /run/ivx-plugins 0755 root root -\nd /run/ivx-plugins/chess 0700 ivx-chess ivx-chess -\nd /var/lib/ivx-plugin-state 0755 root root -\nd /var/lib/ivx-plugin-state/chess 0750 ivx-chess ivx-chess -"),
                           ("/usr/share/ivx/plugins/chess/view/Card.qml", "x")) for v in ("1.1.0", "1.2.0")}
         for v, f in chess.items():
             self.artifact("chess" + v, "chess", v, f)
+        for name in ("zone", "update", "a" * 28):       # names that are another's in the car, and one that is too long for a user
+            self.artifact(name, name, "1.0.0", shown(o / "one", name, "1.0.0"))
         self.artifact("chessbad", "chess", "1.3.0", shown(o / "one", "chess", "1.3.0", "bad"))
         for v, roles in (("1.0.0", "Music"), ("1.1.0", "Music"), ("1.2.0", "Music, Call")):      # one with sound
             self.artifact("loud" + v, "loud", v, shown(o / "one", "loud", v, "good", ("/usr/share/ivx/plugins/loud/plugin.yaml", f"name: loud\nversion: {v}\naudio: {{roles: [{roles}]}}")))
@@ -454,7 +464,8 @@ class Car:
             (at / "bin" / name).chmod(0o755)
         (at / "var/lib/ivx-plugin-state/radio/station").write_text("one\n")
         (at / "var/play/car").write_text("PARKED\n")
-        (at / "group").write_text("root:x:0:\ntheia:x:0:\n")
+        (at / "group").write_text("root:x:0:\ntheia:x:0:\nivx-update:x:916:\n")
+        (at / "passwd").write_text("root:x:0:0:root:/var/root:/bin/sh\nivx-zone:x:912:912:IVX security zone:/security-zone:/sbin/nologin\n")
         (at / "share-ivx/vehicle-domains").write_text(DOMAINS)
         shutil.copy(shop.out / "key", at / "kuksa/jwt.key")
         shutil.copytree(shop.out / "trust", at / "trust")
@@ -466,7 +477,7 @@ class Car:
         self.sh("systemctl restart ivx-system-ui.service nina-car-core.service")
         assert self.has() == all_of("1"), "the played car was not made: " + self.said
         (at / "etc/vehicle/news.scope").unlink()          # as the image's build leaves it
-        self.token("news", RIGHTS.removeprefix("group:theia "))
+        self.token("news", RIGHTS.removeprefix("group:ivx-news "))
         if own_bundle:
             self.sh("cp -r /shop/bundles/1 /var/lib/ivx/bundles/b1; printf 'current b1\\nformer -\\n' > /var/lib/ivx/bundles/state")
         self.said = ""
@@ -479,7 +490,7 @@ class Car:
                             "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
                             "--symlink", "usr/sbin", "/sbin", "--ro-bind", "/etc/alternatives", "/etc/alternatives",
                             "--bind", f"{a}/libexec", "/usr/libexec", "--bind", f"{a}/share-ivx", "/usr/share/ivx", "--bind", f"{a}/sound", "/usr/share/wireplumber", "--bind", f"{a}/theia", "/usr/lib/theia",
-                            "--bind", f"{a}/system", "/usr/lib/systemd/system", "--bind", f"{a}/tmpfiles.d", "/usr/lib/tmpfiles.d", "--bind", f"{a}/rules.d", "/usr/lib/udev/rules.d", "--bind", f"{a}/var", "/var", "--bind", f"{a}/etc", "/etc/ivx", "--ro-bind", f"{a}/kuksa", "/etc/kuksa-val", "--ro-bind", f"{a}/group", "/etc/group", "--ro-bind", str(self.shop.out), "/shop",
+                            "--bind", f"{a}/system", "/usr/lib/systemd/system", "--bind", f"{a}/tmpfiles.d", "/usr/lib/tmpfiles.d", "--bind", f"{a}/rules.d", "/usr/lib/udev/rules.d", "--bind", f"{a}/var", "/var", "--bind", f"{a}/etc", "/etc/ivx", "--ro-bind", f"{a}/kuksa", "/etc/kuksa-val", "--bind", f"{a}/group", "/etc/group", "--bind", f"{a}/passwd", "/etc/passwd", "--ro-bind", str(self.shop.out), "/shop",
                             "--ro-bind", f"{a}/bin", "/car", "--ro-bind", ARTIFACT, "/tool/mender-artifact", "--ro-bind", f"{a}/trust", "/security-zone/trust/release", "--ro-bind", str(FILES), "/files", "--clearenv", "--setenv", "PATH", "/car:/tool:/usr/bin:/usr/sbin", "--setenv", "HOME", "/var/root",
                             "--setenv", "IVX_BUNDLE_WAIT_S", str(getattr(self, "wait", 2)), "--setenv", "IVX_BUNDLE_STABLE_S", "0", "--setenv", "IVX_BUNDLE_PARKED_S", "3", "--setenv", "IVX_BUNDLE_TELL_S", "1", "sh", "-c", command],
                            capture_output=True, text=True, timeout=60)
@@ -701,6 +712,7 @@ class Station:
         base.mkdir(parents=True)
         shutil.copy(next((car.at / "var").rglob("rpmdb.sqlite")), base)        # of a car with nothing
         shutil.copy(car.at / "group", base)
+        shutil.copy(car.at / "passwd", base)
         (base / "domains").write_text(DOMAINS)
         for k in kept:
             d = self.at / "bundles" / ("b" + k)
@@ -1150,7 +1162,7 @@ def no_key(car):
 
 def wrong_clock(car):
     """a car that does not know the time yet: a token ends 15 years after the last one that it has, not after 1970"""
-    car.token("news", RIGHTS.removeprefix("group:theia "), 2500000000)
+    car.token("news", RIGHTS.removeprefix("group:ivx-news "), 2500000000)
     assert car.mender("2")
     claims = json.loads(base64.urlsafe_b64decode((car.at / "etc/vehicle/news.token").read_bytes().split(b".")[1] + b"=="))
     assert claims["iat"] == 2500000000, claims
@@ -1477,6 +1489,26 @@ def plugin_live_keeps(car):
     assert car.one("plugin @news")[0] == 1 and "ivx-system-ui.service (not up" in car.said and car.has()["news"] == "1", car.said
 
 
+def own_user(car):
+    """each plugin has a user of its own, made once and never another's: its folders are that user's, also what it kept from before; it stays when the plugin goes"""
+    play, passwd = car.at / "var/play", car.at / "passwd"
+    who = lambda: [line.split(":")[0] for line in passwd.read_text().splitlines()]  # noqa: E731
+    assert car.one("plugin @chess1.1.0")[0] == 0 and {"ivx-chess", "ivx-news", "ivx-radio"} <= set(who()) and len(who()) == len(set(who())), car.said     # those that are here get theirs too
+    assert all(f"ivx-{n}:ivx-{n} /var/lib/ivx-plugin-state/{n}" in (play / "chowned").read_text() for n in ("chess", "radio"))
+    assert car.one("plugin @chess1.2.0")[0] == 0 and car.one("remove chess")[0] == 0 and (play / "users").read_text().split().count("ivx-chess") == 1 and "ivx-chess" in who(), car.said
+    for name, why in (("zone", "IVX security zone"), ("update", "another's"), ("a" * 28, "too long")):
+        assert car.one("plugin @" + name)[0] == 1 and why in car.said and f"ivx-{name}" not in (play / "users").read_text().split() and not (car.at / f"libexec/ivx/{name}").exists(), car.said
+        car.said = ""
+    (play / "no-useradd").write_text("")
+    assert car.one("plugin @loud1.0.0")[0] == 1 and "ivx-loud" not in who() and car.has() == all_of("1"), car.said
+
+
+def own_users(car):
+    """a whole bundle makes them for all of its plugins, before their folders and keys"""
+    assert car.mender("2"), car.said
+    assert (car.at / "var/play/users").read_text().split().count("ivx-news") == 1 and "ivx-plugin-state/radio" in (car.at / "var/play/chowned").read_text(), car.said
+
+
 def little_room(car):
     """what the car has the same is not kept twice and not counted: a disk with room for the rest takes the bundle, one without does not"""
     free, parts = car.at / "var/play/free", car.shop.out / "bundles/heard"
@@ -1664,7 +1696,7 @@ def tells(car):
     assert car.said.rstrip().endswith("-> 0"), "the agreement is left"
 
 
-CASES = {f.__name__: f for f in (tells, tells_waiting, listing, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, little_room, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (tells, tells_waiting, listing, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -1728,7 +1760,9 @@ CONTROLS = [
     ('order "$2" <', "true <", "plugin_own_only"),
     ('else if (!index(words, " " key " "))', "else if (0)", "plugin_own_only"),
     ('if (index($0, "\\\\"))', "if (0)", "plugin_own_only"),
-    ('|| $(i + 2) != "ivx-" mine', "", "plugin_own_only"),
+    ('named++ || after != ":" || $(i + 2) != "ivx-" mine', 'named++ || after != ":"', "plugin_own_only"),
+    ('if (after != ":" || $(i + 2) != "ivx-" mine) print "its group: the user"; ', "", "plugin_own_only"),
+    ("else if (NR && as != ran)", "else if (0)", "plugin_own_only"),
     ('|| index($(i + 2), "..")', "", "plugin_own_only"),
     ('if (NR && (!named || !ran))', "if (0)", "plugin_own_only"),
     ('[ -n "$ours" ] ||', "true ||", "plugin_refused"),
@@ -1830,6 +1864,10 @@ CONTROLS = [
     ("        3) there= ui_anew=1 ;;", "        3) there= ;;", "plugin_live_keeps"),
     ('if [ "$rc" = 3 ]; then     ', 'if false; then     ', "plugin_live_keeps"),
     ('            come_up ivx-system-ui.service\n', "", "plugin_live_keeps"),
+    ("    users \"$1\" || return 1\n", "", "own_user"),
+    ('    kept_by "$1" || return 1\n', "", "own_users"),
+    ('[ "$of" = "$(its_word "$one")" ] || echo', "true || echo", "own_user"),
+    ('elif cut -d: -f1 "$PASSWD" "$GROUP" | grep', "elif false | grep", "own_user"),
     ('ln "$AT/$now/$file" "$AT/.new/$as"', "true", "little_room"),
     ("if (file[p] in new) s", "if (1) s", "little_room"),
     ('[ "$free" -gt "$need" ] ||', "true ||", "little_room"),

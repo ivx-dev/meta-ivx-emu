@@ -6,7 +6,7 @@
 # It waits for nobody: IVX's own services are its children too (ivx-docs,
 # IVX-PLT-SUP), and Nina needs neither the car's certificate nor etcd. What a
 # child needs is that child's word in the tree: com, which serves mutual TLS
-# only, waits for the certificate in the security zone (needs_path); per lives
+# only, waits for its key and certificate in the security zone (needs_path); per lives
 # without etcd until it answers.
 #
 # systemd restarts the supervisor always and never gives up (the owner's

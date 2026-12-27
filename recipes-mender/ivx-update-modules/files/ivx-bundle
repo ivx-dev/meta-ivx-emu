@@ -73,6 +73,7 @@ KEPT=/var/lib/ivx-plugin-state
 KEY="${IVX_CHECK_KEY:-/etc/kuksa-val/jwt.key}"
 DOMAINS="${IVX_CHECK_DOMAINS:-/usr/share/ivx/vehicle-domains}"
 GROUP="${IVX_CHECK_GROUP:-/etc/group}"
+PASSWD="${IVX_CHECK_PASSWD:-/etc/passwd}"
 DEVICE="${IVX_CHECK_DEVICE:-/var/lib/mender/device_type}"   # device_type=KIND
 TRUST=/security-zone/trust/release       # release.pem and spare.pem: whose artifacts this car takes, as Mender's client has it
 APPLY=/usr/libexec/ivx/ivx-target-apply
@@ -287,7 +288,13 @@ not_given() {
         echo "$list" | grep -v '^group:' | grep -q . || echo "$name: it is empty"
         group=$(echo "$list" | sed -n 's/^group://p')
         [ "$(echo "$list" | grep -c '^group:')" -le 1 ] || echo "$name: more than one group"
-        [ -z "$group" ] || cut -d: -f1 "$GROUP" | grep -q -x -F -e "$group" || echo "$name: no group $group"
+        case "$group" in
+            '') ;;
+            ivx-*)                              # a plugin's own, made with it (`users`), and no other's: a stand-in's is of its group in Theia's tree
+                its=$(files_in "$1" | sed -n "s,^$package /usr/lib/theia/tree[.]d/ivx-\([a-z0-9-]*\)[.]json\$,\1,p" | tr '\n' ' ')
+                case "$ids$its" in *" ${group#ivx-} "* | "${group#ivx-} "*) ;; *) echo "$name: the group $group is not its own" ;; esac ;;
+            *) cut -d: -f1 "$GROUP" | grep -q -x -F -e "$group" || echo "$name: no group $group" ;;
+        esac
         if [ "$(in_state current)" = nothing ] && [ -z "$(whose "$1" "$package")" ] && [ -s "$KEY" ]; then
             echo "$list" | grep -v -E '^(group:[a-z0-9_-]+|(read|actuate|provide)(:[A-Za-z0-9.*]+)?)?$' | sed "s/^/$name: /" || true
             continue
@@ -308,6 +315,37 @@ not_given() {
                         if (how[i] == "reads" && (within(path, domain[i]) || within(domain[i], path)) && !index(ids, " " owner[i] " ")) good = 0
                 if (!good) print name ": " $0
             }'
+    done
+}
+
+# Each plugin's process runs as a user of its own, ivx-NAME (ivx-docs, IVX-PLT-SUP): Theia's supervisor starts it as no other, and its folders
+# and its key are that user's. A package of the marketplace has no script, so the user is made here, of the plugin's checked name, for every
+# plugin that a bundle brings. It stays when the plugin goes: its number is then never another's.
+its_word() { echo "IVX plugin $1"; }
+# Says why the plugins $@ cannot have their users: the name is another's in this car (the zone's, the software's: ivx-zone, ivx-update).
+no_user() {
+    for one in "$@"; do
+        of=$(awk -F: -v u="ivx-$one" '$1 == u { print $5 }' "$PASSWD")
+        if [ -n "$of" ]; then [ "$of" = "$(its_word "$one")" ] || echo "ivx-$one is $of"
+        elif cut -d: -f1 "$PASSWD" "$GROUP" | grep -q -x -F -e "ivx-$one"; then echo "ivx-$one is another's"
+        elif [ ${#one} -gt 27 ]; then echo "ivx-$one is too long a name"; fi
+    done
+}
+# A stand-in is no plugin and has a group in Theia's tree too, ivx-NAME, and so a user.
+plugins_in() { { for p in $(names "$1"); do of_system "$p" || plugins_of "$1" "$p"; done; files_in "$1" | sed -n 's,^[^ ]* /usr/lib/theia/tree[.]d/ivx-\([a-z0-9-]*\)[.]json$,\1,p'; } | sort -u; }
+users() {
+    wrong=$(no_user $(plugins_in "$1"))
+    [ -z "$wrong" ] || { say "no user for a plugin: $wrong" >&2; return 1; }
+    for one in $(plugins_in "$1"); do
+        cut -d: -f1 "$PASSWD" | grep -q -x -F -e "ivx-$one" ||
+            useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /sbin/nologin --comment "$(its_word "$one")" \
+                -K SYS_UID_MIN=700 -K SYS_UID_MAX=899 -K SYS_GID_MIN=700 -K SYS_GID_MAX=899 "ivx-$one" || return 1
+    done
+}
+# What a plugin kept is its user's: before, every plugin ran as Theia's, and in another base the user may have another number.
+kept_by() {
+    for one in $(plugins_in "$1"); do
+        [ ! -d "$KEPT/$one" ] || find "$KEPT/$one" \( ! -user "ivx-$one" -o ! -group "ivx-$one" \) -exec chown -h "ivx-$one:ivx-$one" {} + || return 1
     done
 }
 
@@ -421,6 +459,7 @@ lay() {
             names "$1" | grep -q -x -F -e "$former_only" || ! rpm -q "$former_only" >/dev/null 2>&1 || rpm -e --nodeps "$former_only" || return 1
         done
     fi
+    users "$1" || return 1
     some=$(parts "$1" "$2" "$3")
     # The packages' own scripts start each unit anew as soon as it is laid, between packages of two builds, and `runs` does it again:
     # the screen would go dark twice. Offline, systemctl enables what a script enables and starts nothing.
@@ -429,6 +468,7 @@ lay() {
     # The folders that a plugin asks for: systemd makes them at the car's start, and a plugin that is new here starts before that.
     folders=$( (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^/usr/lib/tmpfiles[.]d/\([^/]*[.]conf\)$,\1,p' | sort -u)
     [ -z "$folders" ] || systemd-tmpfiles --create $folders || return 1
+    kept_by "$1" || return 1
     sync
 }
 
@@ -763,6 +803,8 @@ own_only() {
     files="/usr/lib/theia/tree[.]d/ivx-$2[.]json|/usr/lib/tmpfiles[.]d/ivx-plugin-$2[.]conf"
     above="/usr(/lib(/theia(/tree[.]d)?|/tmpfiles[.]d)?|/libexec(/ivx)?|/share(/ivx(/plugins)?)?)?"
     its=$(sed -n 's/^package \([^ ]*\) .*/\1/p' "$1/bundle")
+    wrong=$(no_user "$2")
+    [ -z "$wrong" ] || no "refused: the plugin $2 cannot have its user: $wrong"
     wrong=$(printf '%s\n' "$its" | grep -v -x -F -e "ivx-plugin-$2" | sed 's/^/the package /'
     for f in "$1"/*.rpm; do
         [ -z "$(rpm -qp --scripts --triggers --filetriggers "$f" 2>/dev/null)" ] || echo "a script"
@@ -791,7 +833,7 @@ own_only() {
             # What is read here must be what rpm lays: of a file that is one with another (a hard link) nothing is read.
             [ "$(sha256sum < "$WORK/tmp/its" | cut -d' ' -f1)" = "$sum" ] || { echo "$path, which cannot be read"; continue; }
             case "$path" in
-                *.conf) grep -v -x -E -e '(#.*)?' -e "d $FOLDERS 0755 root root -" -e "d $FOLDERS/$2 07[05]0 theia theia -" "$WORK/tmp/its" | sed 's/^/the folder line /' ;;
+                *.conf) grep -v -x -E -e '(#.*)?' -e "d $FOLDERS 0755 root root -" -e "d $FOLDERS/$2 07[05]0 ivx-$2 ivx-$2 -" "$WORK/tmp/its" | sed 's/^/the folder line /' ;;
                 *) order "$2" < "$WORK/tmp/its" ;;
             esac
         done
@@ -800,9 +842,9 @@ own_only() {
 }
 
 # What the supervisor is told on stdin (JSON) and may not be by the plugin $1: another group's name, a program that is not the plugin's, a
-# word that is not known here (a processor, a priority), and in a program's surroundings any but Theia's and IVX's own.
+# word that is not known here (a processor, a priority), another user than its own or none, and in a program's surroundings any but Theia's and IVX's own.
 order() {
-    awk -v mine="$1" -v words=" name version strategy max_restarts max_seconds on_limit children type restart shutdown mem_limit_bytes memory_max_bytes start_cmd nodes reporting tipc_type tipc_instance env " '
+    awk -v mine="$1" -v words=" name version strategy max_restarts max_seconds on_limit children type user restart shutdown mem_limit_bytes memory_max_bytes start_cmd nodes reporting tipc_type tipc_instance env " '
         BEGIN { RS = "\001"; FS = "\"" }
         { if (index($0, "\\")) { print "its group: a \\"; exit }
           for (i = 1; i <= NF; i++) {
@@ -819,10 +861,12 @@ order() {
                 else if (!index(words, " " key " ")) print "its group: " key
                 if (key == "name" && deep == 1 && (named++ || after != ":" || $(i + 2) != "ivx-" mine)) print "its group: the name"
                 if (key == "type" && (after != ":" || $(i + 2) != "worker")) print "its group: the type"
+                if (key == "user") { if (after != ":" || $(i + 2) != "ivx-" mine) print "its group: the user"; as++ }
                 if (key == "env" && after !~ /^:[{]/) print "its group: env"
                 if (key == "start_cmd") { if (after != ":[" || index($(i + 2), "/usr/libexec/ivx/" mine "/") != 1 || index($(i + 2), "..")) print "its group: the program " (after == ":[" ? $(i + 2) : ""); ran++ }
             } } }
-        END { if (NR && (!named || !ran)) print "its group: no name or no program" }'
+        END { if (NR && (!named || !ran)) print "its group: no name or no program"
+              else if (NR && as != ran) print "its group: a program without its user" }'
 }
 
 # The version that the plugin $2 says of itself in the bundle in $1.

@@ -11,7 +11,7 @@ LICENSE = "Apache-2.0"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
 
 THEIA_DIST ??= "${TOPDIR}/../theia-dist"
-THEIA_RELEASE ??= "runtime-0.3.6"
+THEIA_RELEASE ??= "runtime-0.3.7"
 
 SRC_URI = "file://theia-supervisor.service \
            file://tipc.conf \
@@ -20,7 +20,7 @@ SRC_URI = "file://theia-supervisor.service \
 S = "${UNPACKDIR}"
 
 # The users that a file of the supervisor's tree may name for its child: IVX's services that are somebody of their own. Any
-# other name is refused, and root always (Theia 0.3.6).
+# other name is refused, and root always (Theia 0.3.7).
 IVX_CHILD_USERS ??= "nina"
 
 inherit allarch systemd

@@ -80,8 +80,8 @@ def main():
         check("com's entry: the zone's key, certificate and CA, mutual TLS required, OpenSSL and p11-kit for com alone",
               done.returncode == 0 and all(env.get(k) == v for k, v in want.items()), (done.stderr, env))
         check("com's entry keeps what it had (its logger, its level)", all(env.get(k) == v for k, v in com_entries(before)[0]["env"].items()))
-        check("com waits for the zone's certificate, and no other child does",
-              [e["name"] for e in _walk(after) if "needs_path" in e] == ["com"] and com[0]["needs_path"] == want["THEIA_COM_TLS_CERT"])
+        check("com waits for the zone's key and certificate, and no other child does",
+              [e["name"] for e in _walk(after) if "needs_path" in e] == ["com"] and com[0]["needs_path"] == [want["THEIA_COM_TLS_KEY"], want["THEIA_COM_TLS_CERT"]])
         for e in com_entries(after):
             del e["needs_path"]
             e["env"] = {k: v for k, v in e["env"].items() if k not in want}

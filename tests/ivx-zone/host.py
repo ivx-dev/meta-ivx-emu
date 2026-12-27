@@ -777,8 +777,8 @@ exec {img.bin}/openssl "$@"
               and "After=ivx-zone.service" in tsvc and "Before=theia-supervisor.service" in tsvc, tsvc)
         check("theia: the zone's first unit does not wait for Theia's key", "theia" not in svc, svc)
         drop = (FILES / "theia-supervisor-zone.conf").read_text() if (FILES / "theia-supervisor-zone.conf").exists() else ""
-        check("theia: Theia's supervisor requires the zone's second unit", "Requires=ivx-zone-theia.service" in drop
-              and "After=ivx-zone-theia.service" in drop, drop)
+        check("theia: Theia's supervisor starts after the zone's second unit, and without it too", "Wants=ivx-zone-theia.service" in drop
+              and "Requires=" not in drop and "After=ivx-zone-theia.service" in drop, drop)
         passwd = (LAYER / "files/ivx-passwd").read_text()
         group = (LAYER / "files/ivx-group").read_text()
         check("theia: the zone's user has a fixed id of its own, no shell and no home of its own to log into",

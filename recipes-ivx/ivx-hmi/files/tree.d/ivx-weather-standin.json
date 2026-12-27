@@ -8,7 +8,7 @@
   "children": [
     {
       "name": "weather_standin",
-      "type": "worker",
+      "type": "worker", "user": "ivx-weather-standin",
       "restart": "permanent",
       "shutdown": 1000,
       "mem_limit_bytes": 1073741824,

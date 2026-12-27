@@ -9,7 +9,7 @@ Exit 0: it fits. 1: it does not, and why is on stdout. Anything else: it could n
 The car reports three things (ivx-bundle report, sent as inventory): its bundle, that bundle's packages and the image's packages, the
 last two as one number each. What they stand for is here, in IVX_STATES:
 
-    base/ANY/rpmdb.sqlite   rpm's own list of an image; group: its /etc/group; own: the list of the bundle that the image laid, if it did
+    base/ANY/rpmdb.sqlite   rpm's own list of an image; group and passwd: its /etc/group and /etc/passwd; own: the list of the bundle that the image laid, if it did
     bundles/NAME/           each bundle that was made: ALL its .rpm files, and `bundle`, the list as it was sent
 
 Of these the car's state is made in a folder, and the car's own module looks at the bundle there (ivx-bundle check): rpm solves it, and
@@ -120,7 +120,7 @@ def fits(artifact, device):
         shutil.copytree(new, t / "work/files", ignore=lambda d, names: [n for n in names if n != "bundle" and not n.endswith(".rpm")])
         r = subprocess.run(["sh", MODULE, "check", str(t / "work")], capture_output=True, text=True, timeout=300,
                            env={**os.environ, "HOME": str(t), "IVX_BUNDLES": str(at), "IVX_CHECK_KEY": str(t / "key"), "IVX_CHECK_DEVICE": str(t / "kind"), "IVX_CHECK_DOMAINS": str(t / "domains"),
-                                "IVX_CHECK_GROUP": str(base / "group")})
+                                "IVX_CHECK_GROUP": str(base / "group"), "IVX_CHECK_PASSWD": str(base / "passwd")})
         if r.returncode:
             said = [x.strip().removeprefix("ivx-bundle: ").removeprefix("refused: ") for x in r.stderr.splitlines() if x.strip() and not NOISE.search(x)]
             raise No("; ".join(said)[:1500] or f"the module ended with {r.returncode}")

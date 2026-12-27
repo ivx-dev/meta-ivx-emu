@@ -8,7 +8,8 @@ alone and stand above what Theia's launcher (theia-run.sh) exports for every chi
   - the key file is the zone's URI form of Theia's key (pkcs11-provider's PEM: the key stays in the token);
   - the certificate is the one a station laid (or a far pack brought), the CA the fleet's, both in the zone;
   - OpenSSL loads pkcs11-provider for com alone, which reaches the token through the zone's p11-kit server;
-  - com waits for that certificate (needs_path): a car without one yet has every other service, and com as soon as it is laid;
+  - com waits for both (needs_path): the zone lays the key at a car's first start, a station the certificate later. A car without them has
+    every other service, and com as soon as they are there;
   - mutual TLS is required, so a key that does not load stops com and never opens a port in plaintext.
 Exactly one entry named com is changed; none, or two, is refused.
 """
@@ -44,7 +45,7 @@ def main(path):
     if len(found) != 1:
         sys.exit(f"com-zone-env: {len(found)} entries named com in {p.name}, not one: nothing changed")
     found[0].setdefault("env", {}).update(COM_ENV)
-    found[0]["needs_path"] = COM_ENV["THEIA_COM_TLS_CERT"]
+    found[0]["needs_path"] = [COM_ENV["THEIA_COM_TLS_KEY"], COM_ENV["THEIA_COM_TLS_CERT"]]
     p.write_text(json.dumps(tree, indent=2) + "\n")
 
 

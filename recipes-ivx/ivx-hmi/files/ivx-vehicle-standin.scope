@@ -1,5 +1,5 @@
 # The Vehicle Observer's stand-in reads who sits where (ivx-hmi vehicle/Seats.h), and nothing else.
-group:theia
+group:ivx-vehicle-standin
 read:Vehicle.Cabin.Seat.Row1.DriverSide.OccupancyStatus
 read:Vehicle.Cabin.Seat.Row1.PassengerSide.OccupancyStatus
 read:Vehicle.Cabin.Seat.Row2.DriverSide.OccupancyStatus
