@@ -160,6 +160,18 @@ class Units(unittest.TestCase):
         (high / "60-y.conf").write_text("[Unit]\nType=oneshot\n# Type=oneshot\n")      # not in its section
         self.assertEqual(self.base(ours)[0], 1)
 
+    def test_a_whole_unit_in_etc_stands_in_for_the_packages_own(self):
+        self.list.write_text("ivx-unit ivx-unit.service oneshot | its pack | stays\n")
+        lib, etc = "usr/lib/systemd/system/ivx-unit.service", "etc/systemd/system/ivx-unit.service"
+        self.package("ivx-unit", {lib: ONCE, etc: ONCE})
+        self.assertEqual(self.bundle(), (0, "units of ours: 2, faults: 0\n"))
+        self.package("ivx-unit", {lib: ONCE, etc: "[Service]\nType=simple\nExecStart=/bin/true\n"})
+        code, said = self.bundle()
+        self.assertEqual(code, 1, said)
+        self.assertEqual(said.count("NOT A ONE-SHOT: ivx-unit ivx-unit.service"), 2, said)      # also the one in /usr/lib: the car does not run it
+        self.package("ivx-unit", {lib: STAYS, etc: ONCE})      # and the other way round, what the car runs is one
+        self.assertEqual(self.bundle()[0], 0)
+
     def test_a_bundles_drop_in_on_a_unit_of_the_base_is_seen(self):
         self.list.write_text("ivx-unit ivx-unit.service oneshot | its pack | stays\n")
         ours = self.package("ivx-unit", {"usr/lib/systemd/system/ivx-unit.service": ONCE})

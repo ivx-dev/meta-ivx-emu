@@ -78,11 +78,12 @@ def settings(said, section):
 
 
 def merged(car, path, section):
-    """[{key: last value}] of the unit at this path: as it is and, of a template, once more for each instance that has drop-ins of its own"""
+    """[{key: last value}] of the unit of this path's name: as it is and, of a template, once more for each instance that has drop-ins of its own"""
     folder, unit = os.path.split(path)
     name, kind = os.path.splitext(unit)
     kind, scope = kind[1:], os.path.basename(folder)
-    tops = [f"{top}/systemd/{scope}" for top in ("etc", "usr/lib")]      # the first that has a file of a name wins
+    tops = [f"{top}/systemd/{scope}" for top in ("etc", "usr/lib")]      # the first that has a file of a name wins, the unit's own too
+    path = next((f"/{top}/{unit}" for top in tops if os.path.lexists(car / top / unit)), path)
     names = [name]
     if name.endswith("@"):
         names += sorted({d.name[:-len(f".{kind}.d")] for top in tops for d in (car / top).glob(f"{glob.escape(name)}?*.{kind}.d")})
