@@ -44,9 +44,11 @@
 # A program that is no plugin sets nothing, unless the image gave it that; to a car with nothing the first bundle is what the image is
 # to others. A car without the key gives no new right.
 #
-# Five packages are the image's and may come with a bundle all the same (OF_IMAGE, a closed list): Theia's three, this module's own, and
-# Tailscale. From the first bundle that has one on it is the bundle's, for good: a bundle without it is refused. The image keeps its own as
-# files (IMAGE), for the way back to a bundle that had none, and one that it does not keep may not come. If Theia is another, its supervisor
+# Six packages are the image's and may come with a bundle all the same (OF_IMAGE, a closed list): Theia's three, this module's own,
+# Tailscale, and the security zone's programs (ivx-zone). From the first bundle that has one on it is the bundle's, for good: a bundle
+# without it is refused. The image keeps its own as files (IMAGE), for the way back to a bundle that had none, and one that it does not
+# keep may not come; but a bundle may bring the very one that is there, and that file is then kept as the image's (`image_keeps`: for an
+# image from before the package was on the list). If Theia is another, its supervisor
 # starts anew, before the groups, and every process of its own tree that ran must run again. This module lays its own package last, when all
 # else runs, and tries what it laid; the states that follow, and the way back, may then be that one's to do. So: what is written to
 # /var/lib/ivx/bundles may get more, and never another meaning.
@@ -84,8 +86,9 @@ PASSWD="${IVX_CHECK_PASSWD:-/etc/passwd}"
 DEVICE="${IVX_CHECK_DEVICE:-/var/lib/mender/device_type}"   # device_type=KIND
 TRUST=/security-zone/trust/release       # release.pem and spare.pem: whose artifacts this car takes, as Mender's client has it
 APPLY=/usr/libexec/ivx/ivx-target-apply
-OF_IMAGE="theia-runtime theia-services theia-rig ivx-update-modules tailscale"
+OF_IMAGE="theia-runtime theia-services theia-rig ivx-update-modules tailscale ivx-zone"
 IMAGE=/usr/share/ivx/image-packages      # PACKAGE.rpm of each of these, as the image has it
+ZONE=/usr/libexec/ivx/ivx-zone
 SELF=/usr/share/mender/modules/v3/ivx-bundle
 THEIA=/opt/theia
 PROC="${IVX_BUNDLE_PROC:-/proc}"
@@ -177,7 +180,7 @@ not_as() {
 
 # What is to be laid of bundle $1 where $2 is or was begun, by the way of bundle $3: a partial one, or a whole one. When a person changes
 # one plugin ($only, see `change`), only what is not there already.
-# Of the image's five always that alone: Theia does not start anew for nothing.
+# Of the image's six always that alone: Theia does not start anew for nothing.
 parts() {
     changed=$({ differ "$1" "$2"; not_as "$1" | cut -d' ' -f2; } | sort -u)
     if [ -n "$(field "$3" from)" ] || [ -n "${only:-}" ]; then echo "$changed"; return; fi
@@ -415,7 +418,7 @@ tokens() {
 
 # What starts of the bundle in $1: systemd's units, and the groups of Theia's tree.
 # A system part's units are nothing without the plugin: they are stopped with it, and not demanded.
-# And the image's five are looked after by themselves (`theia_anew`, `net_anew`, `itself`): this module does not stop what called it.
+# And the image's six are looked after by themselves (`theia_anew`, `net_anew`, `zone_anew`, `itself`): this module does not stop what called it.
 live_files() {
     { for p in $OF_IMAGE; do echo "- $p"; done
       for p in $(names "$1"); do ! of_system "$p" || [ -n "$(whose "$1" "$p")" ] || echo "- $p"; done; files_in "$1"; } |
@@ -479,6 +482,7 @@ sound() { find /etc/pipewire /etc/wireplumber /usr/share/pipewire /usr/share/wir
 
 # Theia as it is laid, and Tailscale, each as one number.
 theia_is() { rpm -q --qf '%{SHA256HEADER}\n' theia-runtime theia-services theia-rig 2>/dev/null; readlink "$THEIA/current" 2>/dev/null || true; }
+zone_is() { rpm -q --qf '%{SHA256HEADER}\n' ivx-zone 2>/dev/null || true; }
 net_is() { rpm -q --qf '%{SHA256HEADER}\n' tailscale 2>/dev/null || true; }
 
 # Theia runs what `current` names. A release that came in another way (theia-release) would stand before what a bundle brings: it is the
@@ -496,7 +500,7 @@ aim_as_before() {
     [ ! -e "$THEIA/$(cat "$AT/.current")/config/executor.json" ] || aim "$(cat "$AT/.current")"
 }
 
-# What bundle $2 brought of the image's five and bundle $1 (or nothing) has not: the image's own files of these.
+# What bundle $2 brought of the image's six and bundle $1 (or nothing) has not: the image's own files of these.
 of_images() {
     for p in $(names "$2"); do
         of_image "$p" || continue
@@ -507,7 +511,7 @@ of_images() {
 # The packages of $1 in one transaction, all or those that changed ($3, see `parts`); what only $2 has is taken out first, for it
 # asks for that build of the others.
 lay() {
-    sound_was=$(sound) theia_was=$(theia_is) net_was=$(net_is)
+    sound_was=$(sound) theia_was=$(theia_is) net_was=$(net_is) zone_was=$(zone_is)
     rpm -qa >/dev/null 2>&1 || rpm --rebuilddb || return 1
     if [ -f "$2/bundle" ]; then
         # A unit whose package goes would run on until the car starts anew: the packages' scripts are not let stop it (below).
@@ -599,6 +603,25 @@ net_anew() {
     echo tailscaled.service
 }
 
+# The security zone's programs, if they are others now: they run at the car's start, and nothing of theirs starts anew here (the shell and
+# this update stand on it). But what waits for a station's certificate waits by the new rule, and they have to take the one that is there.
+zone_anew() {
+    [ -n "${zone_was+x}" ] && [ "$zone_was" != "$(zone_is)" ] || return 0
+    # The look at a certificate that remained as "active" from the start (ivx-zone 0.2) would not be started once more for a new one.
+    systemctl stop ivx-zone-theia-cert.service || true
+    systemctl try-restart ivx-zone-theia-cert.path || true
+    ! grep -q -s theia-look "$ZONE" || sh "$ZONE" theia-look       # one from before does not know the word
+}
+
+# The image's files of what bundle $1 brings just as it is there, if the image keeps none: from here on it does.
+image_keeps() {
+    for p in $(names "$1"); do
+        of_image "$p" && [ ! -e "$IMAGE/$p.rpm" ] || continue
+        [ "$(rpm -qp --qf '%{SHA256HEADER}' "$1/$(file_of "$1" "$p")" 2>/dev/null)" = "$(rpm -q --qf '%{SHA256HEADER}' "$p")" ] || continue
+        cp "$1/$(file_of "$1" "$p")" "$IMAGE/.$p" && chmod 0644 "$IMAGE/.$p" && sync && mv "$IMAGE/.$p" "$IMAGE/$p.rpm" || return 1
+    done
+}
+
 # This module's own package, the last of all, and tried: what cannot answer goes out again at once, by this one, which still runs.
 itself() {
     [ -n "${later:-}" ] || return 0
@@ -620,6 +643,7 @@ itself() {
 runs() {
     systemctl daemon-reload
     theia_anew || { bad=" Theia"; say "does not run:$bad" >&2; return 1; }
+    zone_anew || { bad=" ivx-zone"; say "does not take this car's certificate:$bad" >&2; return 1; }
     net=$(net_anew)
     if [ ! -f "$1/bundle" ]; then theia-tree reload; return; fi         # nothing: nothing to start
     # What the packages' scripts were not let do (see `lay`): the sound server reads its settings anew, if they are others now (all
@@ -805,7 +829,7 @@ there() { for p in $(names "$1"); do ! rpm -q "$p" >/dev/null 2>&1 || echo "$p";
 # All that bundle $1 brought is taken out again: the car has nothing, as before its first one.
 take_out() {
     rpm -qa >/dev/null 2>&1 || rpm --rebuilddb || return 1
-    theia_was=$(theia_is) net_was=$(net_is)
+    theia_was=$(theia_is) net_was=$(net_is) zone_was=$(zone_is)
     laid=$(for p in $(there "$1"); do of_image "$p" || echo "$p"; done)
     images=$(of_images "" "$1")
     [ -z "$images" ] || SYSTEMD_OFFLINE=1 rpm -U --oldpackage --replacepkgs --replacefiles $images || return 1
@@ -1186,10 +1210,14 @@ ArtifactInstall | check)
         [ -z "$has" ] || no "refused: it starts from ${from% *}, and this car has another $(echo $has)"
     fi
     # A package that is there and not of the car's bundle is the image's: the way back could not lay it again.
-    # But for the image's five, if it keeps the very one that is there; the station (check) does not see these files.
+    # But for the image's six, if it or the bundle has the very one that is there; the station (check) does not see these files.
     has=$(for p in $(there "$NEW"); do
         names "$AT/$now" | grep -q -x -F -e "$p" && continue
-        ! of_image "$p" || { [ "$STATE" != check ] && [ "$(rpm -qp --qf '%{SHA256HEADER}' "$IMAGE/$p.rpm" 2>/dev/null)" != "$(rpm -q --qf '%{SHA256HEADER}' "$p")" ]; } || continue
+        if of_image "$p"; then
+            [ "$STATE" != check ] || continue
+            kept="$IMAGE/$p.rpm"; [ -e "$kept" ] || kept="$NEW/$(file_of "$NEW" "$p")"
+            [ "$(rpm -qp --qf '%{SHA256HEADER}' "$kept" 2>/dev/null)" != "$(rpm -q --qf '%{SHA256HEADER}' "$p")" ] || continue
+        fi
         echo "$p"
     done)
     [ -z "$has" ] || no "refused: this car's bundle is $now, and beside it the car has $(echo $has)"
@@ -1204,6 +1232,7 @@ ArtifactInstall | check)
     [ "$STATE" != check ] || exit 0
     parked || no "not now: the car was not parked"
 
+    image_keeps "$NEW" || no "refused: the image's own files could not be kept"
     begin
     forth=1 ran=$now                            # `lay` calls the time `now`
     lay "$AT/$name" "$AT/$now" "$AT/$name" || no "$name: rpm did not get to its end"

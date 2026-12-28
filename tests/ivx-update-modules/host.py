@@ -1,7 +1,8 @@
 """ivx-bundle on the build machine: the module itself and the real rpm in a small root of their own; systemd and Theia are played.
 
     python3 host.py            every case; then each rule taken away in turn, and its case must fail
-    python3 host.py CASE       one, with what the module said
+    python3 host.py CASE...    these, one after the other, with what the module said
+    IVX_TEST_JOBS=1            how many at once (2)
     IVX=<ivx checkout>         vehicle-domains too, against the ledger there
     MENDER_ARTIFACT=<file>     where that tool is, if it is not on PATH: the cases of one plugin alone need the real one
 
@@ -41,7 +42,7 @@ PLAYED = {
     # dark (no Home), dies (systemd starts it again and again), failed (systemd gave it up), lone (not beside lib1), falls (a Theia group that restarts and restarts), late (up only after a few looks, and Theia's groups take long).
     "systemctl": r"""#!/bin/sh
 P=/var/play; [ -z "$SYSTEMD_OFFLINE" ] || exit 0
-how() { n=${1%.service}; cat /usr/libexec/ivx/$n 2>/dev/null || cat /usr/libexec/ivx/${n#ivx-plugin-}/${n#ivx-plugin-} 2>/dev/null || echo gone; }
+how() { n=${1%.service}; [ $n != tailscaled ] || n=tailscale; cat /usr/libexec/ivx/$n 2>/dev/null || cat /usr/libexec/ivx/${n#ivx-plugin-}/${n#ivx-plugin-} 2>/dev/null || echo gone; }
 for u in "$@"; do :; done
 theia() {   # the supervisor and its two programs anew; how: what the theia-services on the disk says
     n=$(($(cat $P/theia 2>/dev/null || echo 0) + 1)); echo $n > $P/theia; rm -rf /var/proc; mkdir /var/proc
@@ -56,7 +57,7 @@ theia() {   # the supervisor and its two programs anew; how: what the theia-serv
 case "$1 $2" in "restart theia-supervisor.service") theia; exit ;; esac
 case "$1" in
 daemon-reload) if [ -e $P/cut-start ]; then rm $P/cut-start; kill -9 -1; fi ;;
-is-enabled) if [ "$u" = ivx-asked.service ]; then echo static; else echo enabled; fi ;;      # both exit 0, as systemd has it
+is-enabled) case " $* " in *" -q "*) exit 0 ;; esac; if [ "$u" = ivx-asked.service ]; then echo static; else echo enabled; fi ;;      # both exit 0, as systemd has it
 start | try-restart) echo "$*" >> $P/begun ;;
 stop) echo "$u" >> $P/stopped ;;
 restart) shift; for u in "$@"; do echo $(($(cat $P/$u 2>/dev/null || echo 0) + 1)) > $P/$u; done ;;
@@ -143,9 +144,12 @@ OPEN = {
     "nowait": (rig(needs=[]), "com does not wait for its KEY"), "otherkey": (rig(env={"THEIA_COM_TLS_KEY": "/etc/key"}, needs=["/etc/key", "/security-zone/certs/crt"]), "THEIA_COM_TLS_KEY is not the zone's"),
     "otherca": (rig(env={"THEIA_COM_TLS_CA": "/security-zone/../etc/ca"}), "THEIA_COM_TLS_CA is not the zone's"),
 }
-OF_IMAGE = ("theia-runtime", "theia-services", "theia-rig", "ivx-update-modules", "tailscale")
-AS_IMAGE = {"theia-runtime": "0.3.3", "theia-services": "0.3.3", "theia-rig": "1", "ivx-update-modules": "1", "tailscale": "1"}
+OF_IMAGE = ("theia-runtime", "theia-services", "theia-rig", "ivx-update-modules", "tailscale", "ivx-zone")
+AS_IMAGE = {"theia-runtime": "0.3.3", "theia-services": "0.3.3", "theia-rig": "1", "ivx-update-modules": "1", "tailscale": "1", "ivx-zone": "1"}
+ZONE = "/usr/libexec/ivx/ivx-zone"     # the security zone's program, which says of the certificate that is there whether it takes it
 LAID = "/usr/share/mender/modules/v3/ivx-bundle"
+# The packages are small, and a compressor of its own on every CPU for each of them stops the machine for everybody.
+RPMBUILD = ("rpmbuild", "-bb", "--quiet", "--define", "_binary_payload w3.zstdio", "--define", "_smp_build_nthreads 1")
 # A later module: it writes more into its files than this one knows, and each may have to go on with the other's.
 LATER = MODULE.replace("#!/bin/sh", "#!/bin/sh\n# later", 1).replace('write mark "$now $name\\n"', 'write mark "$now $name more\\nand more\\n"').replace('former -\\n"', 'former -\\nmore x\\n"').replace(
     'former $former\\n"', 'former $former\\nmore x\\n"')
@@ -160,6 +164,8 @@ def package(out, name, version, how="good", needs="", files=(), gives="", pre=""
     for f, text in files.items():
         (root / f[1:]).parent.mkdir(parents=True, exist_ok=True)
         (root / f[1:]).write_text(text + "\n")
+        if text.startswith("#!"):
+            (root / f[1:]).chmod(0o755)
     spec = out / f"{name}-{version}.spec"
     cut = f"cut-{name}-{version}"
     spec.write_text(f"Name: {name}\nVersion: {version}\nRelease: r0\nSummary: x\nLicense: x\nBuildArch: noarch\n"
@@ -170,7 +176,7 @@ def package(out, name, version, how="good", needs="", files=(), gives="", pre=""
                     + (f"%pre\n{pre}\n" if pre else "") +
                     f"%post\n{CUT % (cut, cut)}\n" + (f"/car/systemctl restart {name}.service || true\n" if unit(name) in files else "") + "%files\n" + "\n".join(files) + "\n"
                     + ("/usr/share/ivx/plugins/" + name.removeprefix("ivx-plugin-") + "\n" if name.startswith("ivx-plugin-") and not name.endswith("-set") else ""))
-    r = subprocess.run(["rpmbuild", "-bb", "--quiet", "--define", f"_topdir {out}/b-{name}-{version}", "--define", f"_rpmdir {out}/rpms", str(spec)],
+    r = subprocess.run([*RPMBUILD, "--define", f"_topdir {out}/b-{name}-{version}", "--define", f"_rpmdir {out}/rpms", str(spec)],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     return out / "rpms/noarch" / f"{name}-{version}-r0.noarch.rpm"
@@ -201,7 +207,7 @@ def config(out, name, version, kind="ivx-emu", zone="Europe/Somewhere", more=(),
                     + ("%post\ntrue\n" if script else "")
                     + "%files\n" + "\n".join(f"%attr(0755,root,root) {f}" if f == program else f for f in files)
                     + ("\n/etc/ivx/target.d/linked" if link else "") + "\n")
-    r = subprocess.run(["rpmbuild", "-bb", "--quiet", "--define", f"_topdir {out}/b-{name}-{version}", "--define", f"_rpmdir {out}/rpms", str(spec)],
+    r = subprocess.run([*RPMBUILD, "--define", f"_topdir {out}/b-{name}-{version}", "--define", f"_rpmdir {out}/rpms", str(spec)],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     return out / "rpms/noarch" / f"{name}-{version}-r0.noarch.rpm"
@@ -251,7 +257,7 @@ def shown(out, name, version, how="good", *more, says=None, shell="1", tree=None
     spec.write_text(f"Name: {package}\nVersion: {version}\nRelease: r0\nSummary: x\nLicense: x\nBuildArch: noarch\nRequires: ivx-system-ui = {shell}\n{head}\n%description\nx\n"
                     f"%install\nmkdir -p %{{buildroot}}\ncp -a {root}/. %{{buildroot}}/\n{scripts}\n%files\n%defattr(0644,root,root,0755)\n"
                     + "".join(f"%dir {d}\n" for d in mine) + "".join(f"{mode.get(f, '')} {f}\n" for f in [*files, *([link[0]] if link else []), *([twin[1]] if twin and twin[1] not in files else [])]) + also + "\n")
-    r = subprocess.run(["rpmbuild", "-bb", "--quiet", "--define", f"_topdir {out}/b-{package}-{version}", "--define", f"_rpmdir {out}/rpms", str(spec)], capture_output=True, text=True)
+    r = subprocess.run([*RPMBUILD, "--define", f"_topdir {out}/b-{package}-{version}", "--define", f"_rpmdir {out}/rpms", str(spec)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     return out / "rpms/noarch" / f"{package}-{version}-r0.noarch.rpm"
 
@@ -295,7 +301,7 @@ class Shop:
         for d in (out, *(out / k for k in ("wider", "core", *WRONG))):
             (d / "rpms/noarch").mkdir(parents=True)      # or two rpmbuilds make it at once, and one fails
         jobs = {}
-        with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
             for v, ui, core, radio in (
                     ("1", "good", "good", "good"), ("2", "good", "good", "good"), ("3", "good", "good", "bad"), ("4", "dark", "good", "good"),
                     ("5", "good", "flaps", "good"), ("6", "good", "bad", "good"), ("7", "late", "good", "good"), ("8", "good", "dies", "good"), ("9", "good", "failed", "good"), ("10", "good", "good", "falls")):
@@ -328,6 +334,7 @@ class Shop:
                 jobs["theia-services-" + k] = pool.submit(package, out / ("five" + k), "theia-services", "0.4.0", how)
             for v, how in (("2", "good"), ("3", "bad")):
                 jobs["tailscale" + v] = pool.submit(package, out, "tailscale", v, how, "", [unit("tailscaled")])
+                jobs["zone" + v] = pool.submit(package, out, "ivx-zone", v, how, "", [(ZONE, f"{v} {how}\n[ $1 = theia-look ] && echo {v} looks && {'true' if how == 'good' else 'false'}")])
             for k, files in {"new": rig(run="# new"), **{k: f for k, (f, _) in OPEN.items()}}.items():
                 (out / ("rig" + k) / "rpms/noarch").mkdir(parents=True)
                 jobs["rig" + k] = pool.submit(package, out / ("rig" + k), "theia-rig", "2", "good", "", files)
@@ -399,7 +406,7 @@ class Shop:
         both = ("theia-runtime-new", "theia-services-new")
         self.bundle("theia", *two, *both, theia="0.4.0")
         self.bundle("theiaagain", *(p + "7" for p in ("ui", "core", "radio", "news")), *both, theia="0.4.0")
-        self.bundle("theialess", *(p + "7" for p in ("ui", "core", "radio", "news")))
+        self.bundle("theialess", *(p + "7" for p in ("ui", "core", "radio", "news")), theia="0.4.0", gone=["theia-runtime", "theia-services"])      # not even by name
         self.bundle("theiawrong", *two, *both)
         for k in ("bad", "flaps"):
             self.bundle("theia" + k, *two, "theia-runtime-new", "theia-services-" + k, theia="0.4.0")
@@ -407,6 +414,8 @@ class Shop:
             self.bundle("rig" + k, *two, "rig" + k)
         for v in "23":
             self.bundle("net" + v, *two, "tailscale" + v)
+            self.bundle("safe" + v, *two, "zone" + v)
+        self.bundle("safe1", *two, "image-ivx-zone")
         for v in "2345":
             self.bundle("module" + v, *two, "module" + v)
         self.bundle("moduleback", *(p + "7" for p in ("ui", "core", "radio", "news")), "image-ivx-update-modules")
@@ -515,6 +524,9 @@ class Shop:
         for p in parts:
             shutil.copy(self.rpm[p], d)
         subprocess.run([str(LIST), "b" + name, theia, qt, str(d), *([str(start), *gone] if start else [])], check=True, stderr=subprocess.DEVNULL)
+        if gone and not start:
+            with (d / "bundle").open("a") as f:
+                f.writelines(f"gone {p}\n" for p in gone)
         return d
 
 
@@ -620,8 +632,14 @@ class Car:
             f = self.at / "libexec/ivx" / name
             assert (f if f.exists() else f.parent / short / short).read_text().split()[0] == out[name], f"{name}: rpm says {out[name]}, the disk not"
         assert {"ivx-plugin-" + f.name if f.is_dir() else f.name for f in (self.at / "libexec/ivx").iterdir()} - {"ivx-target-apply", "ivx-plugins"} == programs, "a file that no package has"
-        self.image = {k: out.get(k) for k in OF_IMAGE}
+        self.of_image = {k: out.get(k) for k in OF_IMAGE}
         return {k.removeprefix("ivx-plugin-"): v for k, v in out.items() if k not in (*OF_IMAGE, "qtbase")}
+
+    @property
+    def image(self):
+        """What rpm and the disk say of the image's packages, now"""
+        self.has()
+        return self.of_image
 
     def state(self):
         d = self.at / "var/lib/ivx/bundles"
@@ -1814,7 +1832,7 @@ def tells(car):
     assert car.said.rstrip().endswith("-> 0"), "the agreement is left"
 
 
-# ---- the image's five that a bundle may bring ------------------------------------------
+# ---- the image's six that a bundle may bring ------------------------------------------
 
 def theia_starts(car):
     return int((car.at / "var/play/theia").read_text())
@@ -1865,6 +1883,8 @@ def theia_idle(car):
     """a program of Theia's that did not run before, com without a certificate, is not looked at; one that did is"""
     (car.at / "var/play/no-certificate").touch()
     assert not car.mender("theia") and "Theia does not run: com" in car.said
+    assert car.rolled == 1 and "is not good either" in car.said, "com runs no more in the former one either, and that is said"
+    car.rolled = 0
     as_before(car)
     car.sh("systemctl restart theia-supervisor.service")
     assert car.mender("theia") and "Theia's com did not run before" in car.said
@@ -1910,7 +1930,7 @@ def theia_nothing(car):
 
 
 def five_digest(car):
-    """the base is the same one with a bundle that brings some of the five"""
+    """the base is the same one with a bundle that brings some of the six"""
     base = lambda: [x for x in car.sh("ivx-bundle report").stdout.splitlines() if x.startswith("ivx_base_digest=")]  # noqa: E731
     was = base()
     assert was and car.mender("theia") and base() == was, (was, base())
@@ -1942,6 +1962,30 @@ def net(car):
     assert car.mender("net2") and car.has() == all_of("2") and car.image == {**AS_IMAGE, "tailscale": "2"} and theia_starts(car) == was
 
 
+def safe_zone(car):
+    """other programs of the security zone: they have to take the car's certificate, what waits for one waits anew, and nothing else of theirs starts"""
+    was = theia_starts(car)
+    assert not car.mender("safe3") and "3 looks" in car.said and "certificate: ivx-zone" in car.said, car.said
+    as_before(car)
+    for f in ("begun", "stopped"):
+        (car.at / "var/play" / f).unlink(missing_ok=True)
+    assert car.mender("safe2") and car.has() == all_of("2") and car.image == {**AS_IMAGE, "ivx-zone": "2"} and theia_starts(car) == was, car.said
+    assert "2 looks" in car.said and "try-restart ivx-zone-theia-cert.path" in (car.at / "var/play/begun").read_text().splitlines()
+    assert "ivx-zone-theia-cert.service" in (car.at / "var/play/stopped").read_text().splitlines(), "it remains from the start, and looks at no new one"
+
+
+def safe_zone_unkept(car):
+    """an image from before the zone was on the list keeps no file of it: another is refused; the very same one goes in and is the image's from then on"""
+    kept = car.at / "share-ivx/image-packages/ivx-zone.rpm"
+    kept.unlink()
+    assert not car.mender("safe2") and "beside it the car has ivx-zone" in car.said, car.said
+    untouched(car)
+    assert not kept.exists()
+    assert car.mender("safe1") and car.has() and car.image == AS_IMAGE and kept.read_bytes() == car.shop.rpm["image-ivx-zone"].read_bytes(), car.said
+    assert not car.mender("safe3") and car.rolled == 0 and car.has() and car.image == AS_IMAGE, car.said
+    assert car.mender("safe2") and car.has() and car.image == {**AS_IMAGE, "ivx-zone": "2"}, car.said
+
+
 def module_itself(car):
     """the module lays its successor, which commits; the successor lays the older one again, and takes back what it did"""
     car.by = LAID
@@ -1954,7 +1998,7 @@ def module_itself(car):
 def module_bad(car):
     """a module that ends, that cannot be read, or that reads the mark in another way: the former one again, by the one that runs"""
     car.by = LAID
-    for v in "345":
+    for v in "534":                 # the last one first: each way back lays the image's own module, and a control's is gone with it
         car.said = ""
         assert not car.mender("module" + v) and "the new update module does not answer" in car.said, (v, car.said)
         as_before(car)
@@ -1969,6 +2013,10 @@ def module_cut(place, by):
         assert ("# later" in is_[:40]) == (by == "later"), "another version goes on than this case is for"
         code, half = car.starts()
         assert code == 0 and half == all_of("1"), (code, half)
+        if by == "later":                   # it wrote more into the state, which nobody minds
+            state = car.at / "var/lib/ivx/bundles/state"
+            assert "more x" in state.read_text()
+            state.write_text(state.read_text().replace("more x\n", ""))
         as_before(car)
         assert car.mender("module2") and car.image["ivx-update-modules"] == "2"
     case.__doc__ = f"the power goes while the module lays its successor ({place}): the {by} one takes it back"
@@ -1978,10 +2026,11 @@ def module_cut(place, by):
 def module_reads(car):
     """what the later module wrote is read by this one: a mark and a state with more in them"""
     at = car.at / "var/lib/ivx/bundles"
-    assert car.mender("2")
+    assert car.mender("more")      # it has a package more, which goes only if its name is read right
     (at / "state").write_text("current b1\nformer -\nmore x\n")
-    (at / "mark").write_text("b1 b2 more\nand more\n")
+    (at / "mark").write_text("b1 bmore more\nand more\n")
     assert car.module("resume") == 0
+    car.module("Cleanup")
     car.rolled = 0
     as_before(car)
 
@@ -1998,7 +2047,7 @@ def theia_cut(place):
 
 
 
-CASES = {f.__name__: f for f in (theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -2031,8 +2080,13 @@ CONTROLS = [
     ('! grep -q -s -x -F -e "$one" "$AT/.idle"', "true", "theia_idle"),
     ('[ -n "$out" ] || [ "$run" != "$stays" ]', '[ -n "$out" ]', "theia_does_not_run"),
     ('echo "$run" | grep -q "^$one " || echo "$one"', "true", "theia_idle"),
-    ('! of_image "$p" || { [ "$STATE" != check ] &&', '! of_image "$p" || { false &&', "five_kept"),
-    ('[ "$STATE" != check ] && [ "$(rpm -qp', '[ "$(rpm -qp', "five_station"),
+    ("""[ "$(rpm -qp --qf '%{SHA256HEADER}' "$kept" 2>/dev/null)" != "$(rpm -q --qf '%{SHA256HEADER}' "$p")" ] || continue""", "continue", "five_kept"),
+    ('[ "$STATE" != check ] || continue\n            kept=', "kept=", "five_station"),
+    ('[ -e "$kept" ] || kept="$NEW/$(file_of "$NEW" "$p")"', ":", "safe_zone_unkept"),
+    ('mv "$IMAGE/.$p" "$IMAGE/$p.rpm" || return 1', ":", "safe_zone_unkept"),
+    ('|| sh "$ZONE" theia-look', "|| true", "safe_zone"),
+    ("systemctl try-restart ivx-zone-theia-cert.path || true", ":", "safe_zone"),
+    ("systemctl stop ivx-zone-theia-cert.service || true", ":", "safe_zone"),
     ('|| $1 == "image" { print', "{ print", "five_digest"),
     ('systemctl restart tailscaled.service || true\n    echo tailscaled.service', ":", "net"),
     ('tell installing "waiting', ': "waiting', "tells_waiting"),
@@ -2143,7 +2197,7 @@ CONTROLS = [
     ('        [ "$rc" = 3 ] && [ "$(date +%s)" -lt "$until" ] || break\n        until theia-tree list', '        break\n        until theia-tree list', "gives_up"),
     ('                [ "$rc" = 3 ] && [ "$(date +%s)" -lt "$until" ] || break', "                break", "gives_up"),
     ("udevadm control --reload && udevadm trigger --action=add && udevadm settle -t 20", "true", "once"),
-    ("SYSTEMD_OFFLINE=1 rpm -U", "rpm -U", "once"),
+    ("SYSTEMD_OFFLINE=1 rpm -U --oldpackage --replacepkgs --replacefiles $some $images", "rpm -U --oldpackage --replacepkgs --replacefiles $some $images", "once"),
     ('|| systemctl start "$u" || true', "|| true", "once"),
     ('        [ "$STATE" != check ] || was=$(given "$package" "$name")\n', "", "station"),
     ('[ -z "$(not_as "$AT/$now")" ] || of=changed', "true", "station_not_known"),
@@ -2255,11 +2309,14 @@ def main():
     with tempfile.TemporaryDirectory() as t:
         shop = Shop(pathlib.Path(t))
         if sys.argv[1:]:
-            wrong, said = run(shop, sys.argv[1])
-            print(said, wrong or "PASS", sep="\n")
-            return bool(wrong)
+            bad = 0
+            for name in sys.argv[1:]:
+                wrong, said = run(shop, name)
+                bad += bool(wrong)
+                print(said, f"{'FAIL' if wrong else 'PASS'} {name} {wrong or ''}", sep="\n", flush=True)
+            return bool(bad)
         bad = 0
-        with concurrent.futures.ThreadPoolExecutor(12) as pool:
+        with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("IVX_TEST_JOBS", "2"))) as pool:
             for name, (wrong, _) in zip(CASES, pool.map(lambda n: run(shop, n), CASES)):
                 bad += bool(wrong)
                 print("FAIL" if wrong else "PASS", name, "-", CASES[name].__doc__, wrong or "")

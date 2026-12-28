@@ -1,9 +1,9 @@
 [Unit]
 Description=IVX: Theia's certificate, laid by a station, is looked at
-# The station (ivxemu certify) lays certs/device.crt by a rename; a certificate refused is set aside, so this waits again.
+# The station (ivxemu certify) lays certs/device.crt.laid by a rename. Looked at, it is device.crt or device.crt.refused, so this waits again.
 
 [Path]
-PathExists=/security-zone/certs/device.crt
+PathExists=/security-zone/certs/device.crt.laid
 Unit=ivx-zone-theia-cert.service
 
 [Install]

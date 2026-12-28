@@ -29,7 +29,7 @@ SOFTHSM=${IVX_ZONE_SOFTHSM:-/usr/lib/softhsm/libsofthsm2.so}
 LIBEXEC=${IVX_ZONE_LIBEXEC:-/usr/libexec/ivx}
 
 WHO="the update client and the shell server stay"
-case ${1:-} in theia|theia-cert) WHO="Theia stays";; esac
+case ${1:-} in theia|theia-cert|theia-look) WHO="Theia stays";; esac
 no() {
     echo "ivx-zone: REFUSED: $*" >&2
     echo "ivx-zone: $WHO down until this is mended (a new enrolment makes new keys)" >&2
@@ -61,7 +61,7 @@ file_in() {     # text, file, mode: written whole or not at all
 # user (ivx-zone) owns that store, and p11-kit server, run as that user, serves the token to theia's uid alone. com
 # holds the PIN of this one token, in a file of its own: the PIN gives no key (it is not extractable, and the store is
 # unreadable to theia), only use through that socket. Its request (certs/device.csr, CN = id/unit) goes to the fleet's
-# station, which lays certs/device.crt; certs/device.uri.pem is the key's PKCS#11 URI in the PEM form com's OpenSSL
+# station, which lays certs/device.crt.laid; certs/device.uri.pem is the key's PKCS#11 URI in the PEM form com's OpenSSL
 # reads as a key file (pkcs11-provider's). The same rules as the update client's key: made once, never destroyed, a
 # lost public file written again from the key, a missing key refused.
 #
@@ -114,16 +114,42 @@ theia_vars() {
     }
 }
 
-# A certificate for Theia, laid by a station (or brought by a far pack): of Theia's key, for this unit alone, of this unit's
-# fleet. Good: the enrolment code and the request (the code stands in it) are gone. Not: it is set aside, and the code and the
-# request stay for the next try.
+# A certificate for Theia is laid by a station (or brought by a far pack) as certs/device.crt.laid, by a rename; certs/device.crt is the
+# name of one that was found good here, and com waits for that name. Looked at: of Theia's key, for this unit alone, of this unit's
+# fleet. Not by the clock: a board without a battery starts before the certificate's first day, and its last day is the end of time (a
+# certificate is for the board's life). `wrong` says what is wrong with the one in file $1; nothing: it is good.
+wrong() {
+    [ "$(plain openssl x509 -in "$1" -noout -pubkey 2>/dev/null)" = "$(cat "$PUB" 2>/dev/null)" ] || { echo "not of its key (certs/device.pub)"; return; }
+    vault_named "$1" || { echo "not of this unit ($unit) as the fleet's vault names a unit (OU=rig, O=perotheia fleet, its names)"; return; }
+    plain openssl verify -no_check_time -CAfile "$Z/trust/fleet-ca.crt" "$1" >/dev/null 2>&1 || echo "not of this unit's fleet (trust/fleet-ca.crt)"
+}
+# The clock is not before the first day of a certificate that was found good ($1), as it is not before the pack's (ivx-unit): only ever
+# forward. The right time is the network's, later.
+not_before() {
+    first=$(plain openssl x509 -in "$1" -noout -startdate 2>/dev/null) && first=$(date -d "${first#notBefore=}" +%s) || return 0
+    [ "$(date +%s)" -lt "$first" ] || return 0
+    if ${IVX_ZONE_SET_CLOCK:-date -s} "@$first" >/dev/null; then say "the clock was before the certificate's first day: moved forward to it"
+    else say "the clock is before the certificate's first day, and could not be moved" >&2; fi
+}
+# Good: it gets its name, and the enrolment code and the request (the code stands in it) are gone. Not: it is set aside, and the code
+# and the request stay for the next try.
 theia_cert_good() {
     C=$Z/certs/device.crt
-    aside() { mv -f "$C" "$C.refused"; no "the certificate laid for Theia is $1: set aside as certs/device.crt.refused"; }
-    [ "$(plain openssl x509 -in "$C" -noout -pubkey 2>/dev/null)" = "$(cat "$PUB" 2>/dev/null)" ] || aside "not of its key (certs/device.pub)"
-    vault_named "$C" || aside "not of this unit ($unit) as the fleet's vault names a unit (OU=rig, O=perotheia fleet, its names)"
-    plain openssl verify -CAfile "$Z/trust/fleet-ca.crt" "$C" >/dev/null 2>&1 || aside "not of this unit's fleet (trust/fleet-ca.crt)"
-    chmod 0644 "$C"
+    for one in "$C.laid" "$C"; do
+        [ -s "$one" ] || continue
+        why=$(wrong "$one")
+        if [ -n "$why" ]; then
+            mv -f "$one" "$C.refused"
+            sync
+            # beside it there may be the good one from before: com starts with that, and the clock is not before it either
+            [ "$one" = "$C" ] || [ ! -s "$C" ] || [ -n "$(wrong "$C")" ] || not_before "$C"
+            no "the certificate laid for Theia is $why: set aside as certs/device.crt.refused"
+        fi
+        not_before "$one"
+        chmod 0644 "$one"
+        [ "$one" = "$C" ] || { sync; mv -f "$one" "$C"; }
+        break
+    done
     wipe_import
     rm -f "$Z/certs/device.csr"
     sync
@@ -144,7 +170,7 @@ theia_key() {
     else
         # never made, or cut off before the key was made: then no request was written, and nobody can have asked a
         # certificate for it. A request or a certificate means a key that may be the unit's identity: never made anew.
-        [ ! -e "$Z/certs/device.csr" ] && [ ! -e "$Z/certs/device.crt" ] \
+        [ ! -e "$Z/certs/device.csr" ] && [ ! -e "$Z/certs/device.crt" ] && [ ! -e "$Z/certs/device.crt.laid" ] \
             || no "Theia's key cannot be read (its public half or PIN is lost) and a certificate may have been asked for it (certs/device.csr or certs/device.crt): it is not made anew; a person looks"
         origin=zone
         if [ -s "$IMPORT/theia.key" ]; then
@@ -176,8 +202,8 @@ slots.mechanisms = -CKM_ECDSA_SHA1,CKM_ECDSA_SHA224,CKM_ECDSA_SHA256,CKM_ECDSA_S
         if [ "$origin" = pack ]; then
             cp "$IMPORT/theia.crt" "$Z/certs/device.crt.new"
             chmod 0644 "$Z/certs/device.crt.new"
-            mv -f "$Z/certs/device.crt.new" "$Z/certs/device.crt"
-            say "Theia's key came from the pack (the named far path) and is in the token now; its certificate is certs/device.crt"
+            mv -f "$Z/certs/device.crt.new" "$Z/certs/device.crt.laid"
+            say "Theia's key came from the pack (the named far path) and is in the token now; its certificate is looked at as a station's is"
         else
             say "Theia's key is made in the engine; its public half is certs/device.pub"
         fi
@@ -190,8 +216,8 @@ slots.mechanisms = -CKM_ECDSA_SHA1,CKM_ECDSA_SHA224,CKM_ECDSA_SHA256,CKM_ECDSA_S
         wipe_import
         say "the pack's key for Theia is the token's; the pack's copies are wiped"
     fi
-    # A pending enrolment that was cut after the certificate was laid: looked at now, as theia-cert would have.
-    if [ -s "$Z/certs/device.crt" ] && { [ -d "$IMPORT" ] || [ -e "$Z/certs/device.csr" ]; }; then
+    # The pack's certificate, or a pending enrolment that was cut after the certificate was laid: looked at now, as theia-cert would have.
+    if [ -s "$Z/certs/device.crt.laid" ] || { [ -s "$Z/certs/device.crt" ] && { [ -d "$IMPORT" ] || [ -e "$Z/certs/device.csr" ]; }; }; then
         theia_cert_good
     fi
     # The request: CN = the device id alone, and the pack's enrolment code as its one challengePassword, signed with it (the
@@ -242,11 +268,20 @@ if [ "${1:-}" = theia ]; then
     theia_key
     exit 0
 fi
-if [ "${1:-}" = theia-cert ]; then        # ivx-zone-theia-cert.path: a station has laid certs/device.crt
+if [ "${1:-}" = theia-cert ]; then        # at every start, before Theia; and ivx-zone-theia-cert.path: a station has laid certs/device.crt.laid
     theia_vars
-    [ -s "$Z/certs/device.crt" ] || { say "no certificate for Theia yet"; exit 0; }
+    [ -s "$Z/certs/device.crt" ] || [ -s "$Z/certs/device.crt.laid" ] || { say "no certificate for Theia yet"; exit 0; }
     theia_cert_good
     ${IVX_ZONE_SYSTEMCTL:-systemctl} start --no-block theia-supervisor.service
+    exit 0
+fi
+
+if [ "${1:-}" = theia-look ]; then        # an update brought this program: does it take the certificate that is there? Nothing is changed
+    theia_vars
+    [ -s "$Z/certs/device.crt" ] || { say "no certificate for Theia yet"; exit 0; }
+    why=$(wrong "$Z/certs/device.crt")
+    [ -z "$why" ] || { say "Theia's certificate is $why" >&2; exit 1; }
+    say "Theia's certificate is good"
     exit 0
 fi
 

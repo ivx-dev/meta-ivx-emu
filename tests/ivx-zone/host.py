@@ -614,11 +614,11 @@ exec {img.bin}/openssl "$@"
             ca_crt, ca_key = ca or (uz / "trust/fleet-ca.crt", u / "ca.key")
             out = u / "station.crt"
             vault(csr or uz / "certs/device.csr", UNIT, out, ca_crt, ca_key)
-            shutil.copy(out, uz / "certs/device.crt")
+            shutil.copy(out, uz / "certs/device.crt.laid")
 
         def lay_forged(uz, u, subj, san):
             forged(uz / "certs/device.csr", u / "station.crt", uz / "trust/fleet-ca.crt", u / "ca.key", subj, san)
-            shutil.copy(u / "station.crt", uz / "certs/device.crt")
+            shutil.copy(u / "station.crt", uz / "certs/device.crt.laid")
 
         def started():
             log = at / "systemctl.log"
@@ -669,10 +669,10 @@ exec {img.bin}/openssl "$@"
                 lay_forged(uz, u, f"/CN={UNIT}/O=perotheia fleet/OU=rig", "DNS:rig.fleet.theia")
             code, said = start(u, "theia-cert")
             check(f"enrolment: a certificate {what} is refused and set aside; the code and the request stay; Theia is not started",
-                  code != 0 and "REFUSED" in said and not (uz / "certs/device.crt").exists() and (uz / "certs/device.crt.refused").exists()
+                  code != 0 and "REFUSED" in said and not (uz / "certs/device.crt").exists() and not (uz / "certs/device.crt.laid").exists() and (uz / "certs/device.crt.refused").exists()
                   and (uz / "import/enrol-code").exists() and (uz / "certs/device.csr").exists() and not started(), said)
         sign(uz, u)
-        crt = (uz / "certs/device.crt").read_bytes()
+        crt = (uz / "certs/device.crt.laid").read_bytes()
         code, said = start(u, "theia-cert")
         check("enrolment: the station's good certificate: the code and the request are gone, the certificate 0644, Theia started",
               code == 0 and not (uz / "import").exists() and not (uz / "certs/device.csr").exists()
@@ -695,6 +695,80 @@ exec {img.bin}/openssl "$@"
         check("enrolment: cut after the certificate was laid, before it was looked at: the next start does the same, without starting Theia itself",
               code == 0 and not (uz / "import").exists() and not (uz / "certs/device.csr").exists() and (uz / "certs/device.crt").exists()
               and not started(), said)
+        # A board without a battery starts with an old clock: here it is the certificate's first day that is after now.
+        (at / "clock").write_text(f"#!/bin/sh\necho \"$@\" >> {at}/clock.log\n")
+        (at / "clock").chmod(0o755)
+        clock = {"IVX_ZONE_SET_CLOCK": str(at / "clock")}
+
+        def moved():
+            log = at / "clock.log"
+            said = log.read_text() if log.exists() else ""
+            log.unlink(missing_ok=True)
+            return said
+
+        def later(uz, u, to, ca=None):
+            """a certificate in the vault's form whose first day is 1 January 2090"""
+            ca_crt, ca_key = ca or (uz / "trust/fleet-ca.crt", u / "ca.key")
+            ext, db = u / "later.ext", u / "later"
+            shutil.rmtree(db, ignore_errors=True)
+            db.mkdir()
+            (db / "index").write_text("")
+            (db / "serial").write_text("7001\n")
+            ext.write_text(f"[ca]\ndefault_ca=c\n[c]\ndatabase={db}/index\nserial={db}/serial\nnew_certs_dir={db}\ndefault_md=sha256\npolicy=p\nx509_extensions=e\n"
+                           "[p]\ncommonName=supplied\norganizationName=optional\norganizationalUnitName=optional\n"
+                           f"[e]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyAgreement\nextendedKeyUsage=clientAuth,serverAuth\nsubjectAltName={names}\n")
+            subprocess.run(["openssl", "ca", "-batch", "-notext", "-preserveDN", "-config", ext, "-in", uz / "certs/device.csr", "-cert", ca_crt, "-keyfile", ca_key, "-subj", f"/CN={UNIT}/O=perotheia fleet/OU=rig",
+                            "-startdate", "20900101000000Z", "-enddate", "99991231235959Z", "-out", u / "later.crt"], env=plain, check=True, capture_output=True)
+            shutil.copy(u / "later.crt", uz / to)
+
+        for what, to in (("laid by a station", "certs/device.crt.laid"), ("there since a start before", "certs/device.crt")):
+            u, uz = code_unit()
+            start(u, "theia")
+            later(uz, u, to)
+            started()
+            code, said = start(u, "theia-cert", **clock)
+            check(f"clock: a good certificate {what}, its first day after now: kept, Theia started, the clock moved forward to that day, and it says so",
+                  code == 0 and (uz / "certs/device.crt").read_bytes() == (u / "later.crt").read_bytes() and not (uz / "certs/device.crt.refused").exists()
+                  and moved() == "@3786912000\n" and "moved forward" in said and "start --no-block theia-supervisor.service" in started(), said)
+        code, said = start(u, "theia-look", **clock)
+        check("look: an update asks whether the certificate is good: yes, and nothing is changed", code == 0 and not moved() and not started()
+              and (uz / "certs/device.crt").exists(), said)
+        for what, how in (("of another fleet", {"ca": (other_ca / "ca.crt", other_ca / "ca.key")}), ("of another key", {})):
+            u, uz = code_unit()
+            start(u, "theia")
+            later(uz, u, "certs/device.crt", **how)
+            if not how:
+                (uz / "certs/device.pub").write_text("another\n")
+            code, said = start(u, "theia-look", **clock)
+            check(f"look: one {what}: no, and it stays where it is", code != 0 and (uz / "certs/device.crt").exists() and not moved(), said)
+            started()
+            code, said = start(u, "theia-cert", **clock)
+            check(f"clock: one {what}, its first day after now: set aside, the clock is not touched, Theia not started",
+                  code != 0 and not (uz / "certs/device.crt").exists() and (uz / "certs/device.crt.refused").exists() and not moved() and not started(), said)
+        u, uz = code_unit()
+        start(u, "theia")
+        sign(uz, u)
+        start(u, "theia-cert", **clock)
+        check("clock: a good certificate whose first day is past: the clock is not touched", not moved())
+        good = (uz / "certs/device.crt").read_bytes()
+        (uz / "certs/device.crt.laid").write_text("no certificate\n")
+        code, said = start(u, "theia-cert", **clock)
+        check("enrolment: a bad one laid beside a good one: the bad one is set aside, the good one stays", code != 0 and "REFUSED" in said
+              and (uz / "certs/device.crt").read_bytes() == good and (uz / "certs/device.crt.refused").read_text() == "no certificate\n"
+              and not (uz / "certs/device.crt.laid").exists(), said)
+        u, uz = code_unit()
+        start(u, "theia")
+        later(uz, u, "certs/device.crt")
+        for what, text, moves in (("a good one whose first day is after now: the clock is moved to the good one's day", None, True),
+                                  ("one that is not good either: the clock is not touched", "no certificate\n", False)):
+            if text:
+                (uz / "certs/device.crt").write_text(text)
+            (uz / "certs/device.crt.laid").write_text("no certificate\n")
+            there = (uz / "certs/device.crt").read_bytes()
+            code, said = start(u, "theia-cert", **clock)
+            check(f"clock: a bad one laid beside {what}", code != 0 and "REFUSED" in said and moved() == ("@3786912000\n" if moves else "")
+                  and (uz / "certs/device.crt").read_bytes() == there and not (uz / "certs/device.crt.laid").exists(), said)
+        started()
         # the certificate that theia made with the vault's own code (vault-fixture/README): the check takes it as it is
         u = unit()
         start(u)
@@ -721,13 +795,15 @@ exec {img.bin}/openssl "$@"
         check("enrolment: theia-cert before any certificate: nothing to do, nothing started", code == 0 and not started(), said)
         unit_files = {n: (FILES / n).read_text() for n in ("ivx-zone-theia-cert.path", "ivx-zone-theia-cert.service")} \
             if all((FILES / n).exists() for n in ("ivx-zone-theia-cert.path", "ivx-zone-theia-cert.service")) else {}
-        check("enrolment: a path unit starts theia-cert when certs/device.crt appears; it runs once, after the zone's second unit",
-              bool(unit_files) and "PathExists=/security-zone/certs/device.crt" in unit_files["ivx-zone-theia-cert.path"]
+        check("enrolment: a path unit starts theia-cert when certs/device.crt.laid appears; it runs after the zone's second unit, does not remain, and is before Theia",
+              bool(unit_files) and "PathExists=/security-zone/certs/device.crt.laid\n" in unit_files["ivx-zone-theia-cert.path"]
               and "Unit=ivx-zone-theia-cert.service" in unit_files["ivx-zone-theia-cert.path"]
               and "ExecStart=/usr/libexec/ivx/ivx-zone theia-cert" in unit_files["ivx-zone-theia-cert.service"]
-              and "RemainAfterExit=yes" in unit_files["ivx-zone-theia-cert.service"]
+              and "RemainAfterExit=yes" not in unit_files["ivx-zone-theia-cert.service"]
+              and all(any(x.startswith(w) and "ivx-zone-theia-cert.service" in x for x in (FILES / "theia-supervisor-zone.conf").read_text().splitlines())
+                      for w in ("Wants=", "After="))
               and "After=ivx-zone-theia.service" in unit_files["ivx-zone-theia-cert.service"], sorted(unit_files))
-        recipe_now = (FILES.parent / "ivx-zone_0.2.bb").read_text()
+        recipe_now = (FILES.parent / "ivx-zone_0.3.bb").read_text()
         check("enrolment: the recipe installs and enables the path unit", "ivx-zone-theia-cert.path" in recipe_now
               and "ivx-zone-theia-cert.service ${D}" in recipe_now)
 
@@ -770,7 +846,7 @@ exec {img.bin}/openssl "$@"
         for f in ("mender-authd.conf", "sshd-zone.conf"):
             t = (FILES / f).read_text()
             check(f"{f}: requires the zone", "Requires=ivx-zone.service" in t and "After=ivx-zone.service" in t, t)
-        recipe = (FILES.parent / "ivx-zone_0.2.bb").read_text()
+        recipe = (FILES.parent / "ivx-zone_0.3.bb").read_text()
         tsvc = (FILES / "ivx-zone-theia.service").read_text() if (FILES / "ivx-zone-theia.service").exists() else ""
         check("theia: its unit runs 'ivx-zone theia' after the zone's first unit, which it needs, and before Theia",
               "ExecStart=/usr/libexec/ivx/ivx-zone theia" in tsvc and "Requires=ivx-zone.service" in tsvc

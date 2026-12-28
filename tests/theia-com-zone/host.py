@@ -178,7 +178,7 @@ def main():
                             "-subj", f"/CN={name}/O=perotheia fleet/OU={role}", "-extfile", ext, "-out", out], env=plain, check=True, capture_output=True)
 
         issue(z / "certs/device.csr", UNIT, at / "station.crt")
-        shutil.copy(at / "station.crt", z / "certs/device.crt")
+        shutil.copy(at / "station.crt", z / "certs/device.crt.laid")
         done = subprocess.run(["sh", ZONE_FILES / "ivx-zone", "theia-cert"], env=zenv, capture_output=True, text=True, timeout=120)
         check("the zone: Theia's key in its token, the vault's certificate laid and kept",
               done.returncode == 0 and (z / "certs/device.uri.pem").exists() and (z / "certs/device.crt").exists(), said + done.stdout + done.stderr)

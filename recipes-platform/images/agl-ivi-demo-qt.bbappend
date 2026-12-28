@@ -188,7 +188,7 @@ ivx_mender_name() {
     chmod 0400 ${IMAGE_ROOTFS}${localstatedir}/lib/mender/bootstrap.mender
 }
 
-# The image's own files of the five packages that a bundle may bring (ivx-bundle, OF_IMAGE): the way back from the first bundle that has one.
+# The image's own files of the six packages that a bundle may bring (ivx-bundle, OF_IMAGE): the way back from the first bundle that has one.
 # They are the very files this image was made of.
 ROOTFS_POSTPROCESS_COMMAND:append = " ivx_image_packages;"
 ivx_image_packages() {
@@ -202,7 +202,7 @@ ivx_image_packages() {
         [ "$(rpm -qp --qf '%{SHA256HEADER}' $file)" = "$($ask '%{SHA256HEADER}' $p)" ] || bbfatal "$name is not the one that the image has"
         install -m 0644 $file $to/$p.rpm
     done
-    [ "$(ls $to | wc -l)" = 5 ] || bbfatal "not five packages of the image: $(ls $to)"
+    [ "$(ls $to | wc -l)" = 6 ] || bbfatal "not six packages of the image: $(ls $to)"
     chown -R root:root $to
 }
 

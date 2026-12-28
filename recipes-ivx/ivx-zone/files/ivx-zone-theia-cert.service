@@ -4,7 +4,7 @@ Requires=ivx-zone-theia.service
 After=ivx-zone-theia.service
 RequiresMountsFor=/security-zone
 
+# It does not remain: at the start it finds what is there, and a certificate laid later starts it once more (the path unit).
 [Service]
 Type=oneshot
-RemainAfterExit=yes
 ExecStart=/usr/libexec/ivx/ivx-zone theia-cert
