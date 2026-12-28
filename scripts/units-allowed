@@ -1,0 +1,33 @@
+# INV-1 (ivx-docs design/IVX-PLT/IVX_Invariants_v0.1.md): the .service files that our packages may bring today; scripts/ivx-units-allowed holds it at packing.
+# An entry is a debt with a date, not a permission. A new one needs the reviewer's yes in the same commit; one whose unit has gone goes too.
+# PACKAGE UNIT KIND | why | what removes it
+# KIND: tree = goes into the supervision tree; oneshot = leaves nothing running; request = root's, for one request behind its socket; stays = cannot be the tree's
+
+# the bundle
+ivx-android-auto-system ivx-android-auto.service tree | not moved yet | IVX-PLT-SUP §8 step 3
+ivx-android-auto-system ivx-android-auto-engine.service tree | not moved yet | IVX-PLT-SUP §8 step 3
+ivx-android-auto-system ivx-android-auto-bridge.service tree | not moved yet | IVX-PLT-SUP §8 step 3
+ivx-phone-system ivx-phone.service tree | not moved yet | IVX-PLT-SUP §8 step 3
+ivx-phone-system ivx-phone-obex.service tree | not moved yet | IVX-PLT-SUP §8 step 3
+ivx-google-system ivx-google.service tree | waits for the owner's word on its sign-in | IVX-PLT-SUP §8 step 4
+ivx-google-system ivx-google-again@.service oneshot | has Google's unit read the sign-in anew | IVX-PLT-SUP §8 step 4, with Google
+ivx-audiod ivx-audiod.service tree | not moved yet | IVX-PLT-SUP §8 step 4
+ivx-dials-standin ivx-dials-standin.service tree | not moved yet | IVX-PLT-SUP §8 step 4
+ivx-system-ui ivx-system-ui.service tree | needs the compositor and the session's user first | IVX-PLT-SUP §8 step 6
+ivx-system-ui ivx-plugind@.service request | lays plugins as root, which the supervisor is not | stays
+ivx-system-ui ivx-plugind-look@.service oneshot | a look at the listing, by its timer | stays
+ivx-audiod ivx-target.service oneshot | sets what this kind of board needs | stays
+
+# the base
+ivx-flexgw-sim ivx-flexgw-sim.service tree | not moved yet | IVX-PLT-SUP §8 step 4
+ivx-etcd etcd.service tree | not moved yet: a child of the base tree, ahead of per | IVX-PLT-SUP §8 step 7
+ivx-zone p11-kit-theia.service tree | not moved yet: a child of its own user, ahead of com | IVX-PLT-SUP §8 step 7
+theia-rig theia-supervisor.service stays | it is the tree | stays
+ivx-zone ivx-zone.service oneshot | runs before the supervisor | stays
+ivx-zone ivx-zone-theia.service oneshot | runs before the supervisor | stays
+ivx-zone ivx-zone-theia-cert.service oneshot | runs before the supervisor | stays
+ivx-unit ivx-unit.service oneshot | the unit's identity, from its pack | stays
+ivx-update-modules ivx-bundle-resume.service oneshot | the updater works when the tree does not | stays
+ivx-update-modules ivx-update-ask.service oneshot | the updater works when the tree does not | stays
+ivx-update-modules ivx-update-first.service oneshot | the updater works when the tree does not | stays
+ivx-update-modules ivx-update-inventory.service oneshot | the updater works when the tree does not | stays
