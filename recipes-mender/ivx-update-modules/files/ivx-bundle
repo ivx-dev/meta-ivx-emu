@@ -42,7 +42,8 @@
 # fence is the ledger's (vehicle-domains, the bundle's own when it brings the package ivx-vehicle-domains, so that a new plugin comes with
 # its new domain; it holds mistakes, and who may lay a bundle is not its matter): a plugin may set only what is in a domain of its own, and read what is not another's alone.
 # A program that is no plugin sets nothing, unless the image gave it that; to a car with nothing the first bundle is what the image is
-# to others. A car without the key gives no new right.
+# to others. What a program senses for others (VSS: it provides the value) only that one package gives, and only at that very path: a row of
+# the ledger, "provides PATH PACKAGE". A car without the key gives no new right.
 #
 # Six packages are the image's and may come with a bundle all the same (OF_IMAGE, a closed list): Theia's three, this module's own,
 # Tailscale, and the security zone's programs (ivx-zone). From the first bundle that has one on it is the bundle's, for good: a bundle
@@ -335,10 +336,15 @@ not_given() {
             echo "$list" | grep -v -E '^(group:[a-z0-9_-]+|(read|actuate|provide)(:[A-Za-z0-9.*]+)?)?$' | sed "s/^/$name: /" || true
             continue
         fi
-        { echo "$rows"; echo =; echo "$list"; } | awk -v name="$name" -v ids="$ids" -v was=" $was " '
+        { echo "$rows"; echo =; echo "$list"; } | awk -v name="$name" -v ids="$ids" -v was=" $was " -v package="$package" '
             function within(a, b) { return a == b || index(a, b ".") == 1 }
-            !words { if ($1 == "=") words = 1; else if ($1 == "sets" || $1 == "reads") { n++; how[n] = $1; domain[n] = $2; owner[n] = $3 }; next }
+            !words { if ($1 == "=") words = 1; else if ($1 == "provides") gives[$2] = $3; else if ($1 == "sets" || $1 == "reads") { n++; how[n] = $1; domain[n] = $2; owner[n] = $3 }; next }
             $0 == "" || /^group:/ || index(was, " " $0 " ") { next }
+            /^provide:/ {                       # no wide word, and no plugin of the marketplace: its package has no row
+                path = $0; sub(/^provide:/, "", path)
+                if (path !~ /^[A-Z][A-Za-z0-9]*([.][A-Z][A-Za-z0-9]*)+$/ || gives[path] != package) print name ": " $0
+                next
+            }
             {
                 good = n && $0 ~ /^(read|actuate):[A-Z][A-Za-z0-9]*([.][A-Z][A-Za-z0-9]*)*([.][*])?$/
                 path = $0; sub(/^[a-z]*:/, "", path); sub(/[.][*]$/, "", path)

@@ -27,10 +27,10 @@ MODULE = (FILES / "ivx-bundle").read_text()
 LIST = FILES / "ivx-bundle-list"
 # The rights that the news have in each version, and whose the played car's domains are.
 RIGHTS = "group:ivx-news read:Vehicle.Speed actuate:Vehicle.Cabin.News.A"
-DOMAINS = "# played\nsets Vehicle.Cabin.News news\nsets Vehicle.Cabin.Radio radio\nreads Vehicle.Place maps\n"
+DOMAINS = "# played\nsets Vehicle.Cabin.News news\nsets Vehicle.Cabin.Radio radio\nreads Vehicle.Place maps\nprovides Vehicle.Cabin.Day nina-day\nprovides Vehicle.Cabin.Wide.* nina-day\n"
 WIDER = "# more\ngroup:ivx-news\nread:Vehicle.Speed read:Vehicle.Cabin.*\nactuate:Vehicle.Cabin.News.A # and\nactuate:Vehicle.Cabin.News.B\n"
 WRONG = {"others": "actuate:Vehicle.Cabin.Radio.A", "nobodys": "actuate:Vehicle.Cabin.Newspaper", "above": "actuate:Vehicle.Cabin.*", "place": "read:Vehicle.Place.Latitude",
-         "aboveplace": "read:Vehicle.*", "hidden": "read:Vehicle.*.Latitude", "all": "read", "provides": "provide:Vehicle.Cabin.News.A", "quote": 'read:Vehicle.A","x":"', "nogroup": "group:others read:Vehicle.A", "othersgroup": "group:ivx-radio read:Vehicle.Speed", "theiasgroup": "group:theia read:Vehicle.Speed", "empty": "# none"}
+         "aboveplace": "read:Vehicle.*", "hidden": "read:Vehicle.*.Latitude", "all": "read", "provides": "provide:Vehicle.Cabin.News.A", "providesday": "provide:Vehicle.Cabin.Day", "providesall": "provide", "quote": 'read:Vehicle.A","x":"', "nogroup": "group:others read:Vehicle.A", "othersgroup": "group:ivx-radio read:Vehicle.Speed", "theiasgroup": "group:theia read:Vehicle.Speed", "empty": "# none"}
 
 FOLDER = ("/usr/lib/tmpfiles.d/ivx-plugin-maps.conf", "# maps\nd /var/lib/ivx-plugin-state 0755 root root -\nd /var/lib/ivx-plugin-state/maps 0750 ivx-maps ivx-maps -")
 
@@ -345,6 +345,9 @@ class Shop:
             jobs["strayset"] = pool.submit(package, out / "core", "ivx-plugin-radio-set", "2", "good", "", [("/etc/ivx/vehicle/radio-set.scope", "actuate:Vehicle.Cabin.Radio.A")])
             for k, name, scope in (("sys", "ivx-radio-system", "radio"), ("sysset", "ivx-radio-system-set", "radio-set"), ("othersys", "ivx-news-system", "radio-set")):
                 jobs[k] = pool.submit(package, out, name, "1", "good", "", [(f"/etc/ivx/vehicle/{scope}.scope", f"group:ivx-{name.split('-')[1]}\nactuate:Vehicle.Cabin.Radio." + ("B" if scope == "radio" else "A")), *([unit(name)] if k == "sys" else [])])
+            for k, name, scope in (("day", "nina-day", "provide:Vehicle.Cabin.Day"), ("daywide", "nina-day", "provide:Vehicle.Cabin.Wide.*"), ("dayelse", "nina-day", "provide:Vehicle.Cabin.News.A"),
+                                   ("dayabove", "nina-day", "provide:Vehicle.Cabin"), ("dayother", "nina-night", "provide:Vehicle.Cabin.Day")):
+                jobs[k] = pool.submit(package, out / k, name, "1", "good", "", [unit(name), ("/etc/ivx/vehicle/day.scope", scope)])
             jobs["corescope"] = pool.submit(package, out / "core", "nina-car-core", "2", "good", "", [unit("nina-car-core"), ("/etc/ivx/vehicle/core.scope", "actuate:Vehicle.Cabin.News.A")])
             for p, v in AS_IMAGE.items():
                 more = [unit("tailscaled")] if p == "tailscale" else [(LAID, MODULE)] if p == "ivx-update-modules" else rig() if p == "theia-rig" else ()
@@ -400,6 +403,8 @@ class Shop:
         self.bundle("set", "ui2", "core2", "radio2", "news2", "set2")
         self.bundle("strayset", "ui2", "core2", "radio2", "news2", "strayset")
         self.bundle("corescope", "ui2", "corescope", "radio2", "news2")
+        for k in ("day", "daywide", "dayelse", "dayabove", "dayother"):
+            self.bundle(k, "ui2", "core2", "radio2", "news2", k)
         for a in (["genrsa", "-out", "key", "2048"], ["rsa", "-in", "key", "-pubout", "-out", "public"]):
             subprocess.run(["openssl", *a], cwd=out, check=True, capture_output=True)
         one = ("ui1", "core1", "radio1")
@@ -690,7 +695,7 @@ class Car:
             (self.at / "var/s").write_bytes(base64.urlsafe_b64decode(signature + b"=="))
             assert subprocess.run(["openssl", "dgst", "-sha256", "-verify", self.shop.out / "public", "-signature", self.at / "var/s"], input=body, capture_output=True).returncode == 0
             assert head == {"alg": "RS256", "typ": "JWT"} and claims["sub"] == f.stem and claims["aud"] == ["kuksa.val"] and claims["exp"] - claims["iat"] == 15 * 31556952
-            assert f.stat().st_mode & 0o777 == (0o600 if f.stem == "core" or "Newspaper" in claims["scope"] else 0o640), oct(f.stat().st_mode)    # these two name no group
+            assert f.stat().st_mode & 0o777 == (0o600 if f.stem in ("core", "day") or "Newspaper" in claims["scope"] else 0o640), oct(f.stat().st_mode)    # these name no group
         return out
 
     def station(self, text=None):
@@ -1142,6 +1147,15 @@ def not_its_own(car):
         car.said = ""
         assert not car.mender(how) and "refused: rights" in car.said and "news: " in car.said, (how, car.said)
         untouched(car)
+
+
+def provided(car):
+    """what a program senses for the car it may give when a row of the ledger names that path and its package; no other path, no wide word, no other package"""
+    for how in ("daywide", "dayelse", "dayabove", "dayother"):
+        car.said = ""
+        assert not car.mender(how) and "refused: rights" in car.said and "day: provide" in car.said, (how, car.said)
+        untouched(car)
+    assert car.mender("day") and car.rights() == MADE | {"day": "provide:Vehicle.Cabin.Day"}, car.said
 
 
 def set_package(car):
@@ -2110,7 +2124,7 @@ def theia_cut(place):
 
 
 
-CASES = {f.__name__: f for f in (theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_partial, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, set_package, system_part, person_kept, person_partial, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -2288,7 +2302,9 @@ CONTROLS = [
     ('&& !index(ids, " " owner[i] " ")) good = 0', "&& 0) good = 0", "not_its_own"),
     ("within(path, domain[i]) || within(domain[i], path)", "within(path, domain[i])", "not_its_own"),
     ('index(a, b ".") == 1 }', "index(a, b) == 1 }", "not_its_own"),
-    ('$0 ~ /^(read|actuate):', '$0 ~ /^(read|actuate|provide):', "not_its_own"),
+    ("            /^provide:/ {", "            /^provide:/ { next }\n            /^provide:/ {", "not_its_own"),
+    (" || gives[path] != package) print", ") print", "provided"),
+    ("path !~ /^[A-Z][A-Za-z0-9]*([.][A-Z][A-Za-z0-9]*)+$/ ||", "", "provided"),
     ('[ "$(rpm -qf --qf \'%{NAME}\' "/etc/ivx/vehicle/$name.scope" 2>/dev/null)" != "$package" ] ||', "", "no_plugin"),
     ('tokens "$1" "${2:-}" || return 1', ":", "rights"),
     ('|| rm -f /etc/ivx/vehicle/"$one".token', "|| true", "rights_gone"),

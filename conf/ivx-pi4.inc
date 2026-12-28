@@ -3,6 +3,8 @@
 require conf/ivx-emu.inc
 # Not before the emulator has shown that the limit to a file's size holds: a card fills up.
 IVX_LOG_FILES = ""
+# Nor day and night, until the emulator has shown it.
+IVX_VEHICLE_BROKER = ""
 
 # The monitor's mode and the product's screen in it are the board's (meta-ivx-bsp, conf/layer.conf).
 
