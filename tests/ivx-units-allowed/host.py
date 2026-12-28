@@ -51,7 +51,9 @@ class Units(unittest.TestCase):
         layer.mkdir(parents=True, exist_ok=True)
         (layer / "made-here_1.0.bb").touch()
         self.image.mkdir(parents=True, exist_ok=True)
-        return self.ask("--base", root / "var/lib/rpm/rpmdb.sqlite", "--root", self.top / "image", "--rpms", self.top / "rpms", "--layer", self.top / "layer", *more)
+        for package in packages:
+            subprocess.run(f"rpm2cpio {package} | cpio -idum --quiet", shell=True, cwd=self.top / "image", check=True, capture_output=True)
+        return self.ask("--base", root / "var/lib/rpm/rpmdb.sqlite", "--root", self.top / "image", "--layer", self.top / "layer", *more)
 
     def test_allowed_ones_pass(self):
         self.package("ivx-a", {"usr/lib/systemd/system/a.service": STAYS})
@@ -93,7 +95,6 @@ class Units(unittest.TestCase):
         etc = self.top / "image/etc/systemd/system"
         etc.mkdir(parents=True)
         self.image.mkdir(parents=True)
-        (self.image / "connman.service").write_text(STAYS)      # its package has it
         (etc / "net.service").symlink_to("/usr/lib/systemd/system/connman.service")      # another name for it
         (etc / "off.service").symlink_to("/dev/null")
         self.assertEqual(self.base(theirs), (0, "units of ours: 0, faults: 0\n"))
@@ -110,7 +111,7 @@ class Units(unittest.TestCase):
         self.base(theirs)
         shutil.rmtree(self.top / "image")
         (self.top / "image").mkdir()
-        said = self.ask("--base", self.top / "root/var/lib/rpm/rpmdb.sqlite", "--root", self.top / "image", "--rpms", self.top / "rpms", "--layer", self.top / "layer")
+        said = self.ask("--base", self.top / "root/var/lib/rpm/rpmdb.sqlite", "--root", self.top / "image", "--layer", self.top / "layer")
         self.assertEqual(said[0], 2, said)
 
     def test_a_layer_that_is_not_there_is_no_yes(self):
@@ -124,9 +125,56 @@ class Units(unittest.TestCase):
         for unit, socket, code in ((ASKED, SOCKET, 0), (ASKED + "User=root\n", SOCKET, 0), (ASKED, SOCKET.replace("yes", "no"), 1), (ASKED + "User=agl\n", SOCKET, 1), (ASKED + "DynamicUser=yes\n", SOCKET, 1)):
             self.package("ivx-d", {folder + "d@.service": unit, folder + "d.socket": socket})
             self.assertEqual(self.bundle()[0], code, unit + socket)
+        self.package("ivx-d", {folder + "d@.service": ASKED, folder + "d.socket": SOCKET})
+        for path, said in (("d@.service.d/1.conf", "[Service]\nUser=agl\n"), ("d.socket.d/1.conf", "[Socket]\nAccept=no\n"), ("d@one.service.d/1.conf", "[Service]\nDynamicUser=yes\n")):
+            other = self.package("ivx-e", {folder + path: said})      # another package's drop-in
+            shutil.rmtree(self.top / "src-ivx-e")
+            self.assertEqual(self.bundle()[0], 1, path)
+            other.unlink()
+        self.assertEqual(self.bundle()[0], 0)
         shutil.rmtree(self.top / "src-ivx-d")
         self.package("ivx-d", {folder + "d@.service": ASKED})
         self.assertEqual(self.bundle()[0], 1)
+
+    def test_a_drop_in_that_changes_what_the_entry_says_is_refused(self):
+        self.list.write_text("ivx-unit ivx-unit.service oneshot | its pack | stays\n")
+        ours = self.package("ivx-unit", {"usr/lib/systemd/system/ivx-unit.service": ONCE})
+        simple, etc = "[Service]\nType=simple\n", self.top / "image/etc/systemd/system"
+        self.assertEqual(self.base(ours)[0], 0)
+        for folder in (self.image / "ivx-unit.service.d", etc / "ivx-unit.service.d", self.image / "ivx-.service.d", etc / "service.d"):
+            folder.mkdir(parents=True)
+            (folder / "50-x.conf").write_text(simple)
+            code, said = self.base(ours)
+            self.assertEqual(code, 1, folder)
+            self.assertIn("NOT A ONE-SHOT: ivx-unit ivx-unit.service", said)
+            shutil.rmtree(folder)
+        low, high = self.image / "ivx-unit.service.d", etc / "ivx-unit.service.d"
+        low.mkdir()
+        high.mkdir()
+        (low / "50-x.conf").write_text(simple)
+        (high / "50-x.conf").symlink_to("/dev/null")      # /etc's file of the same name stands in for it
+        self.assertEqual(self.base(ours)[0], 0)
+        (high / "50-x.conf").unlink()
+        (high / "60-y.conf").write_text("[Service]\nType=oneshot\n")      # the last name wins
+        self.assertEqual(self.base(ours)[0], 0)
+        (high / "60-y.conf").write_text("[Unit]\nType=oneshot\n# Type=oneshot\n")      # not in its section
+        self.assertEqual(self.base(ours)[0], 1)
+
+    def test_a_bundles_drop_in_on_a_unit_of_the_base_is_seen(self):
+        self.list.write_text("ivx-unit ivx-unit.service oneshot | its pack | stays\n")
+        ours = self.package("ivx-unit", {"usr/lib/systemd/system/ivx-unit.service": ONCE})
+        self.package("ivx-e", {"usr/lib/systemd/system/ivx-unit.service.d/1.conf": "[Service]\nType=simple\n"})
+        away = shutil.move(ours, self.top)
+        self.assertEqual(self.base(away)[0], 0)
+        self.assertEqual(self.base(away, more=("--bundle", self.rpms))[0], 1)
+
+    def test_text_changed_after_its_package_is_seen(self):
+        self.list.write_text("ivx-unit ivx-unit.service oneshot | its pack | stays\n")
+        ours = self.package("ivx-unit", {"usr/lib/systemd/system/ivx-unit.service": ONCE})
+        self.assertEqual(self.base(ours)[0], 0)
+        (self.image / "ivx-unit.service").write_text(STAYS)
+        said = self.ask("--base", self.top / "root/var/lib/rpm/rpmdb.sqlite", "--root", self.top / "image", "--layer", self.top / "layer")
+        self.assertEqual(said[0], 1, said)
 
     def test_an_entry_whose_unit_has_gone_is_refused(self):
         self.package("ivx-a", {"usr/lib/systemd/system/a.service": STAYS})

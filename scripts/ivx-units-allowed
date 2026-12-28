@@ -2,15 +2,17 @@
 """INV-1 (IVX-PLT-INV): our processes run under Theia's supervisor. At packing, a .service file in a package of ours that units-allowed does not name is a fault.
 
     --bundle FOLDER     every package of a bundle is ours
-    --base rpmdb.sqlite --root FOLDER --rpms DEPLOY_FOLDER --layer LAYER...
+    --base rpmdb.sqlite --root FOLDER --layer LAYER...
                         of a base, what a recipe of these layers makes, and whatever is called ivx, nina or theia. FOLDER has the finished
                         image's own systemd folders: a unit there that no package has is ours too, under the package name (image)
 
 Exit 0: every unit is allowed. 1: a fault, each on a line of its own. Anything else: it could not be checked, which is no yes.
-An entry `oneshot` must be one, and a `request` must be root's, for one request behind a socket with Accept=yes. With --bundle and --base
+An entry `oneshot` must be one, and a `request` must be root's, for one request behind a socket with Accept=yes: judged as systemd would read
+it in the car, the base's folders as the image has them, the bundle's laid over them, each unit with its drop-ins. With --bundle and --base
 together, the whole of a car, an entry whose unit is in neither is a fault: the list only shrinks. Needs rpm, rpm2cpio and cpio.
 """
 import argparse
+import glob
 import os
 import pathlib
 import re
@@ -44,33 +46,85 @@ def allowed(file):
     return entries
 
 
-def text(package, path):
-    cpio = subprocess.run(["cpio", "-i", "--to-stdout", "--quiet", "." + path], input=run("rpm2cpio", str(package)), capture_output=True)
-    return cpio.stdout.decode()
+def lay(package, car):
+    """a package's systemd folders, over what the car has"""
+    subprocess.run(["cpio", "-idum", "--quiet", "--no-absolute-filenames", "./usr/lib/systemd/*", "./etc/systemd/*"],
+                   input=run("rpm2cpio", str(package)), cwd=car, check=True, capture_output=True)
 
 
-def wrong(kind, path, read):
+def text(car, path):
+    """what a file of the car says; its links are the car's, never this machine's. /dev/null says nothing"""
+    for _ in range(9):
+        file = car / path.lstrip("/")
+        if path == "/dev/null":
+            return ""
+        if not file.is_symlink():
+            return file.read_text()
+        path = os.path.normpath(os.path.join(os.path.dirname(path), os.readlink(file)))
+    raise ValueError(f"{path}: links without an end")
+
+
+def settings(said, section):
+    """[(key, value)] of a section, in order; a line that ends with a backslash goes on"""
+    now, found = None, []
+    for line in re.sub(r"\\\n", " ", said).splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            now = line
+        elif now == f"[{section}]" and "=" in line and line[0] not in "#;":
+            key, value = line.split("=", 1)
+            found.append((key.strip(), value.strip()))
+    return found
+
+
+def merged(car, path, section):
+    """[{key: last value}] of the unit at this path: as it is and, of a template, once more for each instance that has drop-ins of its own"""
+    folder, unit = os.path.split(path)
+    name, kind = os.path.splitext(unit)
+    kind, scope = kind[1:], os.path.basename(folder)
+    tops = [f"{top}/systemd/{scope}" for top in ("etc", "usr/lib")]      # the first that has a file of a name wins
+    names = [name]
+    if name.endswith("@"):
+        names += sorted({d.name[:-len(f".{kind}.d")] for top in tops for d in (car / top).glob(f"{glob.escape(name)}?*.{kind}.d")})
+    for one in names:
+        stem = one.split("@")[0]
+        folders = [f"{one}.{kind}.d"] + ([f"{name}.{kind}.d"] if one != name else [])
+        folders += [f"{stem[:at + 1]}.{kind}.d" for at in range(len(stem) - 2, -1, -1) if stem[at] == "-"] + [f"{kind}.d"]
+        files = {}
+        for d in folders:
+            for top in tops:
+                for conf in (car / top / d).glob("*.conf"):
+                    files.setdefault(conf.name, f"/{top}/{d}/{conf.name}")
+        has = {}
+        for said in [text(car, path), *(text(car, files[conf]) for conf in sorted(files))]:
+            has.update(settings(said, section))
+        yield has
+
+
+def wrong(kind, path, car):
     """why the unit at this path is not what its entry says, or None"""
-    said = read(path)
-    if kind == "oneshot" and not re.search(r"(?m)^Type=oneshot\s*$", said):
-        return "NOT A ONE-SHOT"
+    yes = ("yes", "true", "on", "1", "y", "t")
+    if kind in ("oneshot", "request"):
+        for has in merged(car, path, "Service"):
+            if kind == "oneshot" and has.get("Type") != "oneshot":
+                return "NOT A ONE-SHOT"
+            if kind == "request" and (has.get("User", "") not in ("", "root", "0") or has.get("DynamicUser", "").lower() in yes):
+                return "NOT ROOT'S"
     if kind == "request":
         socket = re.sub(r"@\.service$", ".socket", path)
-        if socket == path or not re.search(r"(?m)^Accept=(yes|true|on|1)\s*$", read(socket)):
+        if socket == path or not os.path.lexists(car / socket.lstrip("/")) or any(has.get("Accept", "").lower() not in yes for has in merged(car, socket, "Socket")):
             return "NOT FOR ONE REQUEST (no socket of its name with Accept=yes)"
-        if re.search(r"(?m)^(User=(?!(root|0)?\s*$)|DynamicUser=(yes|true|on|1)\s*$)", said):
-            return "NOT ROOT'S"
     return None
 
 
 def of_bundle(folder):
-    """(package, unit's path, the .rpm) of each unit in a folder of packages"""
+    """(package, unit's path) of each unit in a folder of packages"""
     files = sorted(folder.glob("*.rpm"))
     if not files:
         raise ValueError(f"no package in {folder}")
     for file in files:
         name, *paths = run("rpm", "-qp", "--qf", r"%{NAME}\n[%{FILENAMES}\n]", str(file)).decode().split("\n")
-        yield from ((name, path, file) for path in paths if UNIT.search(path))
+        yield from ((name, path) for path in paths if UNIT.search(path))
 
 
 def outside(root, owned):
@@ -89,30 +143,29 @@ def outside(root, owned):
             yield path
 
 
-def of_base(database, root_folder, rpms, layers):
+def of_base(database, root, layers):
     recipes = set()
     for layer in layers:      # a layer that is not there would say "not ours" of all that it makes
         its = {bb.name.split("_")[0].removesuffix(".bb") for bb in layer.rglob("*.bb")}
         if not its:
             raise ValueError(f"no recipe in the layer {layer}")
         recipes |= its
-    with tempfile.TemporaryDirectory() as root:
-        place = pathlib.Path(root, "var/lib/rpm")
+    with tempfile.TemporaryDirectory() as top:
+        place = pathlib.Path(top, "var/lib/rpm")
         place.mkdir(parents=True)
         shutil.copy(database, place / "rpmdb.sqlite")
-        rows = run("rpm", "--root", root, "--dbpath", "/var/lib/rpm", "-qa", "--qf",
-                   r"[%{=NAME}\t%{=NAME}-%{=VERSION}-%{=RELEASE}.%{=ARCH}.rpm\t%{=SOURCERPM}\t%{FILENAMES}\n]").decode().splitlines()
+        rows = run("rpm", "--root", top, "--dbpath", "/var/lib/rpm", "-qa", "--qf",
+                   r"[%{=NAME}\t%{=SOURCERPM}\t%{FILENAMES}\n]").decode().splitlines()
     if not rows:
         raise ValueError(f"no package in {database}")
     rows = [row.split("\t") for row in rows]
-    yield from (("(image)", path, None) for path in outside(root_folder, {re.sub("^/lib/", "/usr/lib/", row[3]) for row in rows}))
-    for name, file, source, path in rows:
+    yield from (("(image)", path) for path in outside(root, {re.sub("^/lib/", "/usr/lib/", row[2]) for row in rows}))
+    for name, source, path in rows:
         unit = UNIT.search(path)
         if unit and (source.rsplit("-", 2)[0] in recipes or OURS.match(name) or OURS.match(unit[1])):
-            found = next(iter(rpms.glob(f"*/{file}")), None)
-            if not found:
-                raise ValueError(f"{file} is not in {rpms}")
-            yield name, path, found
+            path = re.sub("^/lib/", "/usr/lib/", path)
+            if os.path.lexists(root / path.lstrip("/")):      # what the image's recipe took out again is not in the car
+                yield name, path
 
 
 def main():
@@ -120,24 +173,30 @@ def main():
     ask.add_argument("--bundle", type=pathlib.Path)
     ask.add_argument("--base", type=pathlib.Path)
     ask.add_argument("--root", type=pathlib.Path)
-    ask.add_argument("--rpms", type=pathlib.Path)
     ask.add_argument("--layer", type=pathlib.Path, action="append", default=[])
     ask.add_argument("--list", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parent / "units-allowed")
     a = ask.parse_args()
-    if not (a.bundle or a.base) or a.base and not (a.root and a.rpms and a.layer):
-        ask.error("--bundle, or --base with --root, --rpms and --layer, or all of them")
+    if not (a.bundle or a.base) or a.base and not (a.root and a.layer):
+        ask.error("--bundle, or --base with --root and --layer, or all of them")
     entries = allowed(a.list)
-    units = [*(of_bundle(a.bundle) if a.bundle else ()), *(of_base(a.base, a.root, a.rpms, a.layer) if a.base else ())]
+    units = [*(of_bundle(a.bundle) if a.bundle else ()), *(of_base(a.base, a.root, a.layer) if a.base else ())]
     faults = []
-    for name, path, file in units:
-        unit = UNIT.search(path)[1]
-        kind = entries.get((name, unit))
-        if kind is None:
-            faults.append(f"NOT ALLOWED: {name} brings {unit}: ours belongs in the supervision tree (IVX-PLT-INV, INV-1)")
-        elif why := wrong(kind, path, (lambda p: text(file, p)) if file else (lambda p: (a.root / p.lstrip("/")).read_text())):
-            faults.append(f"{why}: {name} {unit}: units-allowed says {kind}")
+    with tempfile.TemporaryDirectory() as car:
+        car = pathlib.Path(car)
+        for folder in FOLDERS if a.base else ():
+            if (a.root / folder).is_dir():
+                shutil.copytree(a.root / folder, car / folder, symlinks=True)
+        for package in sorted(a.bundle.glob("*.rpm")) if a.bundle else ():
+            lay(package, car)
+        for name, path in units:
+            unit = UNIT.search(path)[1]
+            kind = entries.get((name, unit))
+            if kind is None:
+                faults.append(f"NOT ALLOWED: {name} brings {unit}: ours belongs in the supervision tree (IVX-PLT-INV, INV-1)")
+            elif why := wrong(kind, path, car):
+                faults.append(f"{why}: {name} {unit}: units-allowed says {kind}")
     if a.bundle and a.base:
-        there = {(name, UNIT.search(path)[1]) for name, path, _ in units}
+        there = {(name, UNIT.search(path)[1]) for name, path in units}
         faults += [f"GONE: {name} {unit} is in neither the base nor the bundle: take its entry out of units-allowed" for name, unit in entries if (name, unit) not in there]
     print("\n".join([*faults, f"units of ours: {len(units)}, faults: {len(faults)}"]))
     return 1 if faults else 0
