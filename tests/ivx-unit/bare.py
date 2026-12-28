@@ -100,7 +100,7 @@ def groups(u):
 
 def is_bare(u):
     has = u.g.must(HAS + "; ls /usr/share/ivx/plugins 2>/dev/null; true").split()
-    return check(f"{u.name}: bare: no Nina, no plugin", not has and u.g.ssh("pgrep -x nina-car-core")[0] != 0, " ".join(has))
+    return check(f"{u.name}: bare: no Nina, no plugin", not has and u.g.ssh("pgrep -f '^/usr/bin/nina-car-core( |$)'")[0] != 0, " ".join(has))
 
 
 def is_whole(u, name, listed):
@@ -110,7 +110,7 @@ def is_whole(u, name, listed):
     check(f"{u.name}: its bundle is {name}", u.bundle() == name)
     files, taken = groups(u)
     check(f"{u.name}: Theia runs every plugin's group", files == taken and files > 1, f"{taken} of {files}")
-    check(f"{u.name}: Nina's core runs, no failed unit", u.g.ssh("pgrep -x nina-car-core")[0] == 0 and not u.g.must("systemctl --failed --no-legend"))
+    check(f"{u.name}: Nina's core runs, no failed unit", u.g.ssh("pgrep -f '^/usr/bin/nina-car-core( |$)'")[0] == 0 and not u.g.must("systemctl --failed --no-legend"))
     rights = u.g.must("ls /etc/ivx/vehicle | grep -c '[.]scope$'; ls /etc/ivx/vehicle | grep -c '^ivx-.*[.]token$'; true").split()
     check(f"{u.name}: the plugins have their rights", rights[0] == "0" and int(rights[1]) >= 5, rights)
     lacks = u.g.must("for f in $(rpm -qla | grep '^/usr/lib/tmpfiles.d/ivx-plugin-'); do sed -n 's/^d \\([^ ]*\\).*/\\1/p' $f; done | sort -u"
@@ -152,7 +152,7 @@ def four(packages, out, stem, listed, theia, qt):
 
 
 def updates(a, server, deploy, A, B, name, listed, theia, qt):
-    still = "systemctl show -p MainPID ivx-system-ui theia-supervisor; pgrep -x nina-car-core"
+    still = "systemctl show -p MainPID ivx-system-ui theia-supervisor; pgrep -f '^/usr/bin/nina-car-core( |$)'"
     other, first = (B.g.must(still), B.bundle()), looks(A)
     check("before: Climate or Navigation keeps something, or b and c would show nothing", bool(first["kept"]))
     made = {x: zone.given(a.given, x)[:2] for x in "abcd"} if a.given else {x[0]: x[1:] for x in four(a.packages, a.run / "bundles", name, listed, theia, qt)}

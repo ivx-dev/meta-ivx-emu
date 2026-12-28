@@ -278,13 +278,13 @@ class Proof:
         # An image has made its tokens of the .scope files and has them no more.
         wrong = self.g.ssh("rpm -V --nomtime --noconfig " + " ".join(sorted(has)) + " | grep -v '^missing .*/etc/ivx/vehicle/[^/]*[.]scope$'")[1].strip()
         assert not wrong, f"the disk is not what rpm says: {wrong[:600]}"
-        self.g.wait("Home", "journalctl -b -u ivx-system-ui -o cat --no-pager | grep -q 'home shown' && systemctl is-active -q ivx-system-ui ivx-audiod && pgrep -x nina-car-core")
-        pids = self.g.must("(systemctl show -p MainPID ivx-system-ui ivx-audiod; pgrep -x nina-car-core) | sort")
+        self.g.wait("Home", "journalctl -b -u ivx-system-ui -o cat --no-pager | grep -q 'home shown' && systemctl is-active -q ivx-system-ui ivx-audiod && pgrep -f '^/usr/bin/nina-car-core( |$)'")
+        pids = self.g.must("(systemctl show -p MainPID ivx-system-ui ivx-audiod; pgrep -f '^/usr/bin/nina-car-core( |$)') | sort")
         for f in self.g.must("ls /usr/lib/theia/tree.d | grep '^ivx-'").split():
             if any(f"/usr/lib/theia/tree.d/{f}" in repack.ask(self.b.old[p], "[%{FILENAMES}\\n]").splitlines() for p in has):
                 self.g.must(f"PATH=$PATH:/opt/theia/bin; theia-tree list | grep -q -w {f.removesuffix('.json')}")
         time.sleep(6)
-        assert pids == self.g.must("(systemctl show -p MainPID ivx-system-ui ivx-audiod; pgrep -x nina-car-core) | sort"), "a unit started again"
+        assert pids == self.g.must("(systemctl show -p MainPID ivx-system-ui ivx-audiod; pgrep -f '^/usr/bin/nina-car-core( |$)') | sort"), "a unit started again"
 
     def state(self):
         return self.g.must(f"cat {AT}/state; ls {AT}/mark 2>/dev/null; true").split()
