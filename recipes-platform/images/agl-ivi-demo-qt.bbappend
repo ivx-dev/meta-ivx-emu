@@ -20,6 +20,7 @@ IVX_NINA_FILES ??= ""
 ROOTFS_POSTPROCESS_COMMAND:append = "${@' ivx_nina_provision;' if d.getVar('IVX_NINA_PROVISION') else ''}"
 do_rootfs[file-checksums] += "${@' '.join(d.getVar('IVX_NINA_PROVISION') + '/' + f + ':True' for f in d.getVar('IVX_NINA_FILES').split()) if d.getVar('IVX_NINA_PROVISION') else ''}"
 ivx_nina_provision() {
+    [ -z "${IVX_KEYLESS}" ] && [ ! -e /etc/ivx/keyless ] || bbfatal "this machine builds without keys, and is told of some"
     home=${IMAGE_ROOTFS}${localstatedir}/lib/nina
     ids=$(awk -F: '$1 == "nina" {print $3 ":" $4}' ${IMAGE_ROOTFS}${sysconfdir}/passwd)
     [ -n "$ids" ] || bbfatal "no user nina in the image"
@@ -225,5 +226,18 @@ ivx_data_partition() {
         [ -d $lib/$f ] || bbfatal "no $f in the image: nothing for the data partition"
         mv $lib/$f ${IMAGE_ROOTFS}/data/$f
         install -d -m 0000 -o root -g root $lib/$f
+    done
+}
+
+# A building machine that is to hold no account's keys at all: it has the file /etc/ivx/keyless, root's own, or IVX_KEYLESS = "1"; nothing unsays the
+# file. It does not rely on the keys' not being there: a build that is told of any ends, and so does an image with a file in Nina's .config, wherever
+# that lies: this comes after ivx_data_partition has moved her folder. Both are asked as the task runs, for a parsed recipe may be older than the file.
+IVX_KEYLESS ??= ""
+IMAGE_PREPROCESS_COMMAND:append = " ivx_keyless;"
+ivx_keyless() {
+    [ -n "${IVX_KEYLESS}" ] || [ -e /etc/ivx/keyless ] || return 0
+    [ -z "${IVX_NINA_PROVISION}${IVX_NINA_FILES}" ] || bbfatal "this machine builds without keys, and is told of some"
+    for d in ${IMAGE_ROOTFS}${localstatedir}/lib/nina ${IMAGE_ROOTFS}/data/nina; do
+        [ ! -d $d/.config ] || [ -z "$(find $d/.config ! -type d)" ] || bbfatal "there is a file in Nina's .config: this machine builds without keys"
     done
 }
