@@ -12,7 +12,7 @@ PR = "r4"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
 
 THEIA_DIST ??= "${TOPDIR}/../theia-dist"
-THEIA_RELEASE ??= "runtime-0.3.10"
+THEIA_RELEASE ??= "runtime-0.3.11"
 
 SRC_URI = "file://theia-supervisor.service \
            file://tipc.conf \
