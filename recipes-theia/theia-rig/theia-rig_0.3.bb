@@ -8,11 +8,11 @@ The device's identity is not in the image: its key is made in the security zone 
 (ivx-zone), a station lays its certificate there, and com's entry in the executor tree \
 points com at them (com-zone-env.py)."
 LICENSE = "Apache-2.0"
-PR = "r1"
+PR = "r2"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
 
 THEIA_DIST ??= "${TOPDIR}/../theia-dist"
-THEIA_RELEASE ??= "runtime-0.3.9"
+THEIA_RELEASE ??= "runtime-0.3.10"
 
 SRC_URI = "file://theia-supervisor.service \
            file://tipc.conf \
@@ -25,8 +25,10 @@ S = "${UNPACKDIR}"
 # other name is refused, and root always (Theia 0.3.7 and later).
 IVX_CHILD_USERS ??= "nina"
 
-# "1": Theia's services write their logs to /var/log/ivx/theia, kept over a restart. Nothing limits a file's size yet: only for an emulator.
+# "1": Theia's services write their logs to /var/log/ivx/theia, kept over a restart. IVX_LOG_LIMIT: how big a file may grow and how many old ones
+# are kept, as Theia 0.3.10 reads it behind the path: ";max=1M;keep=4". Without it a file grows without end.
 IVX_LOG_FILES ??= ""
+IVX_LOG_LIMIT ??= ""
 
 inherit allarch systemd
 require recipes-theia/theia-user.inc
@@ -60,7 +62,7 @@ do_install() {
     # Where UCM asks for the update that a person starts (ivx-update-modules).
     python3 ${UCM_IMAGE_DIR} $t/config/ucm.json
     if [ "${IVX_LOG_FILES}" = 1 ]; then
-        python3 ${LOG_FILES} $t/config/executor.json /var/log/ivx/theia
+        python3 ${LOG_FILES} $t/config/executor.json /var/log/ivx/theia "${IVX_LOG_LIMIT}"
         install -D -m 0644 ${S}/ivx-log.conf ${D}${nonarch_libdir}/tmpfiles.d/ivx-log.conf
     fi
     # What Theia's supervisor starts of IVX is a file for each group beside Theia's tree, which an update of Theia leaves
