@@ -232,6 +232,8 @@ def main():
         if not check("theia: the zone's second unit makes Theia's key", code == 0, said):
             print(f"{wrong} WRONG")
             return 1
+        waits = "certs/device.csr waits for the station's certificate"
+        check("theia: with no certificate it says that the request waits for one", "served to com alone; " + waits in said, said)
         modes = {p: m for p, m, _ in tree(z)}
         want = {"tokens/theia": "0o700", "tokens/theia/store": "0o700", "tokens/theia/softhsm2.conf": "0o600",
                 "principals": "0o755", "principals/theia": "0o500", "principals/theia/pin": "0o400",
@@ -733,6 +735,10 @@ exec {img.bin}/openssl "$@"
         code, said = start(u, "theia-look", **clock)
         check("look: an update asks whether the certificate is good: yes, and nothing is changed", code == 0 and not moved() and not started()
               and (uz / "certs/device.crt").exists(), said)
+        code, said = start(u, "theia", **clock)
+        check("theia: with its certificate it says that the key is there, and not that anything waits",
+              code == 0 and (uz / "certs/device.crt").exists() and "served to com alone" in said and "waits" not in said, said)
+        moved(), started()
         for what, how in (("of another fleet", {"ca": (other_ca / "ca.crt", other_ca / "ca.key")}), ("of another key", {})):
             u, uz = code_unit()
             start(u, "theia")
@@ -803,7 +809,7 @@ exec {img.bin}/openssl "$@"
               and all(any(x.startswith(w) and "ivx-zone-theia-cert.service" in x for x in (FILES / "theia-supervisor-zone.conf").read_text().splitlines())
                       for w in ("Wants=", "After="))
               and "After=ivx-zone-theia.service" in unit_files["ivx-zone-theia-cert.service"], sorted(unit_files))
-        recipe_now = (FILES.parent / "ivx-zone_0.3.bb").read_text()
+        recipe_now = next(FILES.parent.glob("ivx-zone_*.bb")).read_text()
         check("enrolment: the recipe installs and enables the path unit", "ivx-zone-theia-cert.path" in recipe_now
               and "ivx-zone-theia-cert.service ${D}" in recipe_now)
 
@@ -846,7 +852,7 @@ exec {img.bin}/openssl "$@"
         for f in ("mender-authd.conf", "sshd-zone.conf"):
             t = (FILES / f).read_text()
             check(f"{f}: requires the zone", "Requires=ivx-zone.service" in t and "After=ivx-zone.service" in t, t)
-        recipe = (FILES.parent / "ivx-zone_0.3.bb").read_text()
+        recipe = next(FILES.parent.glob("ivx-zone_*.bb")).read_text()
         tsvc = (FILES / "ivx-zone-theia.service").read_text() if (FILES / "ivx-zone-theia.service").exists() else ""
         check("theia: its unit runs 'ivx-zone theia' after the zone's first unit, which it needs, and before Theia",
               "ExecStart=/usr/libexec/ivx/ivx-zone theia" in tsvc and "Requires=ivx-zone.service" in tsvc

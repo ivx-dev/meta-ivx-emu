@@ -262,7 +262,7 @@ slots.mechanisms = -CKM_ECDSA_SHA1,CKM_ECDSA_SHA224,CKM_ECDSA_SHA256,CKM_ECDSA_S
     own theia:theia "$P"
     own theia:theia "$PINF"
     own -R ivx-zone:ivx-zone "$T"      # root's SoftHSM may have written its files anew: the zone's user owns them
-    say "Theia's key is in the token theia, served to com alone; certs/device.csr waits for the station's certificate"
+    say "Theia's key is in the token theia, served to com alone$([ -s "$Z/certs/device.crt" ] || echo "; certs/device.csr waits for the station's certificate")"
 }
 if [ "${1:-}" = theia ]; then
     theia_key
