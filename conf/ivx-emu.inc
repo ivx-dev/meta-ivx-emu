@@ -23,4 +23,8 @@ SERIAL_CONSOLES:qemux86-64 = "115200;ttyS0"
 # Room for software packages installed after the factory image (KB).
 IMAGE_ROOTFS_EXTRA_SPACE = "1048576"
 
+# What grows in a car lies on a partition of its own, here as on a board (recipes-ivx/ivx-data, files/wic).
+IVX_DATA_PARTITION = "1"
+WKS_FILE:qemux86-64 = "ivx-emu.wks"
+
 require conf/ivx-emu-mender.inc

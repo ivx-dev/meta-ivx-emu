@@ -1,0 +1,8 @@
+# short-description: The IVX emulator's disk: boot, system and data, as the board has them
+# long-description: AGL's layout for the machine (systemd-intel-corei7-64-bootdisk.wks) with the data partition behind the system, which stays
+# the second one: the emulator starts the kernel with root=/dev/vda2.
+
+part /boot --source bootimg-efi --sourceparams="loader=systemd-boot" --use-uuid --label msdos --active --align 1024
+part / --source rootfs --fstype=ext4 --label platform --align 1024 --use-uuid --exclude-path data/
+part /data --source rootfs --change-directory data --fstype=ext4 --label data --use-label --align 1024 --fixed-size 4096 --fsoptions "noatime,nosuid,nodev,nofail,x-systemd.growfs,x-systemd.device-timeout=30s"
+bootloader --ptable gpt --timeout=5 --append="rootwait rootfstype=ext4 console=ttyS0,115200n8 console=tty0 reboot=efi"
