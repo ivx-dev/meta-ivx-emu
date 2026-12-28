@@ -4,7 +4,7 @@
 # KIND: tree = goes into the supervision tree; oneshot = leaves nothing running; request = root's, for one request behind its socket; stays = cannot be the tree's
 
 # Known, and not to be seen here, for it is no unit: Nina's view (/usr/bin/nina-car --ivx-control), which the System UI starts itself (ivx-hmi
-# system-ui/PersonaComponent.cpp). INV-1 covers it: it goes with IVX-PLT-SUP §8 step 6, as a child of the System UI's group. (revisor, 28 December 2026)
+# system-ui/PersonaComponent.cpp). INV-1 covers it: IVX-PLT-SUP §8 step 2, into Nina's group, beside nina-car-core (the owner, 28 December 2026)
 
 # the bundle
 ivx-android-auto-system ivx-android-auto.service tree | not moved yet | IVX-PLT-SUP §8 step 3
@@ -12,7 +12,7 @@ ivx-android-auto-system ivx-android-auto-engine.service tree | not moved yet | I
 ivx-android-auto-system ivx-android-auto-bridge.service tree | not moved yet | IVX-PLT-SUP §8 step 3
 ivx-phone-system ivx-phone.service tree | not moved yet | IVX-PLT-SUP §8 step 3
 ivx-phone-system ivx-phone-obex.service tree | not moved yet | IVX-PLT-SUP §8 step 3
-ivx-google-system ivx-google.service tree | waits for the owner's word on its sign-in | IVX-PLT-SUP §8 step 4
+ivx-google-system ivx-google.service tree | not moved yet: a child of Nina's group, as her user | IVX-PLT-SUP §8 step 4
 ivx-google-system ivx-google-again@.service oneshot | has Google's unit read the sign-in anew | IVX-PLT-SUP §8 step 4, with Google
 ivx-audiod ivx-audiod.service tree | not moved yet | IVX-PLT-SUP §8 step 4
 ivx-dials-standin ivx-dials-standin.service tree | not moved yet | IVX-PLT-SUP §8 step 4
