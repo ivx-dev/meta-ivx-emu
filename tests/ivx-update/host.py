@@ -503,7 +503,7 @@ def inventory(car):
 def ucm_told(car):
     """UCM's parameters name the folder that is made and that the helper reads; a Theia without the parameter is refused, its file left as it was"""
     layer = FILES.parents[2]
-    recipe = (layer / "recipes-theia/theia-rig/theia-rig_0.2.bb").read_text()
+    recipe = (layer / "recipes-theia/theia-rig/theia-rig_0.3.bb").read_text()
     assert "/../../scripts/ucm-image-dir.py" in recipe and "python3 ${UCM_IMAGE_DIR} $t/config/ucm.json" in recipe
     f = car.at / "ucm.json"
     old = {"nodes": {"ucm_daemon": {"go_budget_s": 2100, "image_dir": ""}}, "package": "system.services.ucm"}

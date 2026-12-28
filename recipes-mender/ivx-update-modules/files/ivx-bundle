@@ -5,7 +5,7 @@
 #
 #   name nina-car-2026.12.25
 #   theia 0.3.3                                     the runtime it was built for
-#   from nina-car-2026.12.21 DIGEST                 partial: only for a car that has just this bundle
+#   from nina-car-2026.12.21 DIGEST                 partial: only for a car that has this bundle, with or without what a person changed
 #   gone PACKAGE                                    no plugin, and left out on purpose
 #   package NAME VERSION-RELEASE SHA256 FILE
 #   config NAME VERSION-RELEASE SHA256 FILE         at most one: ivx-config-TARGET, what is set for this kind of board
@@ -204,11 +204,14 @@ gather() {
         elif [ "$what" = once ]; then [ ! -e "$1/$as" ] || [ -e "$AT/.new/$as" ] || ! cmp -s "$1/$as" "$AT/$(in_state former)/$file" || ln "$AT/$(in_state former)/$file" "$AT/.new/$as" 2>/dev/null || true
         else [ -e "$AT/.new/$file" ] || cp -r "$1/$file" "$AT/.new/$file" || exit 1; fi
     done || return 1
-    [ -n "$(field "$1" from)" ] || return 0
+    base=$(field "$1" from); base=${base#* }
+    [ -n "$base" ] || return 0
     list_of "$1" | sed -n 's/^package //p' | while read -r package _ sum file; do
         [ ! -e "$AT/.new/$file" ] || continue
         own=$(list_of "$AT/$now" | sed -n "s/^package $package [^ ]* $sum //p")
-        [ -n "$own" ] && { ln "$AT/$now/$own" "$AT/.new/$file" 2>/dev/null || cp "$AT/$now/$own" "$AT/.new/$file"; } || { say "it has no $package, and $now has another" >&2; exit 1; }
+        # What a person exchanged or took out since, as that bundle had it (`for_base`): whether theirs stays is asked afterwards (`persons_part`).
+        if [ -n "$own" ]; then own="$AT/$now/$own"; elif [ -f "$AT/.base/$base/$sum" ]; then own="$AT/.base/$base/$sum"; fi
+        [ -n "$own" ] && { ln "$own" "$AT/.new/$file" 2>/dev/null || cp "$own" "$AT/.new/$file"; } || { say "it has no $package, and $now has another" >&2; exit 1; }
     done
 }
 
@@ -924,10 +927,19 @@ begin() {
     write mark "$now $name\n"
 }
 
+# Kept of a bundle's own (`for_base`) is only what the bundles here say they are made of.
+bases() {
+    for d in "$AT"/.base/*/; do
+        [ ! -d "$d" ] || cat "$AT/$(in_state current)/bundle" "$AT/$(in_state former)/bundle" 2>/dev/null | grep -q "^base [^ ]* $(basename "$d")\$" || rm -rf "$d"
+    done
+    rmdir "$AT/.base" 2>/dev/null || true
+}
+
 # What no bundle of this car's needs any more.
 clean() {
     rm -rf /var/lib/ivx/plugins/.off
     rm -rf "$AT/.new" "$AT/.kept" "$AT/.kept.new" "$AT/.moved" "$AT/.own" "$AT/.own.new" "$AT/.out" "$AT/.check" "$AT/.current" "$AT/.idle"
+    bases
     for f in "$AT"/.signed/*; do                # of a plugin that no bundle here says a person put in
         is=$(basename "$f" .mender)
         cat "$AT/$(in_state current)/bundle" "$AT/$(in_state former)/bundle" 2>/dev/null |
@@ -1013,8 +1025,11 @@ own_only() {
             # What is read here must be what rpm lays: of a file that is one with another (a hard link) nothing is read.
             [ "$(sha256sum < "$WORK/tmp/its" | cut -d' ' -f1)" = "$sum" ] || { echo "$path, which cannot be read"; continue; }
             case "$path" in
-                *.conf) grep -v -x -E -e '(#.*)?' -e "d $FOLDERS 0755 root root -" -e "d $FOLDERS/$2 07[05]0 ivx-$2 ivx-$2 -" "$WORK/tmp/its" | sed 's/^/the folder line /' ;;
-                *) order "$2" < "$WORK/tmp/its" ;;
+                *.conf) grep -v -x -E -e '(#.*)?' -e "d $FOLDERS 0755 root root -" -e "d $FOLDERS/$2 07[05]0 ivx-$2 ivx-$2 -" -e "d /var/log/ivx/ivx-$2 2750 ivx-$2 theia -" "$WORK/tmp/its" | sed 's/^/the folder line /' ;;
+                *)  order "$2" < "$WORK/tmp/its"
+                    # netlink is there only for a plugin whose manifest says so, and then its package asks for a car that knows the word.
+                    ! grep -q '"netlink"' "$WORK/tmp/its" || rpm -qp --requires "$f" 2>/dev/null | cut -d' ' -f1 | grep -q -x -F -e 'ivx-plugin-key(system.address_families)' ||
+                        echo "its group: the address family netlink, which its manifest does not say" ;;
             esac
         done
     done)
@@ -1023,8 +1038,9 @@ own_only() {
 
 # What the supervisor is told on stdin (JSON) and may not be by the plugin $1: another group's name, a program that is not the plugin's, a
 # word that is not known here (a processor, a priority), another user than its own or none, and in a program's surroundings any but Theia's and IVX's own.
+# Of the families of sockets the five that ivx-hmi's generator gives (plugins/tree.cmake); a log only in its own place, of 16 MB at most and four kept.
 order() {
-    awk -v mine="$1" -v words=" name version strategy max_restarts max_seconds on_limit children type user restart shutdown mem_limit_bytes memory_max_bytes start_cmd nodes reporting tipc_type tipc_instance env " '
+    awk -v mine="$1" -v words=" name version strategy max_restarts max_seconds on_limit children type user restart shutdown mem_limit_bytes memory_max_bytes start_cmd nodes reporting tipc_type tipc_instance env address_families logger " '
         BEGIN { RS = "\001"; FS = "\"" }
         { if (index($0, "\\")) { print "its group: a \\"; exit }
           for (i = 1; i <= NF; i++) {
@@ -1035,6 +1051,7 @@ order() {
                     else if (x == ",") key = "" }
                 continue }
             after = $(i + 1); gsub(/[ \t\r\n]/, "", after)
+            if (in_[deep] == "address_families" && (substr(after, 1, 1) == ":" || $i !~ /^(unix|inet|inet6|tipc|netlink)$/)) print "its group: the address family " $i
             if (substr(after, 1, 1) == ":") {
                 key = $i
                 if (in_[deep] == "env") { if (key !~ /^(THEIA_CONFIG|IVX_[A-Z_]+)$/) print "its group: " key }
@@ -1043,6 +1060,9 @@ order() {
                 if (key == "type" && (after != ":" || $(i + 2) != "worker")) print "its group: the type"
                 if (key == "user") { if (after != ":" || $(i + 2) != "ivx-" mine) print "its group: the user"; as++ }
                 if (key == "env" && after !~ /^:[{]/) print "its group: env"
+                if (key == "address_families" && after != ":[") print "its group: address_families"
+                if (key == "logger") { log_ = "file:/var/log/ivx/ivx-" mine "/ivx-" mine ".log"
+                    if (after != ":" || index($(i + 2), log_ ";") != 1 || substr($(i + 2), length(log_) + 1) !~ /^;max=([1-9][0-9]?[0-9]?K|([1-9]|1[0-6])M);keep=[0-4]$/) print "its group: the logger" }
                 if (key == "start_cmd") { if (after != ":[" || index($(i + 2), "/usr/libexec/ivx/" mine "/") != 1 || index($(i + 2), "..")) print "its group: the program " (after == ":[" ? $(i + 2) : ""); ran++ }
             } } }
         END { if (NR && (!named || !ran)) print "its group: no name or no program"
@@ -1057,11 +1077,25 @@ yaml_of() {
     done
 }
 
+# The packages $3... of the list in folder $2 are kept by their sums as those of the bundle of digest $1, which a person changes here: a
+# partial update that starts from that bundle asks for them (`gather`).
+for_base() {
+    of_base="$AT/.base/$1" in_="$2"
+    shift 2
+    for p in "$@"; do
+        list_of "$in_" | sed -n "s/^package $p [^ ]* //p" | while read -r sum file; do
+            [ ! -f "$of_base/$sum" ] || continue
+            mkdir -p "$of_base" && rm -f "$of_base/.new" && { ln "$in_/$file" "$of_base/.new" 2>/dev/null || cp "$in_/$file" "$of_base/.new"; } && mv "$of_base/.new" "$of_base/$sum" || exit 1
+        done || return 1
+    done
+}
+
 # In $AT/.new the bundle that runs, without what plugin $1 has there, and with the packages in folder $2, if it is given; $3: the line `own`.
 compose() {
     out=$(of_plugin "$AT/$now" "$1")
     base=$(field "$AT/$now" base)
     if [ -n "$base" ]; then name="${now%+*}+$((${now##*+} + 1))"; else name="$now+1"; base="$now $(digest "$AT/$now")"; fi
+    grep -q -E "^own [a-z]* $1 " "$AT/$now/bundle" || for_base "${base#* }" "$AT/$now" $out || return 1
     rm -rf "$AT/.new" && mkdir "$AT/.new" || return 1
     {
         echo "name $name"
@@ -1124,6 +1158,7 @@ persons_part() {
             ;;
         esac
         if ! exchange "$plugin" "$with"; then why="it could not be put together"
+        elif ! for_base "${of#* }" "$AT/.out" $there; then why="the bundle's own could not be kept"
         elif why=$( (trying=1; fits) 2>&1); then echo "own $did $plugin $version" >> "$AT/.own"; continue; fi
         exchange_back "$with"
         note "$plugin $version: not as the person had it: ${why#*refused: }"
@@ -1205,7 +1240,7 @@ ArtifactInstall | check)
     [ "$now" = nothing ] || { [ -n "$now" ] && whole "$AT/$now"; } || no "refused: this car has no bundle of its own to go back to"
     [ "$name" != "$now" ] || no "refused: $name is what runs"
     if [ -n "$from" ]; then
-        [ "$now" != nothing ] && [ "${from#* }" = "$(digest "$AT/$now")" ] || no "refused: it starts from ${from% *}, this car has $now"
+        [ "$now" != nothing ] && { [ "${from#* }" = "$(digest "$AT/$now")" ] || { base=$(field "$AT/$now" base) && [ -n "$base" ] && [ "${from#* }" = "${base#* }" ]; }; } || no "refused: it starts from ${from% *}, this car has $now"
         has=$(not_as "$AT/$now" | cut -d' ' -f1)
         [ -z "$has" ] || no "refused: it starts from ${from% *}, and this car has another $(echo $has)"
     fi
@@ -1306,7 +1341,7 @@ plugin | remove)
     now=$(in_state current)
     [ -n "$now" ] && [ "$now" != nothing ] && whole "$AT/$now" || no "refused: this car has no bundle of its own to go back to"
     WORK="$AT/.work"
-    trap 'rm -rf "$AT/.work" "$AT/.new"' EXIT
+    trap 'rm -rf "$AT/.work" "$AT/.new"; bases' EXIT        # `bases`: it may be refused after it was put together
     rm -rf "$WORK" && mkdir -p "$WORK/tmp"
     other=$(not_as "$AT/$now")
     [ -z "$other" ] || no "refused: this car has another $(echo ${other%% *}) than its bundle"

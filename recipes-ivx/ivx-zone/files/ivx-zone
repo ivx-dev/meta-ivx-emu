@@ -54,7 +54,7 @@ dir() {     # folder, mode, owner
 file_in() {     # text, file, mode: written whole or not at all
     printf '%s\n' "$1" > "$2.new"
     chmod "$3" "$2.new"
-    mv -f "$2.new" "$2"
+    sync; mv -f "$2.new" "$2"
 }
 
 # --- Theia's identity key (3a): com's TLS key, EC P-256, in the token "theia" under tokens/theia/. The zone's own
@@ -202,7 +202,7 @@ slots.mechanisms = -CKM_ECDSA_SHA1,CKM_ECDSA_SHA224,CKM_ECDSA_SHA256,CKM_ECDSA_S
         if [ "$origin" = pack ]; then
             cp "$IMPORT/theia.crt" "$Z/certs/device.crt.new"
             chmod 0644 "$Z/certs/device.crt.new"
-            mv -f "$Z/certs/device.crt.new" "$Z/certs/device.crt.laid"
+            sync; mv -f "$Z/certs/device.crt.new" "$Z/certs/device.crt.laid"
             say "Theia's key came from the pack (the named far path) and is in the token now; its certificate is looked at as a station's is"
         else
             say "Theia's key is made in the engine; its public half is certs/device.pub"
@@ -244,7 +244,7 @@ slots.mechanisms = -CKM_ECDSA_SHA1,CKM_ECDSA_SHA224,CKM_ECDSA_SHA256,CKM_ECDSA_S
             no "no certificate request could be made with Theia's key"
         fi
         chmod 0400 "$Z/certs/device.csr.new"
-        mv -f "$Z/certs/device.csr.new" "$Z/certs/device.csr"
+        sync; mv -f "$Z/certs/device.csr.new" "$Z/certs/device.csr"
         say "Theia's certificate request is certs/device.csr, for the unit $unit${code:+, with the pack's enrolment code}"
     fi
     if [ ! -s "$Z/certs/device.uri.pem" ]; then
@@ -256,7 +256,7 @@ slots.mechanisms = -CKM_ECDSA_SHA1,CKM_ECDSA_SHA224,CKM_ECDSA_SHA256,CKM_ECDSA_S
             no "the engine wrote Theia's PRIVATE KEY out instead of its URI form: nothing is laid"
         fi
         chmod 0644 "$Z/certs/device.uri.pem.new"
-        mv -f "$Z/certs/device.uri.pem.new" "$Z/certs/device.uri.pem"
+        sync; mv -f "$Z/certs/device.uri.pem.new" "$Z/certs/device.uri.pem"
     fi
     chmod 0500 "$P"
     own theia:theia "$P"
@@ -324,7 +324,7 @@ if [ ! -s "$Z/trust/release/release.pem" ]; then
         grep -q "PRIVATE KEY" "$TRUST_FROM/$f" && no "the image's $f holds a private key"
         cp "$TRUST_FROM/$f" "$Z/trust/$f.new"
         chmod 0444 "$Z/trust/$f.new"
-        mv -f "$Z/trust/$f.new" "$Z/trust/$f"
+        sync; mv -f "$Z/trust/$f.new" "$Z/trust/$f"
     done
     say "trust/ laid from the image"
 fi

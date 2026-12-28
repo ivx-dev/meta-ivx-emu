@@ -7,7 +7,8 @@ gRPC client of the fleet that connects to it.
 
 RPMS: the built x86-64 packages (tmp/deploy/rpm/corei7_64). EXECUTOR_JSON: the rig's executor tree as Theia's dist has it
 (theia-dist/manifest/master/config/executor.json). CROSS (environment): the build's tmp/sysroots-components/x86_64, for its
-g++ and binutils; IVX_ZONE_GROUND_STATION and IVX_ZONE_VAULT_PYTHON as in tests/ivx-zone. No root, no guest; it needs
+g++ and binutils; COM (environment): the folder of an unpacked theia-services and theia-runtime (it has opt/theia/bin/com): com itself is
+started ten times with the zone's key too, in a network of its own, and each of its three servers must take the fleet's caller; IVX_ZONE_GROUND_STATION and IVX_ZONE_VAULT_PYTHON as in tests/ivx-zone. No root, no guest; it needs
 rpm2cpio and cpio.
 """
 import importlib.util
@@ -59,6 +60,38 @@ def _walk(node):
             yield from _walk(v)
 
 
+STARTS = 10
+PORTS = {"THEIA_COM_LISTEN": 7700, "THEIA_COM_TRACE_LISTEN": 7710, "THEIA_COM_LOG_LISTEN": 7711}
+
+
+def real_com(root, lib, tree, grpc_bin, com_env, ca, op, stranger, at):
+    """com's own program, with the image's libraries and the environment that the tree gives it, in a network of its own."""
+    com = [lib / "ld-linux-x86-64.so.2", "--library-path", f"{tree}/opt/theia/lib:{lib}", tree / "opt/theia/bin/com"]
+
+    def start(n, e, who, wait=12):
+        log = at / f"com-{n}.log"
+        calls = "; ".join(f"echo {port} $({' '.join(map(str, [*grpc_bin, 'client', port, ca, *who]))} 2>&1 | tail -1)" for port in PORTS.values())
+        ready = " && ".join(f"grep -q ':{port:04X} 00000000:0000 0A' /proc/net/tcp" for port in PORTS.values())
+        script = (f"ip link set lo up; {' '.join(map(str, com))} > {log} 2>&1 & c=$!; i=0; while [ $i -lt {wait * 10} ] && ! {{ {ready}; }}; do sleep 0.1; i=$((i + 1)); done; "
+                  f"echo after $i; unset OPENSSL_CONF P11_KIT_SERVER_ADDRESS; export OPENSSL_CONF=/dev/null; {calls}; kill -9 $c")
+        said = subprocess.run(["unshare", "-rn", "sh", "-c", script], env=e | {k: f"127.0.0.1:{v}" for k, v in PORTS.items()}, capture_output=True, text=True, timeout=120)
+        return said.stdout + said.stderr, log.read_text(errors="replace")
+
+    good, slow, first = 0, [], ""
+    for n in range(STARTS):
+        said, log = start(n, com_env(), op)
+        ok = all(re.search(rf"^{port} READY", said, re.M) for port in PORTS.values())
+        good += ok
+        slow += [x for x in log.splitlines() if "Invalid private key" in x or "not usable" in x or "retrying" in x]
+        first = first or ("" if ok else said + log[-1500:])
+    print(f"NOTE com's retries in {STARTS} starts: {len(slow)}", *slow[:4], sep="\n     ", flush=True)
+    check(f"com itself, {STARTS} starts with the zone's key: its three servers each take a caller of the fleet ({good})", good == STARTS, first)
+    said, log = start("stranger", com_env(), stranger)
+    check("control: com itself takes no caller of another fleet", all(re.search(rf"^{port} NOT READY", said, re.M) for port in PORTS.values()), said + log[-600:])
+    said, log = start("nokey", com_env(drop=("P11_KIT_SERVER_ADDRESS",)), op, wait=8)
+    check("control: com itself without the way to the key serves nothing", not re.search(r"^[0-9]+ READY", said, re.M), said + log[-600:])
+
+
 def main():
     rpms, executor = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve()
     cross = pathlib.Path(os.environ.get("CROSS", rpms.parents[2] / "sysroots-components/x86_64"))
@@ -98,7 +131,7 @@ def main():
             f.write_text(json.dumps(tree))
             done = subprocess.run([sys.executable, script, f], capture_output=True, text=True)
             check(f"refused, nothing changed: {what}", done.returncode != 0 and json.loads(f.read_text()) == tree, done.stderr)
-        recipe = (RIG / "theia-rig_0.2.bb").read_text()
+        recipe = (RIG / "theia-rig_0.3.bb").read_text()
         check("theia-rig runs it on the installed tree, and lays no /etc/theia/pki any more",
               "python3 ${COM_ZONE_ENV} $t/config/executor.json" in recipe and "/../../scripts/com-zone-env.py" in recipe and "theia/pki" not in recipe)
         unit = (RIG / "files/theia-supervisor.service").read_text()
@@ -115,6 +148,16 @@ def main():
             was = ex.read_text()
             done = subprocess.run([sys.executable, users, ex, *more], capture_output=True, text=True)
             check(f"refused, nothing changed: a child's user, {what}", done.returncode != 0 and ex.read_text() == was, done.stderr)
+        less = RIG.parent.parent / "scripts/without-service.py"
+        ex.write_text(json.dumps(tree))
+        done = subprocess.run([sys.executable, less, ex, "rds"], capture_output=True, text=True)
+        now, names = json.loads(ex.read_text()), lambda x: [e["name"] for e in _walk(x) if "start_cmd" in e]
+        check("rds is no service of the car's, and all others are", done.returncode == 0 and sorted([*names(now), "rds"]) == sorted(names(tree)), (done.stderr, names(now)))
+        was = ex.read_text()
+        done = subprocess.run([sys.executable, less, ex, "rds"], capture_output=True, text=True)
+        check("refused, nothing changed: a service that is not there", done.returncode != 0 and ex.read_text() == was, done.stderr)
+        check("theia-rig takes it out of the installed tree", "python3 ${WITHOUT_SERVICE} $t/config/executor.json rds" in recipe)
+        ex.write_text(json.dumps(tree))
         check("theia-rig runs it on the installed tree", "python3 ${CHILD_USERS} $t/config/executor.json ${IVX_CHILD_USERS}" in recipe)
 
         # --- the image's programs, and the gRPC server built against the image's grpc
@@ -258,6 +301,10 @@ def main():
         check("control: without com's OpenSSL configuration the key file is no key: nothing is served", "READY" not in said.replace("NOT READY", ""), said)
         said = serve_and_call(com_env(drop=("P11_KIT_SERVER_ADDRESS",)), op)
         check("control: without the p11-kit server's address the key cannot be used: nothing is served", "READY" not in said.replace("NOT READY", ""), said)
+        if os.environ.get("COM"):
+            real_com(root, lib, pathlib.Path(os.environ["COM"]).resolve(), grpc_bin, com_env, t / "fleet-ca.crt", op, stranger, at)
+        else:
+            print("NOTE com itself was not started: COM names no folder", flush=True)
         p11.terminate()
         p11.wait(10)
         sock.unlink(missing_ok=True)

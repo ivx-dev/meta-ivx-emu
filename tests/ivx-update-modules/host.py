@@ -227,7 +227,8 @@ def order(plugin, **more):
     own = f"/usr/libexec/ivx/{plugin}/{plugin}"
     change = more.pop("child", {})
     child = {"name": plugin, "type": "worker", "user": "ivx-" + plugin, "restart": "permanent", "shutdown": 1000, "memory_max_bytes": 1 << 26, "start_cmd": [own],
-             "nodes": [{"name": plugin + "_plugin", "reporting": True, "tipc_type": "0xD0495301", "tipc_instance": "6"}], "env": {"THEIA_CONFIG": own + ".json", "IVX_WORDS": 'a, {b}: [c]'}}
+             "nodes": [{"name": plugin + "_plugin", "reporting": True, "tipc_type": "0xD0495301", "tipc_instance": "6"}], "env": {"THEIA_CONFIG": own + ".json", "IVX_WORDS": 'a, {b}: [c]'},
+             "address_families": ["unix", "inet", "inet6", "tipc"], "logger": f"file:/var/log/ivx/ivx-{plugin}/ivx-{plugin}.log;max=1M;keep=4"}
     return json.dumps({"name": "ivx-" + plugin, "version": "0.1.0", "strategy": "one_for_one", "max_restarts": 3, "max_seconds": 5, "on_limit": "stop_group", "children": [child | change]} | more, indent=2)
 
 
@@ -287,6 +288,13 @@ def not_only_its_own():
         "folderoftheia": line("d /var/lib/ivx-plugin-state/extra 0750 theia theia -"), "folderofroot": line("d /var/lib/ivx-plugin-state/extra 0750 root root -"), "folderother": line("d /var/lib/ivx-plugin-state/radio 0750 ivx-extra ivx-extra -"), "folderbelow": line("d /var/lib/ivx-plugin-state/extra/../../x 0750 ivx-extra ivx-extra -"),
         "shell": (tree(child={"start_cmd": ["/bin/sh", "-c", "x"]}), "the program /bin/sh"), "otherprogram": (tree(child={"start_cmd": ["/usr/libexec/ivx/radio/radio"]}), "the program /usr/libexec/ivx/radio/radio"),
         "dots": (tree(child={"start_cmd": ["/usr/libexec/ivx/extra/../radio/radio"]}), "the program /usr/libexec/ivx/extra/.."), "oneword": (tree(child={"start_cmd": "/bin/sh"}), "the program"),
+        "packets": (tree(child={"address_families": ["unix", "packet"]}), "the address family packet"), "families": (tree(child={"address_families": "unix"}), "its group: address_families"),
+        "netlink": (tree(child={"address_families": ["unix", "netlink"]}), "the address family netlink, which its manifest does not say"),
+        "familymap": (tree(child={"address_families": {"unix": ["unix"]}}), "its group: address_families"),
+        **{"log" + k: (tree(child={"logger": v}), "its group: the logger") for k, v in {
+            "other": "file:/var/log/ivx/ivx-radio/ivx-radio.log;max=1M;keep=4", "above": "file:/var/log/ivx/ivx-extra/ivx-extra.log/../../x;max=1M;keep=4", "endless": "file:/var/log/ivx/ivx-extra/ivx-extra.log",
+            "zero": "file:/var/log/ivx/ivx-extra/ivx-extra.log;max=0M;keep=4", "huge": "file:/var/log/ivx/ivx-extra/ivx-extra.log;max=1G;keep=4", "seventeen": "file:/var/log/ivx/ivx-extra/ivx-extra.log;max=17M;keep=4", "five": "file:/var/log/ivx/ivx-extra/ivx-extra.log;max=1M;keep=5", "nokeep": "file:/var/log/ivx/ivx-extra/ivx-extra.log;max=1M", "twice": "file:/var/log/ivx/ivx-extra/ivx-extra.log;max=1M;keep=4;max=0", "list": ["x"]}.items()},
+        "logfolder": line("d /var/log/ivx/ivx-radio 2750 ivx-extra theia -"), "logfolderopen": line("d /var/log/ivx/ivx-extra 2777 ivx-extra theia -"), "logfolderabove": line("d /var/log/ivx 2750 ivx-extra theia -"),
         "cpu": (tree(child={"nodes": [{"name": "x", "cpus": [0]}]}), "its group: cpus"), "sched": (tree(child={"nodes": [{"name": "x", "sched": "fifo", "sched_prio": 99}]}), "its group: sched"),
         "asroot": (tree(child={"user": "root"}), "its group: the user"), "astheia": (tree(child={"user": "theia"}), "its group: the user"), "asother": (tree(child={"user": "ivx-radio"}), "its group: the user"), "asnobody": ({"tree": order("extra").replace('"user": "ivx-extra",', "")}, "its group: a program without its user"), "preload": (tree(child={"env": {"LD_PRELOAD": "/x"}}), "its group: LD_PRELOAD"), "supervisor": (tree(child={"type": "supervisor"}), "its group: the type"),
         "groupname": (tree(name="ivx-radio"), "its group: the name"), "escaped": ({"tree": order("extra").replace("start_cmd", "start\\u005fcmd")}, "its group: a \\"),
@@ -436,7 +444,7 @@ class Shop:
         for k in ("release", "spare"):
             subprocess.run(["openssl", "rsa", "-in", o / f"{k}.key", "-pubout", "-out", o / f"trust/{k}.pem"], check=True, capture_output=True)
         scope = "/etc/ivx/vehicle/%s.scope"
-        chess = {v: shown(o, "chess", v, "good", ("/usr/lib/tmpfiles.d/ivx-plugin-chess.conf", "# x\nd /run/ivx-plugins 0755 root root -\nd /run/ivx-plugins/chess 0700 ivx-chess ivx-chess -\nd /var/lib/ivx-plugin-state 0755 root root -\nd /var/lib/ivx-plugin-state/chess 0750 ivx-chess ivx-chess -"),
+        chess = {v: shown(o, "chess", v, "good", ("/usr/lib/tmpfiles.d/ivx-plugin-chess.conf", "# x\nd /run/ivx-plugins 0755 root root -\nd /run/ivx-plugins/chess 0700 ivx-chess ivx-chess -\nd /var/log/ivx/ivx-chess 2750 ivx-chess theia -\nd /var/lib/ivx-plugin-state 0755 root root -\nd /var/lib/ivx-plugin-state/chess 0750 ivx-chess ivx-chess -"),
                           ("/usr/share/ivx/plugins/chess/view/Card.qml", "x")) for v in ("1.1.0", "1.2.0")}
         for v, f in chess.items():
             self.artifact("chess" + v, "chess", v, f)
@@ -475,6 +483,10 @@ class Shop:
         package(o / "extra/another", "another", "1", files=[("/usr/libexec/ivx/extra/lib/of-another", "1.1.0")])
         (o / "extra/taken/rpms/noarch").mkdir(parents=True)
         self.artifact("extra-taken", "extra", "1.1.0", shown(o / "extra/taken", "extra", "1.1.0", "good", ("/usr/libexec/ivx/extra/lib/of-another", "x")))
+        for k, log in (("netlinkkey", "1M;keep=4"), ("most", "16M;keep=4")):         # with the word in its manifest, and so in what its package asks for
+            (o / "extra" / k / "rpms/noarch").mkdir(parents=True)
+            self.artifact("extra-" + k, "extra", "1.1.0", shown(o / "extra" / k, "extra", "1.1.0", "good", head="Requires: ivx-plugin-key(system.address_families)" if k == "netlinkkey" else "",
+                          tree=order("extra", child={"address_families": ["unix", "netlink"] if k == "netlinkkey" else ["unix"], "logger": "file:/var/log/ivx/ivx-extra/ivx-extra.log;max=" + log})))
         self.artifact("liar", "chess", "1.1.0", shown(o / "liar", "chess", "1.1.0", says="9.0.0"))
         self.artifact("notits", "chess", "1.1.0", shown(o / "beside", "chess", "1.1.0", says=False))
         self.artifact("cars", "core", "1.1.0", self.rpm["core2"])
@@ -1144,6 +1156,35 @@ def person_kept(car):
     assert car.one("plugin @news")[0] == 0 and car.one("remove chess")[0] == 0 and car.one("mine")[1] == "changed radio 1.1.0\nchanged news 1.1.0\n", car.one("mine")
 
 
+def person_partial(car):
+    """a partial one goes to a car whose person changed plugins of the bundle that it starts from: what they changed stays, and the next partial one goes in too; also over a plugin that it brings itself"""
+    at = car.at / "var/lib/ivx/bundles"
+    assert car.one("plugin @radio")[0] == 0 and car.one("plugin @chess1.1.0")[0] == 0 and car.state()[0][0] == "b1+2"
+    assert car.mender("part"), car.said
+    has = all_of("1") | {"radio": "1.1.0", "chess": "1.1.0", "news": "1.1"}
+    assert car.has() == has and car.one("mine")[1] == "changed radio 1.1.0\nadded chess 1.1.0\n" and car.state()[0] == ["bpart+1", "b1+2"], (car.said, car.has(), car.state())
+    assert car.mender("part2") and car.has() == has | {"news": "1.2"} and car.state()[0] == ["bpart2+1", "bpart+1"], (car.said, car.state())
+    assert len(list((at / ".base").iterdir())) == 2, "of the bundle now and the former"
+    assert car.module("ArtifactRollback") == 0 and car.has() == has and car.state()[0] == ["bpart+1", "-"]
+    assert car.one("remove radio")[0] == 0 and car.one("remove chess")[0] == 0 and car.mender("less") and car.mender("2") and car.one("mine")[1] == "removed radio 1.1.0\n", (car.one("mine"), car.state())
+
+
+def person_partial_elsewhere(car):
+    """a person's change does not open the car to a partial one of another bundle"""
+    assert car.one("plugin @chess1.1.0")[0] == 0
+    was = car.state()
+    assert not car.mender("part2") and "it starts from bpart, this car has b1+1" in car.said and car.state()[0] == was[0], car.said
+
+
+def person_partial_out(car):
+    """what a person took out stays out over a partial one that has it as before, and over one that brings a new one; a car whose own of the bundle is lost is refused"""
+    assert car.one("remove radio")[0] == 0 and car.one("remove news")[0] == 0 and car.mender("part"), car.said
+    assert car.has() == {"ivx-system-ui": "1", "nina-car-core": "1"} and car.one("mine")[1] == "removed radio 0\nremoved news 0\n", (car.has(), car.one("mine"))
+    shutil.rmtree(car.at / "var/lib/ivx/bundles/.base")
+    was = car.state()
+    assert not car.mender("part2") and "it has no ivx-plugin-radio" in car.said and car.state()[0] == was[0], car.said
+
+
 def person_newer(car):
     """the newer one of the person's and the bundle's: with the bundle's the plugin is the bundle's again"""
     assert car.one("plugin @chess1.1.0")[0] == 0
@@ -1495,6 +1536,10 @@ def list_after_gone(car):
     assert code == 0 and "gone" not in (third / "bundle").read_text() and len(list(third.glob("*.rpm"))) == 1, said
     _, code, said = made("l3no", second, "ui2", "core1")
     assert code == 1 and "name them" in said and "lib1" not in said, said
+    _, code, said = made("l4", third, "ui1", "core1", "news1")
+    assert code == 1 and "older than in the start: ivx-system-ui 1-r0, which had 2-r0" in said, said
+    back, code, said = made("l4-back", third, "ui1", "core1", "news1")
+    assert code == 0 and "from l3 " in (back / "bundle").read_text(), said
 
 
 def listing_refused(car):
@@ -1684,6 +1729,9 @@ def plugin_own_only(car):
         code, _, said = car.one("plugin @extra-" + case)
         assert code == 1 and "may not have" in said and why in said, (case, why, code, said)
     untouched(car)
+    code, _, said = car.one("plugin @extra-netlinkkey")          # taken by this look; rpm refuses it afterwards: this car's System UI does not know the word
+    assert code == 1 and "may not have" not in said and "do not go together" in said, said
+    assert car.one("plugin @extra-most")[0] == 0 and car.one("remove extra")[0] == 0, car.said
     (car.at / "libexec/ivx/extra/lib").mkdir(parents=True)
     (car.at / "libexec/ivx/extra/lib/of-another").write_text("1.1.0\n")
     car.sh("rpm -U --nodeps --replacefiles /shop/extra/another/rpms/noarch/another-1-r0.noarch.rpm")
@@ -2047,7 +2095,7 @@ def theia_cut(place):
 
 
 
-CASES = {f.__name__: f for f in (theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_partial, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -2107,6 +2155,15 @@ CONTROLS = [
     ('*" $one "*) echo', '*) echo', "person_does_not_run"),
     ('|| note "$name goes back', '|| say "$name goes back', "person_does_not_run"),
     ("    persons_part\n", "", "person_kept"),
+    ('"$AT/.new"; bases\'', '"$AT/.new"\'', "plugin_driving"),
+    ('grep -q "^base [^ ]* $(basename "$d")\\$"', "false", "person_partial"),
+    ('&& [ "${from#* }" = "${base#* }" ]', "&& false", "person_partial"),
+    ('&& [ "${from#* }" = "${base#* }" ]', "", "person_partial_elsewhere"),
+    ('for_base "${base#* }" "$AT/$now" $out', "true", "person_partial"),
+    ('! for_base "${of#* }" "$AT/.out" $there', "false", "person_partial"),
+    ('max=([1-9][0-9]?[0-9]?K|([1-9]|1[0-6])M);keep=[0-4]$/', '/', "plugin_own_only"),
+    ('|| $i !~ /^(unix|inet|inet6|tipc|netlink)$/', "", "plugin_own_only"),
+    ("! grep -q '\"netlink\"' \"$WORK/tmp/its\" ||", "true ||", "plugin_own_only"),
     ('while read -r did plugin version <&3; do', 'while read -r did plugin version <&3; do [ "$did" != removed ] || continue', "person_kept"),
     ('[ "${now%+*}" != "$name" ] || k=${now##*+}', "true", "person_kept"),
     ('[ "${is%+*}" = "$name" ]', '[ "$is" = "$name" ]', "person_kept"),

@@ -5,6 +5,7 @@
 # FOLDER has all packages of the bundle. START, the folder of the bundle that the cars have, makes it a partial one: the packages that are
 # the same there are taken OUT of FOLDER. What START has and FOLDER does not must be named, GONE, so that none is forgotten; what START itself let go is not in it.
 # The package ivx-config-TARGET, what is set for the kind of board, gets the word `config` in place of `package`; there is at most one.
+# No package may be an older one than START has, as rpm orders them, unless NAME ends in -back: rpm lays an older one too, and nobody sees it.
 # QT is written for modules older than the partial bundles, which want it.
 set -eu
 [ $# -ge 4 ] || { echo "ivx-bundle-list NAME THEIA QT FOLDER [START [GONE...]]" >&2; exit 2; }
@@ -34,6 +35,11 @@ cd "$folder"
 if [ -n "$start" ]; then
     gone=$(awk '$1 != "package" && $1 != "config" && !($1 == "gone" && FILENAME == ARGV[1]) { next } FILENAME == ARGV[1] { has[$2]; next } !($2 in has) { print $2 }' .bundle "$start")
     [ -z "$gone" ] || { echo "ivx-bundle-list: the start has these too, name them if they are to go:" $gone >&2; exit 1; }
+    older=$({ sed -n -E 's/^(package|config) ([^ ]*) ([^ ]*) .*/had \2 \3/p' "$start"; sed -n -E 's/^(package|config) ([^ ]*) ([^ ]*) .*/new \2 \3/p' .bundle; } |
+        awk '$1 == "had" { had[$2] = $3; next } ($2 in had) && had[$2] != $3 { print $2, had[$2], $3 }' | while read -r package was is; do
+            [ "$(rpm --eval "%{lua:v, w = '$was', '$is'; a, b = v:match('^(.*)-([^-]*)$'); c, d = w:match('^(.*)-([^-]*)$'); r = rpm.vercmp(a, c); if r == 0 then r = rpm.vercmp(b, d) end; print(r)}")" = -1 ] || echo "$package $is, which had $was"
+        done)
+    case $name in *-back) ;; *) [ -z "$older" ] || { echo "ivx-bundle-list: older than in the start: $older" >&2; exit 1; } ;; esac
     packages "$start" > .start
     packages .bundle | LC_ALL=C comm -12 - .start | while read -r package _; do rm "$(sed -n -E "s/^(package|config) $package .* //p" .bundle)"; done
     rm .start

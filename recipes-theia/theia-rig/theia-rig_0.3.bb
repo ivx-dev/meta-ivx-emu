@@ -8,7 +8,7 @@ The device's identity is not in the image: its key is made in the security zone 
 (ivx-zone), a station lays its certificate there, and com's entry in the executor tree \
 points com at them (com-zone-env.py)."
 LICENSE = "Apache-2.0"
-PR = "r3"
+PR = "r4"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
 
 THEIA_DIST ??= "${TOPDIR}/../theia-dist"
@@ -49,7 +49,8 @@ CHILD_USERS := "${@os.path.normpath(d.getVar('THISDIR') + '/../../scripts/child-
 COM_ZONE_ENV := "${@os.path.normpath(d.getVar('THISDIR') + '/../../scripts/com-zone-env.py')}"
 LOG_FILES := "${@os.path.normpath(d.getVar('THISDIR') + '/../../scripts/log-files.py')}"
 UCM_IMAGE_DIR := "${@os.path.normpath(d.getVar('THISDIR') + '/../../scripts/ucm-image-dir.py')}"
-do_install[file-checksums] += "${COM_ZONE_ENV}:True ${CHILD_USERS}:True ${UCM_IMAGE_DIR}:True ${LOG_FILES}:True"
+WITHOUT_SERVICE := "${@os.path.normpath(d.getVar('THISDIR') + '/../../scripts/without-service.py')}"
+do_install[file-checksums] += "${WITHOUT_SERVICE}:True ${COM_ZONE_ENV}:True ${CHILD_USERS}:True ${UCM_IMAGE_DIR}:True ${LOG_FILES}:True"
 
 do_install() {
     t=${D}/opt/theia
@@ -59,6 +60,7 @@ do_install() {
     # com's TLS from the security zone: its key's URI form, the station's certificate, the fleet's CA, OpenSSL with
     # pkcs11-provider for com alone. The supervisor's env for com stands above theia-run's exports.
     python3 ${COM_ZONE_ENV} $t/config/executor.json
+    python3 ${WITHOUT_SERVICE} $t/config/executor.json rds
     python3 ${CHILD_USERS} $t/config/executor.json ${IVX_CHILD_USERS}
     # Where UCM asks for the update that a person starts (ivx-update-modules).
     python3 ${UCM_IMAGE_DIR} $t/config/ucm.json

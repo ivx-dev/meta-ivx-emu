@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Whether a car's updater takes these packages as plugins of the marketplace: its own look at them (own_only), before one is signed.
+
+    ivx-plugin-fits FILE.rpm...
+
+For each package a line: `takes NAME VERSION` or `refuses NAME VERSION: why`. Exit 1 if one is refused. IVX_BUNDLE_MODULE is the module,
+such as the file of a car with an older updater; else the one of this repository. The signature, and whether the plugin goes with what a
+car has, are not looked at here. Needs rpm, rpm2cpio, cpio and sh.
+"""
+import hashlib
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+MODULE = pathlib.Path(os.environ.get("IVX_BUNDLE_MODULE") or pathlib.Path(__file__).resolve().parents[1] / "recipes-mender/ivx-update-modules/files/ivx-bundle")
+START = '\ncase "$STATE" in\nNeedsArtifactReboot)'
+
+
+def look(file):
+    """(name, version, "" or why it is refused)"""
+    file = pathlib.Path(file).resolve()
+    name, version, full = subprocess.run(["rpm", "-qp", "--qf", "%{NAME} %{VERSION} %{VERSION}-%{RELEASE}", str(file)], check=True, capture_output=True, text=True).stdout.split()
+    text = MODULE.read_text()
+    if text.count(START) != 1:
+        sys.exit(f"{MODULE}: where its states begin was not found")
+    with tempfile.TemporaryDirectory() as t:
+        t = pathlib.Path(t)
+        (t / "work/tmp").mkdir(parents=True)
+        (t / "work/files").mkdir()
+        (t / "db").mkdir()
+        (t / ".rpmmacros").write_text(f"%_dbpath {t}/db\n")
+        (t / "none").write_text("")
+        (t / "work/files" / file.name).symlink_to(file)
+        (t / "work/files/bundle").write_text(f"package {name} {full} {hashlib.sha256(file.read_bytes()).hexdigest()} {file.name}\n")
+        (t / "look").write_text(text[:text.index(START)] + '\nmkdir -p "$AT"\nown_only "$WORK/files" "$3"\necho TAKEN\n')
+        r = subprocess.run(["sh", str(t / "look"), "check", str(t / "work"), name.removeprefix("ivx-plugin-")], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           env={**os.environ, "HOME": str(t), "IVX_BUNDLES": str(t / "at"), "IVX_CHECK_GROUP": str(t / "none"), "IVX_CHECK_PASSWD": str(t / "none")})
+    if r.returncode == 0 and r.stdout.splitlines()[-1:] == ["TAKEN"]:
+        return name, version, ""
+    return name, version, " ".join(x.removeprefix("ivx-bundle: ").removeprefix("refused: ") for x in r.stderr.splitlines()) or f"the module ended with {r.returncode}"
+
+
+if __name__ == "__main__":
+    if not sys.argv[1:]:
+        sys.exit(__doc__)
+    bad = 0
+    for one in sys.argv[1:]:
+        name, version, why = look(one)
+        bad |= bool(why)
+        print(f"refuses {name} {version}: {why}" if why else f"takes {name} {version}")
+    sys.exit(bad)
