@@ -188,6 +188,29 @@ class Units(unittest.TestCase):
         said = self.ask("--base", self.top / "root/var/lib/rpm/rpmdb.sqlite", "--root", self.top / "image", "--layer", self.top / "layer")
         self.assertEqual(said[0], 1, said)
 
+    def test_the_shell_starts_no_features_backend(self):
+        self.list.write_text("ivx-system-ui ivx-system-ui.service tree | not moved yet | step 6\n")
+        folder, says, start = "usr/lib/systemd/system/ivx-system-ui.service", "x --sitl: this build has no radio feature x", "[Service]\nExecStart=/usr/bin/ivx-system-ui"
+        triple, persona = " /a.so /b /c.json", " --persona /usr/share/n.json"
+
+        def ask(args="", program=says, drop=None, unit=folder):
+            for package in self.rpms.glob("*.rpm"):
+                package.unlink()
+            shutil.rmtree(self.top / "src-ivx-system-ui", ignore_errors=True)
+            shutil.rmtree(self.top / "src-ivx-e", ignore_errors=True)
+            self.package("ivx-system-ui", {unit: start + args + "\n", "usr/bin/ivx-system-ui": program})
+            if drop is not None:
+                self.package("ivx-e", {folder + ".d/1.conf": f"[Service]\n{drop}\n"})
+            return self.bundle()
+
+        reset = "ExecStart=\nExecStart=/usr/bin/ivx-system-ui"
+        for fine in (ask(), ask(persona), ask(persona + " --kept /k"), ask(triple, drop=reset + persona)):
+            self.assertEqual(fine[0], 0, fine)
+        for bad in (ask(triple), ask(persona + triple), ask(" --sitl"), ask(" $MORE"), ask(" --persona"), ask(drop=reset + triple),
+                    ask(drop="ExecStart=\nExecStart=/bin/sh -c '/usr/bin/ivx-system-ui /a.so /b /c.json'"), ask(program="Radio.Snapshot"), ask(drop="ExecStart=\nExecStart=/bin/true")):
+            self.assertEqual(bad[0], 1, bad)
+            self.assertIn("FEATURE BACKENDS", bad[1])
+
     def test_an_entry_whose_unit_has_gone_is_refused(self):
         self.package("ivx-a", {"usr/lib/systemd/system/a.service": STAYS})
         self.assertEqual(self.bundle()[0], 0)      # a bundle alone is not the whole of a car
