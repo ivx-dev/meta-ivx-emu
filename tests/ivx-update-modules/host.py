@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 FILES = HERE.parents[1] / "recipes-mender/ivx-update-modules/files"
@@ -39,7 +40,7 @@ WAITS = (("/usr/lib/udev/rules.d/90-maps.rules", "# x"), ("/usr/lib/systemd/syst
 
 PLAYED = {
     # A program says in its own file how it does: good, bad (does not run), flaps (another process at each look),
-    # dark (no Home), dies (systemd starts it again and again), failed (systemd gave it up), lone (not beside lib1), falls (a Theia group that restarts and restarts), late (up only after a few looks, and Theia's groups take long).
+    # dark (no Home), dies (systemd starts it again and again), failed (systemd gave it up), lone (not beside lib1), falls (a Theia group that restarts and restarts), late (up after 3 s, at the fourth look, and Theia's groups take long).
     "systemctl": r"""#!/bin/sh
 P=/var/play; [ -z "$SYSTEMD_OFFLINE" ] || exit 0
 how() { n=${1%.service}; [ $n != tailscaled ] || n=tailscale; cat /usr/libexec/ivx/$n 2>/dev/null || cat /usr/libexec/ivx/${n#ivx-plugin-}/${n#ivx-plugin-} 2>/dev/null || echo gone; }
@@ -72,14 +73,14 @@ grep -q dark /usr/libexec/ivx/ivx-system-ui || echo "ivx-system-ui: home shown"
 """,
     "theia-tree": r"""#!/bin/sh
 [ "$1" != list ] || echo list >> /var/asked
-[ "$2" != --check ] || echo "$(date +%s%N) $3" >> /var/asked
+[ "$2" != --check ] || echo "check $3" >> /var/asked
 echo "$*" >> /var/play/tree
 [ ! -e /var/play/gives-up ] || [ "$2" != --check ] || { mv /var/play/gives-up /var/play/away; exit 1; }
 [ ! -e /var/play/away-first ] || [ "$1" != reload ] || [ -n "$2" ] || { mv /var/play/away-first /var/play/away; exit 3; }
 [ ! -e /var/play/away ] || { [ "$1" != list ] || echo >> /var/play/away; [ $(wc -l < /var/play/away) -lt 5 ] || rm /var/play/away; exit 3; }
 [ ! -e /var/play/away-again ] || [ "$2" != --check ] || { mv /var/play/away-again /var/play/away; exit 3; }
 [ "$2" = --check ] || exit 0
-! grep -q late /usr/libexec/ivx/ivx-system-ui || /usr/bin/sleep 3
+! grep -q late /usr/libexec/ivx/ivx-system-ui || sleep 3
 # theia-tree's own words (platform/supervisor/tree/theia_tree.cc)
 p=/usr/libexec/ivx/$3; [ -f $p ] || p=/usr/libexec/ivx/${3#ivx-}/${3#ivx-}
 ! grep -q falls $p 2>/dev/null || { echo "theia-tree: $3: no 10 s without a restart within 60 s" >&2; exit 1; }
@@ -120,7 +121,20 @@ if grep -q -x "$2" $P/core; then [ "$1" != add ]; else [ "$1" = add ]; fi || { e
 [ ! -e $P/live-ends ] || { rm $P/live-ends; echo $(($(cat $P/ivx-system-ui.service) + 1)) > $P/ivx-system-ui.service; }
 [ ! -s $P/live-refuses ] || [ "$1" = remove ] || { sed -i 1d $P/live-refuses; echo "ivx-plugins: $*: refused" >&2; exit 1; }
 """
-PLAYED["sleep"] = "#!/bin/sh\n! grep -q -s flaps /usr/libexec/ivx/theia-services || systemctl restart theia-supervisor.service\nexec /usr/bin/sleep 0.2\n"
+# The car's clock is played: only a sleep moves it, by what it is asked for, so no limit of the module's runs out because this machine is busy.
+# One line for each sleep, as several may sleep at once; the clock then goes on by the sum of them.
+PLAYED["date"] = '#!/bin/sh\n[ "$*" = +%s ] || exec /usr/bin/date "$@"\nnow=0; while read -r s; do now=$((now + s)); done < /var/play/clock; echo $now\n'
+PLAYED["sleep"] = """#!/bin/sh
+echo "$1" >> /var/play/clock
+if [ "$1" = 2 ] && [ -e /var/asked ]; then     # APART: once the group before it has been asked for, which goes on beside it
+    until [ $(grep -c check /var/asked) -gt $(grep -c apart /var/asked) ]; do /usr/bin/sleep 0.05; done
+    echo apart >> /var/asked
+fi
+! grep -q -s flaps /usr/libexec/ivx/theia-services || systemctl restart theia-supervisor.service
+exec /usr/bin/sleep 0.2
+"""
+# Who asks for the lock is written down before it may have to wait.
+PLAYED["flock"] = '#!/bin/sh\necho "$*" >> /var/play/flock\nexec /usr/bin/flock "$@"\n'
 ARTIFACT = os.environ.get("MENDER_ARTIFACT") or shutil.which("mender-artifact") or sys.exit("mender-artifact is not here: set MENDER_ARTIFACT")
 CUT = "if [ -e /var/play/%s ]; then rm /var/play/%s; kill -9 -1; fi"
 
@@ -555,6 +569,7 @@ class Car:
             (at / "bin" / name).chmod(0o755)
         (at / "var/lib/ivx-plugin-state/radio/station").write_text("one\n")
         (at / "var/play/car").write_text("PARKED\n")
+        (at / "var/play/clock").write_text(f"{int(time.time())}\n")
         (at / "group").write_text("root:x:0:\ntheia:x:0:\nivx-update:x:916:\n")
         (at / "passwd").write_text("root:x:0:0:root:/var/root:/bin/sh\nivx-zone:x:912:912:IVX security zone:/security-zone:/sbin/nologin\n")
         (at / "share-ivx/vehicle-domains").write_text(DOMAINS)
@@ -588,7 +603,7 @@ class Car:
                             "--bind", f"{a}/libexec", "/usr/libexec", "--bind", f"{a}/share-ivx", "/usr/share/ivx", "--bind", f"{a}/sound", "/usr/share/wireplumber", "--bind", f"{a}/theia", "/usr/lib/theia",
                             "--bind", f"{a}/system", "/usr/lib/systemd/system", "--bind", f"{a}/tmpfiles.d", "/usr/lib/tmpfiles.d", "--bind", f"{a}/rules.d", "/usr/lib/udev/rules.d", "--bind", f"{a}/var", "/var", "--bind", f"{a}/etc", "/etc/ivx", "--bind", f"{a}/opt", "/opt", "--bind", f"{a}/modules", "/usr/share/mender/modules/v3", "--ro-bind", f"{a}/kuksa", "/etc/kuksa-val", "--bind", f"{a}/group", "/etc/group", "--bind", f"{a}/passwd", "/etc/passwd", "--ro-bind", str(self.shop.out), "/shop",
                             "--ro-bind", f"{a}/bin", "/car", "--ro-bind", ARTIFACT, "/tool/mender-artifact", "--ro-bind", f"{a}/trust", "/security-zone/trust/release", "--ro-bind", str(FILES), "/files", "--clearenv", "--setenv", "IVX_BUNDLE_PROC", "/var/proc", "--setenv", "PATH", "/car:/tool:/usr/bin:/usr/sbin", "--setenv", "HOME", "/var/root",
-                            "--setenv", "IVX_BUNDLE_WAIT_S", str(getattr(self, "wait", 2)), "--setenv", "IVX_BUNDLE_STABLE_S", str(getattr(self, "stable", 0)), "--setenv", "IVX_BUNDLE_PARKED_S", "3", "--setenv", "IVX_BUNDLE_TELL_S", "1", "sh", "-c", command],
+                            "--setenv", "IVX_BUNDLE_WAIT_S", str(getattr(self, "wait", 5)), "--setenv", "IVX_BUNDLE_STABLE_S", str(getattr(self, "stable", 0)), "--setenv", "IVX_BUNDLE_PARKED_S", "30", "--setenv", "IVX_BUNDLE_TELL_S", "10", "sh", "-c", command],
                            capture_output=True, text=True, timeout=60)
         self.said += f"$ {command}\n{r.stdout}{''.join(x + chr(10) for x in r.stderr.splitlines() if 'Alien' not in x and 'you know what' not in x)}-> {r.returncode}\n"
         return r
@@ -1357,14 +1372,13 @@ def apart(car):
     asked.write_text("")
     assert car.mender("2")
     lines = asked.read_text().splitlines()
-    at = [int(line.split()[0]) for line in lines if line != "list"]
-    assert lines[1::2] == ["list"] * len(at), f"the next one is asked for before the supervisor answers again: {lines}"
-    assert len(at) > 1 and all(b - a > 0.18e9 for a, b in zip(at, at[1:])), asked.read_text()
+    groups = [line for line in lines if line.startswith("check ")]
+    assert len(groups) > 1 and lines == [x for g in groups for x in (g, "apart", "list")], f"the next one is asked for at once, or before the supervisor answers again: {lines}"
 
 
 def gives_up(car):
     """the supervisor ends itself while the groups are started anew and is there again later: a good bundle is looked at once more and stays"""
-    car.wait = 10                                           # the supervisor away several times: on a busy build machine 2 s are too few
+    car.wait = 10                                           # the supervisor is away for several looks, 1 s apart
     away = car.at / "var/play/gives-up"
     away.write_text("")
     assert car.mender("2"), car.said
@@ -1791,7 +1805,7 @@ def plugin_driving(car):
 
 def plugin_busy(car):
     """one at a time, a bundle among them; `mine` only reads"""
-    r = car.sh("flock /var/lib/ivx/bundles/.lock /usr/bin/sleep 3 & /usr/bin/sleep 0.5; ivx-bundle plugin /shop/single/chess1.1.0.mender; echo $?; ivx-bundle remove radio; echo $?; ivx-bundle mine; echo $?")
+    r = car.sh("exec 8>/var/lib/ivx/bundles/.lock; flock 8; ivx-bundle plugin /shop/single/chess1.1.0.mender; echo $?; ivx-bundle remove radio; echo $?; ivx-bundle mine; echo $?")
     assert r.stdout.split() == ["1", "1", "0"] and r.stderr.count("an update is being laid") == 2, car.said
     car.sh("echo 'b1 b2' > /var/lib/ivx/bundles/mark")
     assert car.one("plugin @chess1.1.0")[::2] == (1, "an update is being laid") == car.one("remove radio")[::2]
@@ -1802,14 +1816,15 @@ def plugin_busy(car):
 def plugin_waited_for(car):
     """a bundle from the server waits until the plugin is laid"""
     car.sh("rm -rf /var/work; mkdir -p /var/work; cp -r /shop/bundles/2 /var/work/files")
-    r = car.sh("(flock 8; /usr/bin/sleep 4; echo first) 8>/var/lib/ivx/bundles/.lock & /usr/bin/sleep 0.3; ivx-bundle ArtifactInstall /var/work")
+    r = car.sh("exec 8>/var/lib/ivx/bundles/.lock; flock 8; (ivx-bundle ArtifactInstall /var/work; echo $? > /var/play/ended) 8>&- &"
+               " until grep -q -e '^-w ' /var/play/flock || [ -s /var/play/ended ]; do /usr/bin/sleep 0.05; done; echo first; exec 8>&-; wait; exit $(cat /var/play/ended)")
     assert r.returncode == 0 and "first" in r.stdout.split("it took")[0], car.said
 
 
 def plugin_cleanup(car):
     """the end of an update clears nothing away that a plugin is being put together from; without one it does"""
-    r = car.sh("mkdir -p /var/work /var/lib/ivx/bundles/.new; (flock 8; /usr/bin/sleep 2) 8>/var/lib/ivx/bundles/.lock & /usr/bin/sleep 0.5; ivx-bundle Cleanup /var/work; echo $?;"
-               " test -d /var/lib/ivx/bundles/.new; echo $?; wait; ivx-bundle Cleanup /var/work; test -d /var/lib/ivx/bundles/.new; echo $?")
+    r = car.sh("mkdir -p /var/work /var/lib/ivx/bundles/.new; exec 8>/var/lib/ivx/bundles/.lock; flock 8; ivx-bundle Cleanup /var/work; echo $?;"
+               " test -d /var/lib/ivx/bundles/.new; echo $?; exec 8>&-; ivx-bundle Cleanup /var/work; test -d /var/lib/ivx/bundles/.new; echo $?")
     assert r.stdout.split() == ["0", "0", "1"], car.said
     untouched(car)
 
@@ -1845,7 +1860,7 @@ def tells_waiting(car):
     (car.at / "var/play/car").write_text("DRIVING\n")
     assert not car.mender("2")
     said, waits = at.read_text().splitlines(), "installing|waiting for the car to be parked|"
-    assert said[0] == "installing|" and said.count(waits) >= 2 and next(s for s in said[1:] if s != waits) == "failed|not now: the car was not parked|", said
+    assert said[:5] == ["installing|", waits, waits, waits, "failed|not now: the car was not parked|"], said       # for 30 s, each 10 s, by the car's clock
     at.unlink()
     (car.at / "var/play/asked").unlink()
     (car.at / "var/play/car").write_text("later\n")
