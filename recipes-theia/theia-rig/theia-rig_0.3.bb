@@ -8,6 +8,7 @@ The device's identity is not in the image: its key is made in the security zone 
 (ivx-zone), a station lays its certificate there, and com's entry in the executor tree \
 points com at them (com-zone-env.py)."
 LICENSE = "Apache-2.0"
+PR = "r1"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
 
 THEIA_DIST ??= "${TOPDIR}/../theia-dist"
@@ -15,6 +16,7 @@ THEIA_RELEASE ??= "runtime-0.3.9"
 
 SRC_URI = "file://theia-supervisor.service \
            file://tipc.conf \
+           file://ivx-log.conf \
            file://${THEIA_DIST}/ota;subdir=dist \
            file://${THEIA_DIST}/manifest;subdir=dist"
 S = "${UNPACKDIR}"
@@ -22,6 +24,9 @@ S = "${UNPACKDIR}"
 # The users that a file of the supervisor's tree may name for its child: IVX's services that are somebody of their own. Any
 # other name is refused, and root always (Theia 0.3.7 and later).
 IVX_CHILD_USERS ??= "nina"
+
+# "1": Theia's services write their logs to /var/log/ivx/theia, kept over a restart. Nothing limits a file's size yet: only for an emulator.
+IVX_LOG_FILES ??= ""
 
 inherit allarch systemd
 require recipes-theia/theia-user.inc
@@ -39,8 +44,9 @@ DIST = "${UNPACKDIR}/dist${THEIA_DIST}"
 # A tool of the build, in no package: it stands with the layer's scripts.
 CHILD_USERS := "${@os.path.normpath(d.getVar('THISDIR') + '/../../scripts/child-users.py')}"
 COM_ZONE_ENV := "${@os.path.normpath(d.getVar('THISDIR') + '/../../scripts/com-zone-env.py')}"
+LOG_FILES := "${@os.path.normpath(d.getVar('THISDIR') + '/../../scripts/log-files.py')}"
 UCM_IMAGE_DIR := "${@os.path.normpath(d.getVar('THISDIR') + '/../../scripts/ucm-image-dir.py')}"
-do_install[file-checksums] += "${COM_ZONE_ENV}:True ${CHILD_USERS}:True ${UCM_IMAGE_DIR}:True"
+do_install[file-checksums] += "${COM_ZONE_ENV}:True ${CHILD_USERS}:True ${UCM_IMAGE_DIR}:True ${LOG_FILES}:True"
 
 do_install() {
     t=${D}/opt/theia
@@ -53,6 +59,10 @@ do_install() {
     python3 ${CHILD_USERS} $t/config/executor.json ${IVX_CHILD_USERS}
     # Where UCM asks for the update that a person starts (ivx-update-modules).
     python3 ${UCM_IMAGE_DIR} $t/config/ucm.json
+    if [ "${IVX_LOG_FILES}" = 1 ]; then
+        python3 ${LOG_FILES} $t/config/executor.json /var/log/ivx/theia
+        install -D -m 0644 ${S}/ivx-log.conf ${D}${nonarch_libdir}/tmpfiles.d/ivx-log.conf
+    fi
     # What Theia's supervisor starts of IVX is a file for each group beside Theia's tree, which an update of Theia leaves
     # alone (Theia 0.3.3 or later). Every package brings its own: a plugin (ivx-hmi 3e45ff3 or later, plugins/tree.cmake), a stand-in.
     install -d ${D}/usr/lib/theia/tree.d
@@ -74,7 +84,7 @@ do_install() {
     done
 }
 
-FILES:${PN} = "/opt/theia /usr/lib/theia/tree.d ${localstatedir}/lib/theia ${sysconfdir} ${systemd_system_unitdir} ${datadir}/mender/modules"
+FILES:${PN} = "/opt/theia /usr/lib/theia/tree.d ${localstatedir}/lib/theia ${sysconfdir} ${systemd_system_unitdir} ${nonarch_libdir}/tmpfiles.d ${datadir}/mender/modules"
 
 # The climate's package (ivx-hvac-plugin's; ivx-hmi's simple one is removed). Set in the build's local configuration.
 IVX_CLIMATE_PLUGIN ??= "ivx-plugin-hvac"

@@ -1,6 +1,8 @@
 # A Raspberry Pi 4 on the bench with the emulator's image: the same plugins and stand-ins, its own screen and its own name.
 # A development board, never a car. ivx's scripts/build-image includes this file for it.
 require conf/ivx-emu.inc
+# Not before Theia limits the size of a log file: a card fills up.
+IVX_LOG_FILES = ""
 
 # The monitor's mode and the product's screen in it are the board's (meta-ivx-bsp, conf/layer.conf).
 

@@ -27,4 +27,6 @@ IMAGE_ROOTFS_EXTRA_SPACE = "1048576"
 IVX_DATA_PARTITION = "1"
 WKS_FILE:qemux86-64 = "ivx-emu.wks"
 
+# Each program's log in a file of its own under /var/log/ivx, kept over a restart (theia-rig, nina-car-core). Without a limit to a file's size: an emulator's alone.
+IVX_LOG_FILES = "1"
 require conf/ivx-emu-mender.inc
