@@ -207,7 +207,7 @@ ivx_image_packages() {
 }
 
 # What grows in a car goes to the data partition (ivx-data): the four folders move to /data, which wic makes a partition of its own. What is left
-# of them is an empty place to mount on, that nobody but root can write in.
+# of them is an empty place to mount on, closed to all (0000): without the partition a plugin fails in sight, and nothing lands on the system's.
 IVX_DATA_PARTITION ??= "0"
 IMAGE_INSTALL:append = "${@' ivx-data' if d.getVar('IVX_DATA_PARTITION') == '1' else ''}"
 IMAGE_PREPROCESS_COMMAND:append = "${@' ivx_data_partition;' if d.getVar('IVX_DATA_PARTITION') == '1' else ''}"
@@ -224,6 +224,6 @@ ivx_data_partition() {
     for f in ivx nina ivx-plugin-state etcd; do
         [ -d $lib/$f ] || bbfatal "no $f in the image: nothing for the data partition"
         mv $lib/$f ${IMAGE_ROOTFS}/data/$f
-        install -d -m 0555 $lib/$f
+        install -d -m 0000 -o root -g root $lib/$f
     done
 }
