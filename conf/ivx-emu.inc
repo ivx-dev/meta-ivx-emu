@@ -31,4 +31,6 @@ WKS_FILE:qemux86-64 = "ivx-emu.wks"
 # old ones are kept: 5 MB for a program at most.
 IVX_LOG_FILES = "1"
 IVX_LOG_LIMIT = ";max=1M;keep=4"
+# Nina's line for a tool's call says its values here, but places and secrets. Never a car's.
+NINA_LOG_VALUES = "1"
 require conf/ivx-emu-mender.inc

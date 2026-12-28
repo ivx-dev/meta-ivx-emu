@@ -8,7 +8,7 @@ The device's identity is not in the image: its key is made in the security zone 
 (ivx-zone), a station lays its certificate there, and com's entry in the executor tree \
 points com at them (com-zone-env.py)."
 LICENSE = "Apache-2.0"
-PR = "r2"
+PR = "r3"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
 
 THEIA_DIST ??= "${TOPDIR}/../theia-dist"
@@ -17,6 +17,7 @@ THEIA_RELEASE ??= "runtime-0.3.10"
 SRC_URI = "file://theia-supervisor.service \
            file://tipc.conf \
            file://ivx-log.conf \
+           file://audiod-log.conf \
            file://${THEIA_DIST}/ota;subdir=dist \
            file://${THEIA_DIST}/manifest;subdir=dist"
 S = "${UNPACKDIR}"
@@ -64,6 +65,9 @@ do_install() {
     if [ "${IVX_LOG_FILES}" = 1 ]; then
         python3 ${LOG_FILES} $t/config/executor.json /var/log/ivx/theia "${IVX_LOG_LIMIT}"
         install -D -m 0644 ${S}/ivx-log.conf ${D}${nonarch_libdir}/tmpfiles.d/ivx-log.conf
+        # ivx-audiod is systemd's, not the supervisor's: its log's place is said beside its unit.
+        install -D -m 0644 ${S}/audiod-log.conf ${D}${systemd_system_unitdir}/ivx-audiod.service.d/audiod-log.conf
+        sed -i 's/@LIMIT@/${IVX_LOG_LIMIT}/' ${D}${systemd_system_unitdir}/ivx-audiod.service.d/audiod-log.conf
     fi
     # What Theia's supervisor starts of IVX is a file for each group beside Theia's tree, which an update of Theia leaves
     # alone (Theia 0.3.3 or later). Every package brings its own: a plugin (ivx-hmi 3e45ff3 or later, plugins/tree.cmake), a stand-in.
