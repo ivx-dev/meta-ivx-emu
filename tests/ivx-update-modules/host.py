@@ -43,6 +43,17 @@ PLAYED = {
 P=/var/play; [ -z "$SYSTEMD_OFFLINE" ] || exit 0
 how() { n=${1%.service}; cat /usr/libexec/ivx/$n 2>/dev/null || cat /usr/libexec/ivx/${n#ivx-plugin-}/${n#ivx-plugin-} 2>/dev/null || echo gone; }
 for u in "$@"; do :; done
+theia() {   # the supervisor and its two programs anew; how: what the theia-services on the disk says
+    n=$(($(cat $P/theia 2>/dev/null || echo 0) + 1)); echo $n > $P/theia; rm -rf /var/proc; mkdir /var/proc
+    h=$(cat /usr/libexec/ivx/theia-services)
+    i=0; for x in supervisor com ucm; do
+        i=$((i + 1))
+        case "$h $x" in *bad*ucm | *nocar*com) continue ;; esac
+        [ "$x" != com ] || [ ! -e $P/no-certificate ] || continue
+        mkdir /var/proc/$n$i; ln -s /opt/theia/bin/$x /var/proc/$n$i/exe
+    done
+}
+case "$1 $2" in "restart theia-supervisor.service") theia; exit ;; esac
 case "$1" in
 daemon-reload) if [ -e $P/cut-start ]; then rm $P/cut-start; kill -9 -1; fi ;;
 is-enabled) if [ "$u" = ivx-asked.service ]; then echo static; else echo enabled; fi ;;      # both exit 0, as systemd has it
@@ -108,9 +119,36 @@ if grep -q -x "$2" $P/core; then [ "$1" != add ]; else [ "$1" = add ]; fi || { e
 [ ! -e $P/live-ends ] || { rm $P/live-ends; echo $(($(cat $P/ivx-system-ui.service) + 1)) > $P/ivx-system-ui.service; }
 [ ! -s $P/live-refuses ] || [ "$1" = remove ] || { sed -i 1d $P/live-refuses; echo "ivx-plugins: $*: refused" >&2; exit 1; }
 """
-PLAYED["sleep"] = "#!/bin/sh\nexec /usr/bin/sleep 0.2\n"
+PLAYED["sleep"] = "#!/bin/sh\n! grep -q -s flaps /usr/libexec/ivx/theia-services || systemctl restart theia-supervisor.service\nexec /usr/bin/sleep 0.2\n"
 ARTIFACT = os.environ.get("MENDER_ARTIFACT") or shutil.which("mender-artifact") or sys.exit("mender-artifact is not here: set MENDER_ARTIFACT")
 CUT = "if [ -e /var/play/%s ]; then rm /var/play/%s; kill -9 -1; fi"
+
+
+def rig(run="", unit_="", **com):
+    """What a theia-rig brings: Theia's tree with its com, the supervisor's unit and launcher."""
+    zone = {"THEIA_COM_TLS_KEY": "/security-zone/certs/key", "THEIA_COM_TLS_CERT": "/security-zone/certs/crt", "THEIA_COM_TLS_CA": "/security-zone/trust/ca", "THEIA_COM_TLS_REQUIRED": "1"}
+    env = {k: v for k, v in (zone | com.get("env", {})).items() if v is not None}
+    of_com = {"needs_path": com.get("needs", ["/security-zone/certs/key", "/security-zone/certs/crt"]), "env": env}
+    tree = {"children": [{"type": "worker", "name": x, "restart": "permanent", "start_cmd": ["bin/" + x], **(of_com if x == "com" else {})} for x in ("com", "ucm")]}
+    return [("/opt/theia/config/executor.json", json.dumps(tree, indent=2)), ("/usr/lib/systemd/system/theia-supervisor.service", "[Service]\n" + unit_),
+            ("/opt/theia/bin/theia-run", '#!/bin/sh\nif [ "${THEIA_COM_INSECURE:-0}" = 1 ]; then\n    echo "theia-run: THEIA_COM_INSECURE=1: plaintext"\nfi\n' + run)]
+
+
+# What a theia-rig may not do, and what is said of it
+OPEN = {
+    "unit": (rig(unit_="Environment=THEIA_COM_INSECURE=1"), "THEIA_COM_INSECURE is named"), "env": (rig(env={"THEIA_COM_INSECURE": "1"}), "THEIA_COM_INSECURE is named"),
+    "run": (rig(run="export THEIA_COM_INSECURE=1"), "THEIA_COM_INSECURE is set"), "dropped": (rig(env={"THEIA_COM_TLS_REQUIRED": None}), "THEIA_COM_TLS_REQUIRED is not 1"),
+    "zero": (rig(env={"THEIA_COM_TLS_REQUIRED": "0"}), "THEIA_COM_TLS_REQUIRED is not 1"), "runzero": (rig(run="export THEIA_COM_TLS_REQUIRED=0"), "THEIA_COM_TLS_REQUIRED is taken away"),
+    "nokey": (rig(needs=["/security-zone/certs/crt"]), "com does not wait for its KEY"), "nocert": (rig(needs=["/security-zone/certs/key"]), "com does not wait for its CERT"),
+    "nowait": (rig(needs=[]), "com does not wait for its KEY"), "otherkey": (rig(env={"THEIA_COM_TLS_KEY": "/etc/key"}, needs=["/etc/key", "/security-zone/certs/crt"]), "THEIA_COM_TLS_KEY is not the zone's"),
+    "otherca": (rig(env={"THEIA_COM_TLS_CA": "/security-zone/../etc/ca"}), "THEIA_COM_TLS_CA is not the zone's"),
+}
+OF_IMAGE = ("theia-runtime", "theia-services", "theia-rig", "ivx-update-modules", "tailscale")
+AS_IMAGE = {"theia-runtime": "0.3.3", "theia-services": "0.3.3", "theia-rig": "1", "ivx-update-modules": "1", "tailscale": "1"}
+LAID = "/usr/share/mender/modules/v3/ivx-bundle"
+# A later module: it writes more into its files than this one knows, and each may have to go on with the other's.
+LATER = MODULE.replace("#!/bin/sh", "#!/bin/sh\n# later", 1).replace('write mark "$now $name\\n"', 'write mark "$now $name more\\nand more\\n"').replace('former -\\n"', 'former -\\nmore x\\n"').replace(
+    'former $former\\n"', 'former $former\\nmore x\\n"')
 
 
 def package(out, name, version, how="good", needs="", files=(), gives="", pre=""):
@@ -280,7 +318,22 @@ class Shop:
             for k, name, scope in (("sys", "ivx-radio-system", "radio"), ("sysset", "ivx-radio-system-set", "radio-set"), ("othersys", "ivx-news-system", "radio-set")):
                 jobs[k] = pool.submit(package, out, name, "1", "good", "", [(f"/etc/ivx/vehicle/{scope}.scope", f"group:ivx-{name.split('-')[1]}\nactuate:Vehicle.Cabin.Radio." + ("B" if scope == "radio" else "A")), *([unit(name)] if k == "sys" else [])])
             jobs["corescope"] = pool.submit(package, out / "core", "nina-car-core", "2", "good", "", [unit("nina-car-core"), ("/etc/ivx/vehicle/core.scope", "actuate:Vehicle.Cabin.News.A")])
-            jobs["theia"] = pool.submit(package, out, "theia-runtime", "0.3.3")
+            for p, v in AS_IMAGE.items():
+                more = [unit("tailscaled")] if p == "tailscale" else [(LAID, MODULE)] if p == "ivx-update-modules" else rig() if p == "theia-rig" else ()
+                jobs["image-" + p] = pool.submit(package, out, p, v, "good", "", more)
+            for p in ("theia-runtime", "theia-services"):
+                jobs[p + "-new"] = pool.submit(package, out, p, "0.4.0")
+            for k, how in (("bad", "bad"), ("flaps", "flaps")):
+                (out / ("five" + k) / "rpms/noarch").mkdir(parents=True)
+                jobs["theia-services-" + k] = pool.submit(package, out / ("five" + k), "theia-services", "0.4.0", how)
+            for v, how in (("2", "good"), ("3", "bad")):
+                jobs["tailscale" + v] = pool.submit(package, out, "tailscale", v, how, "", [unit("tailscaled")])
+            for k, files in {"new": rig(run="# new"), **{k: f for k, (f, _) in OPEN.items()}}.items():
+                (out / ("rig" + k) / "rpms/noarch").mkdir(parents=True)
+                jobs["rig" + k] = pool.submit(package, out / ("rig" + k), "theia-rig", "2", "good", "", files)
+            pre = CUT % ("cut-before-module", "cut-before-module")
+            for v, text in (("2", LATER), ("3", "#!/bin/sh\nexit 1"), ("4", "#!/bin/sh\nif then"), ("5", LATER.replace('former name _ < "$2"', 'name former _ < "$2"'))):
+                jobs["module" + v] = pool.submit(package, out, "ivx-update-modules", v, "good", "", [(LAID, text)], pre=pre)
             for v in ("6.12.0", "6.13.0"):
                 jobs["qt" + v] = pool.submit(package, out, "qtbase", v, "good", "", (), QT)
             for v in "12":                      # the first does without the library, and uses what Qt keeps to itself
@@ -343,6 +396,20 @@ class Shop:
         self.bundle("othertheia", "ui2", "core2", "radio2", "news2", theia="0.4.0")
         two = ("ui2", "core2", "radio2", "news2")
         self.bundle("conf", *two, "cfgemu1")
+        both = ("theia-runtime-new", "theia-services-new")
+        self.bundle("theia", *two, *both, theia="0.4.0")
+        self.bundle("theiaagain", *(p + "7" for p in ("ui", "core", "radio", "news")), *both, theia="0.4.0")
+        self.bundle("theialess", *(p + "7" for p in ("ui", "core", "radio", "news")))
+        self.bundle("theiawrong", *two, *both)
+        for k in ("bad", "flaps"):
+            self.bundle("theia" + k, *two, "theia-runtime-new", "theia-services-" + k, theia="0.4.0")
+        for k in ("new", *OPEN):
+            self.bundle("rig" + k, *two, "rig" + k)
+        for v in "23":
+            self.bundle("net" + v, *two, "tailscale" + v)
+        for v in "2345":
+            self.bundle("module" + v, *two, "module" + v)
+        self.bundle("moduleback", *(p + "7" for p in ("ui", "core", "radio", "news")), "image-ivx-update-modules")
         self.bundle("confonly", *two, "cfgemu2", start="conf")
         for k in ("pi4", "badzone", "other", "script", "program", "outside", "link"):
             self.bundle("conf" + k, *two, "cfg" + k)
@@ -456,7 +523,7 @@ class Car:
 
     def __init__(self, shop, module, at, own_bundle=True):
         self.shop, self.at, self.said = shop, at, ""
-        for d in ("libexec/ivx", "share-ivx/plugins", "sound", "theia/tree.d", "tmpfiles.d", "rules.d", "system", "var/play", "var/lib/ivx/bundles", "var/lib/ivx/plugins",
+        for d in ("opt/theia/releases", "opt/theia/config", "modules", "share-ivx/image-packages", "libexec/ivx", "share-ivx/plugins", "sound", "theia/tree.d", "tmpfiles.d", "rules.d", "system", "var/play", "var/lib/ivx/bundles", "var/lib/ivx/plugins",
                   "var/lib/ivx-plugin-state/radio", "var/root", "bin", "etc/vehicle", "kuksa"):
             (at / d).mkdir(parents=True)
         for name, text in {**PLAYED, "ivx-bundle": module}.items():
@@ -473,8 +540,13 @@ class Car:
         (at / "var/lib/mender/device_type").write_text("device_type=ivx-emu\n")
         (at / "libexec/ivx/ivx-target-apply").write_text(APPLY)
         (at / "libexec/ivx/ivx-target-apply").chmod(0o755)
-        self.sh("rpm -U --nodeps /shop/rpms/noarch/theia-runtime-0.3.3-r0.noarch.rpm /shop/rpms/noarch/qtbase-6.12.0-r0.noarch.rpm /shop/bundles/1/*.rpm")
-        self.sh("systemctl restart ivx-system-ui.service nina-car-core.service")
+        (at / "opt/theia/releases/runtime-0.3.3").symlink_to("/opt/theia")
+        (at / "opt/theia/current").symlink_to("releases/runtime-0.3.3")
+        for p in OF_IMAGE:
+            shutil.copy(shop.rpm["image-" + p], at / f"share-ivx/image-packages/{p}.rpm")
+        self.sh("rpm -U --nodeps /usr/share/ivx/image-packages/*.rpm /shop/rpms/noarch/qtbase-6.12.0-r0.noarch.rpm /shop/bundles/1/*.rpm")
+        (at / "modules/ivx-bundle").write_text(module)
+        self.sh("systemctl restart ivx-system-ui.service nina-car-core.service; systemctl restart theia-supervisor.service")
         assert self.has() == all_of("1"), "the played car was not made: " + self.said
         (at / "etc/vehicle/news.scope").unlink()          # as the image's build leaves it
         self.token("news", RIGHTS.removeprefix("group:ivx-news "))
@@ -490,15 +562,15 @@ class Car:
                             "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
                             "--symlink", "usr/sbin", "/sbin", "--ro-bind", "/etc/alternatives", "/etc/alternatives",
                             "--bind", f"{a}/libexec", "/usr/libexec", "--bind", f"{a}/share-ivx", "/usr/share/ivx", "--bind", f"{a}/sound", "/usr/share/wireplumber", "--bind", f"{a}/theia", "/usr/lib/theia",
-                            "--bind", f"{a}/system", "/usr/lib/systemd/system", "--bind", f"{a}/tmpfiles.d", "/usr/lib/tmpfiles.d", "--bind", f"{a}/rules.d", "/usr/lib/udev/rules.d", "--bind", f"{a}/var", "/var", "--bind", f"{a}/etc", "/etc/ivx", "--ro-bind", f"{a}/kuksa", "/etc/kuksa-val", "--bind", f"{a}/group", "/etc/group", "--bind", f"{a}/passwd", "/etc/passwd", "--ro-bind", str(self.shop.out), "/shop",
-                            "--ro-bind", f"{a}/bin", "/car", "--ro-bind", ARTIFACT, "/tool/mender-artifact", "--ro-bind", f"{a}/trust", "/security-zone/trust/release", "--ro-bind", str(FILES), "/files", "--clearenv", "--setenv", "PATH", "/car:/tool:/usr/bin:/usr/sbin", "--setenv", "HOME", "/var/root",
-                            "--setenv", "IVX_BUNDLE_WAIT_S", str(getattr(self, "wait", 2)), "--setenv", "IVX_BUNDLE_STABLE_S", "0", "--setenv", "IVX_BUNDLE_PARKED_S", "3", "--setenv", "IVX_BUNDLE_TELL_S", "1", "sh", "-c", command],
+                            "--bind", f"{a}/system", "/usr/lib/systemd/system", "--bind", f"{a}/tmpfiles.d", "/usr/lib/tmpfiles.d", "--bind", f"{a}/rules.d", "/usr/lib/udev/rules.d", "--bind", f"{a}/var", "/var", "--bind", f"{a}/etc", "/etc/ivx", "--bind", f"{a}/opt", "/opt", "--bind", f"{a}/modules", "/usr/share/mender/modules/v3", "--ro-bind", f"{a}/kuksa", "/etc/kuksa-val", "--bind", f"{a}/group", "/etc/group", "--bind", f"{a}/passwd", "/etc/passwd", "--ro-bind", str(self.shop.out), "/shop",
+                            "--ro-bind", f"{a}/bin", "/car", "--ro-bind", ARTIFACT, "/tool/mender-artifact", "--ro-bind", f"{a}/trust", "/security-zone/trust/release", "--ro-bind", str(FILES), "/files", "--clearenv", "--setenv", "IVX_BUNDLE_PROC", "/var/proc", "--setenv", "PATH", "/car:/tool:/usr/bin:/usr/sbin", "--setenv", "HOME", "/var/root",
+                            "--setenv", "IVX_BUNDLE_WAIT_S", str(getattr(self, "wait", 2)), "--setenv", "IVX_BUNDLE_STABLE_S", str(getattr(self, "stable", 0)), "--setenv", "IVX_BUNDLE_PARKED_S", "3", "--setenv", "IVX_BUNDLE_TELL_S", "1", "sh", "-c", command],
                            capture_output=True, text=True, timeout=60)
         self.said += f"$ {command}\n{r.stdout}{''.join(x + chr(10) for x in r.stderr.splitlines() if 'Alien' not in x and 'you know what' not in x)}-> {r.returncode}\n"
         return r
 
     def module(self, state):
-        return self.sh(f"ivx-bundle {state} /var/work").returncode
+        return self.sh(f"{getattr(self, 'by', 'ivx-bundle')} {state} /var/work").returncode
 
     def mender(self, bundle, cut=None, commit=True):
         """What Mender does with a deployment. cut: the name of the place where the power goes. True: installed and committed."""
@@ -548,7 +620,8 @@ class Car:
             f = self.at / "libexec/ivx" / name
             assert (f if f.exists() else f.parent / short / short).read_text().split()[0] == out[name], f"{name}: rpm says {out[name]}, the disk not"
         assert {"ivx-plugin-" + f.name if f.is_dir() else f.name for f in (self.at / "libexec/ivx").iterdir()} - {"ivx-target-apply", "ivx-plugins"} == programs, "a file that no package has"
-        return {k.removeprefix("ivx-plugin-"): v for k, v in out.items() if k not in ("theia-runtime", "qtbase")}
+        self.image = {k: out.get(k) for k in OF_IMAGE}
+        return {k.removeprefix("ivx-plugin-"): v for k, v in out.items() if k not in (*OF_IMAGE, "qtbase")}
 
     def state(self):
         d = self.at / "var/lib/ivx/bundles"
@@ -1543,6 +1616,31 @@ def little_room(car):
     assert len(same) == 4 and all(f.stat().st_ino == (b1 / f.name).stat().st_ino for f in same), sorted(new.iterdir())
 
 
+def little_room_back(car):
+    """the former bundle, sent once more after a commit: its files are here, so it needs room to be laid and none to be kept"""
+    assert car.mender("2"), car.said
+    b1 = car.at / "var/lib/ivx/bundles/b1"
+    were = {f.name: f.stat().st_ino for f in b1.glob("*.rpm")}
+    free = car.at / "var/play/free"
+    free.write_text("10240\n")
+    assert not car.mender("1") and "are wanted" in car.said, car.said           # CONTROL: to be laid it still needs some
+    free.write_text(f"{10240 + 4}\n")
+    car.said = ""
+    assert car.mender("1") and car.has() == all_of("1"), car.said
+    assert were and {f.name: f.stat().st_ino for f in b1.glob("*.rpm")} == were, sorted(b1.iterdir())
+
+
+def spoiled_former(car):
+    """a file of the former bundle that is not what its list says is not used again: the one that was sent is"""
+    assert car.mender("2"), car.said
+    b1 = car.at / "var/lib/ivx/bundles/b1"
+    f = next(b1.glob("nina-car-core*.rpm"))
+    whole = f.read_bytes()
+    f.unlink()                                   # its name alone: what runs may have the same file
+    f.write_bytes(whole[:-1] + b"!")
+    assert car.mender("1") and car.has() == all_of("1") and f.read_bytes() == whole, car.said
+
+
 def plugin_of_bundle(car):
     """one that the bundle brought: exchanged, taken out with its rights, and back without them, which only a bundle gives"""
     assert car.one("plugin @radio")[0] == 0 and car.has() == all_of("1") | {"radio": "1.1.0"} and car.one("mine")[1] == "changed radio 1.1.0\n", car.said
@@ -1716,15 +1814,227 @@ def tells(car):
     assert car.said.rstrip().endswith("-> 0"), "the agreement is left"
 
 
-CASES = {f.__name__: f for f in (tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+# ---- the image's five that a bundle may bring ------------------------------------------
+
+def theia_starts(car):
+    return int((car.at / "var/play/theia").read_text())
+
+
+def current(car):
+    return os.readlink(car.at / "opt/theia/current")
+
+
+NEW_THEIA = {**AS_IMAGE, "theia-runtime": "0.4.0", "theia-services": "0.4.0"}
+
+
+def as_before(car):
+    assert car.has() == all_of("1") and car.image == AS_IMAGE and car.state() == ONE and car.rolled == 0, (car.has(), car.image, car.state(), car.rolled)
+
+
+def theia_forth(car):
+    """a bundle brings another Theia: its supervisor starts anew once, and not for a bundle that has the same; without it no bundle goes in any more; back after a commit"""
+    was = theia_starts(car)
+    assert car.mender("theia") and car.has() == all_of("2") and car.image == NEW_THEIA and theia_starts(car) == was + 1, car.image
+    assert "Theia runs anew: 2 of its programs" in car.said
+    assert not car.mender("theialess") and "no new version of" in car.said and "theia-runtime" in car.said.split("no new version of")[1].split("\n")[0]
+    assert car.mender("theiaagain") and car.has() == all_of("7") and theia_starts(car) == was + 1
+    assert car.module("ArtifactRollback") == 0 and car.has() == all_of("2") and car.image == NEW_THEIA and theia_starts(car) == was + 1
+
+
+def theia_first_back(car):
+    """the first bundle with a Theia is taken back after its commit: the image's own files are laid"""
+    was = theia_starts(car)
+    assert car.mender("theia")
+    car.rolled = car.module("ArtifactRollback")
+    car.module("Cleanup")
+    as_before(car)
+    assert theia_starts(car) == was + 2
+
+
+def theia_does_not_run(car):
+    """a Theia of which a program is missing, or does not stay: the former one, and its supervisor anew"""
+    for k in ("bad", "flaps"):
+        car.stable, car.said, was = int(k == "flaps"), "", theia_starts(car)
+        assert not car.mender("theia" + k) and "does not run: Theia" in car.said, car.said
+        as_before(car)
+        assert theia_starts(car) >= was + 2
+    assert "Theia does not run: it does not stay" in car.said
+
+
+def theia_idle(car):
+    """a program of Theia's that did not run before, com without a certificate, is not looked at; one that did is"""
+    (car.at / "var/play/no-certificate").touch()
+    assert not car.mender("theia") and "Theia does not run: com" in car.said
+    as_before(car)
+    car.sh("systemctl restart theia-supervisor.service")
+    assert car.mender("theia") and "Theia's com did not run before" in car.said
+
+
+def theia_release(car):
+    """a release that came by theia-release does not stand before the bundle's; the way back puts it as it was"""
+    release = car.at / "opt/theia/releases/0.3.9"
+    (release / "config").mkdir(parents=True)
+    shutil.copy(car.at / "opt/theia/config/executor.json", release / "config")
+    car.sh("ln -sfn releases/0.3.9 /opt/theia/current")
+    assert car.mender("2") and current(car) == "releases/0.3.9", "a bundle without Theia does not touch it"
+    assert car.mender("1") and not car.mender("theiabad") and current(car) == "releases/0.3.9", current(car)
+    assert car.mender("theia") and current(car) == "releases/runtime-0.3.3", current(car)
+
+
+def theia_word(car):
+    """what the list says of Theia is held against the one that it brings"""
+    assert not car.mender("theiawrong") and "built for theia 0.3.3, this car has 0.4.0" in car.said
+    untouched(car)
+
+
+def rig_forth(car):
+    """another theia-rig: laid, its supervisor anew, and back; one that opens com in any way is refused before anything is changed"""
+    for k, (_, word) in OPEN.items():
+        car.said = ""
+        assert not car.mender("rig" + k) and "its theia-rig opens com" in car.said and word in car.said, (k, car.said)
+        untouched(car)
+    was = theia_starts(car)
+    assert car.mender("rignew") and car.image == {**AS_IMAGE, "theia-rig": "2"} and theia_starts(car) == was + 1, car.said
+    car.rolled = car.module("ArtifactRollback")
+    car.module("Cleanup")
+    as_before(car)
+
+
+def theia_nothing(car):
+    """a car with nothing gets a bundle with a Theia; the way back leaves it nothing but the image's own"""
+    empty(car)
+    assert not car.mender("theiabad") and car.rolled == 0
+    is_empty(car)
+    assert car.image == AS_IMAGE
+    assert car.mender("theia") and car.has() == all_of("2") and car.image == NEW_THEIA
+
+
+def five_digest(car):
+    """the base is the same one with a bundle that brings some of the five"""
+    base = lambda: [x for x in car.sh("ivx-bundle report").stdout.splitlines() if x.startswith("ivx_base_digest=")]  # noqa: E731
+    was = base()
+    assert was and car.mender("theia") and base() == was, (was, base())
+
+
+def five_kept(car):
+    """one that the image does not keep, or not as it is there: refused, for nothing could be laid on the way back"""
+    kept = car.at / "share-ivx/image-packages/theia-runtime.rpm"
+    shutil.copy(car.shop.rpm["theia-runtime-new"], kept)
+    assert not car.mender("theia") and "beside it the car has theia-runtime" in car.said
+    kept.unlink()
+    assert not car.mender("theia")
+    untouched(car)
+
+
+def five_station(car):
+    """the station says yes to a bundle with a Theia, though it has not the image's files, and refuses one without it afterwards"""
+    empty(car)
+    s = Station(car, ("theia", "theialess", "theiaagain"))
+    assert s.says("theia")[0] == 0 and car.mender("theia") and s.says("theiaagain")[0] == 0, car.said
+    assert s.says("theialess")[0] == 1
+
+
+def net(car):
+    """another Tailscale runs, joined or not; one that does not run goes back alone with its bundle; Theia is not touched"""
+    was = theia_starts(car)
+    assert not car.mender("net3") and "tailscaled.service" in car.said.split("does not run:")[1].split("\n")[0], car.said
+    as_before(car)
+    assert car.mender("net2") and car.has() == all_of("2") and car.image == {**AS_IMAGE, "tailscale": "2"} and theia_starts(car) == was
+
+
+def module_itself(car):
+    """the module lays its successor, which commits; the successor lays the older one again, and takes back what it did"""
+    car.by = LAID
+    assert car.mender("module2") and car.has() == all_of("2") and car.image["ivx-update-modules"] == "2", car.said
+    assert "from here on" in car.said and "more x" in (car.at / "var/lib/ivx/bundles/state").read_text(), "the later one did not commit"
+    assert car.mender("moduleback") and car.has() == all_of("7") and car.image["ivx-update-modules"] == "1" and "more x" not in (car.at / "var/lib/ivx/bundles/state").read_text()
+    assert car.module("ArtifactRollback") == 0 and car.has() == all_of("2") and car.image["ivx-update-modules"] == "2"
+
+
+def module_bad(car):
+    """a module that ends, that cannot be read, or that reads the mark in another way: the former one again, by the one that runs"""
+    car.by = LAID
+    for v in "345":
+        car.said = ""
+        assert not car.mender("module" + v) and "the new update module does not answer" in car.said, (v, car.said)
+        as_before(car)
+        assert (car.at / "modules/ivx-bundle").read_text() == MODULE + "\n"
+
+
+def module_cut(place, by):
+    def case(car):
+        car.by = LAID
+        assert car.mender("module2", cut=place) is None
+        is_ = (car.at / "modules/ivx-bundle").read_text()
+        assert ("# later" in is_[:40]) == (by == "later"), "another version goes on than this case is for"
+        code, half = car.starts()
+        assert code == 0 and half == all_of("1"), (code, half)
+        as_before(car)
+        assert car.mender("module2") and car.image["ivx-update-modules"] == "2"
+    case.__doc__ = f"the power goes while the module lays its successor ({place}): the {by} one takes it back"
+    return case
+
+
+def module_reads(car):
+    """what the later module wrote is read by this one: a mark and a state with more in them"""
+    at = car.at / "var/lib/ivx/bundles"
+    assert car.mender("2")
+    (at / "state").write_text("current b1\nformer -\nmore x\n")
+    (at / "mark").write_text("b1 b2 more\nand more\n")
+    assert car.module("resume") == 0
+    car.rolled = 0
+    as_before(car)
+
+
+def theia_cut(place):
+    def case(car):
+        assert car.mender("theia", cut=place) is None
+        code, half = car.starts()
+        assert code == 0 and half == all_of("1"), (code, half)
+        as_before(car)
+        assert car.mender("theia") and car.image == NEW_THEIA
+    case.__doc__ = f"the power goes at {place}, in a bundle with a Theia: the image's own again"
+    return case
+
+
+
+CASES = {f.__name__: f for f in (theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
 CASES |= {"partial_cut_" + p.replace("-", "_").replace(".", "_"): partial_cut(p) for p in ("ivx-plugin-news-1.1", "start")}
 CASES |= {"nothing_cut_" + p.replace("-", "_"): nothing_cut(p) for p in ("ivx-system-ui-2", "ivx-plugin-maps-2", "start")}
 
+CASES |= {"module_cut_old": module_cut("before-module", "same"), "module_cut_new": module_cut("cut-ivx-update-modules-2".removeprefix("cut-"), "later"),
+          "theia_cut_runtime": theia_cut("theia-runtime-0.4.0"), "theia_cut_services": theia_cut("theia-services-0.4.0")}
+
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
+    ('read -r former name _ < "$AT/mark"\n    if [ "$(in_state', 'read -r former name < "$AT/mark"\n    if [ "$(in_state', "module_reads"),
+    ('|| echo "THEIA_COM_INSECURE is named;"', "|| true", "rig_forth"),
+    ('|| echo "THEIA_COM_INSECURE is set;"', "|| true", "rig_forth"),
+    ('|| echo "THEIA_COM_TLS_REQUIRED is taken away;"', "|| true", "rig_forth"),
+    ('select($env.THEIA_COM_TLS_REQUIRED != "1")', "select(false)", "rig_forth"),
+    ('select($k != "CA" and', "select(false and", "rig_forth"),
+    ('(startswith("/security-zone/") | not)', "false", "rig_forth"),
+    ('or contains("..")', "", "rig_forth"),
+    ('|| theia_gone || return 0', "|| return 0; return 0", "theia_forth"),
+    ('    itself "$name" "$ran" ||', "    true ||", "module_itself"),
+    ('&& sh -n "$SELF" &&\n        [ "$("$SELF" SupportsRollback 2>/dev/null)" = Yes ] && "$SELF" report 2>/dev/null | grep -q -x -F -e "ivx_bundle=$2" &&\n        "$SELF" knows "$AT/mark" 2>/dev/null | grep -q -x -F -e "$2 $1"', "", "module_bad"),
+    ('"$SELF" knows "$AT/mark" 2>/dev/null | grep -q -x -F -e "$2 $1"', "true", "module_bad"),
+    ('[ "$theia_was" = "$(theia_is)" ] || aim_at_own', "true", "theia_release"),
+    ("fi && aim_as_before", "fi", "theia_release"),
+    ('[ -n "$has" ] || has=$(rpm -q', "has=$(rpm -q", "theia_forth"),
+    ('! of_image "$p" || { lacks="$lacks $p"; continue; }', "true", "theia_forth"),
+    ('    images=$(of_images "$1" "$2")', "    images=", "theia_first_back"),
+    ('images=$(of_images "" "$1")', "images=", "theia_nothing"),
+    ('! grep -q -s -x -F -e "$one" "$AT/.idle"', "true", "theia_idle"),
+    ('[ -n "$out" ] || [ "$run" != "$stays" ]', '[ -n "$out" ]', "theia_does_not_run"),
+    ('echo "$run" | grep -q "^$one " || echo "$one"', "true", "theia_idle"),
+    ('! of_image "$p" || { [ "$STATE" != check ] &&', '! of_image "$p" || { false &&', "five_kept"),
+    ('[ "$STATE" != check ] && [ "$(rpm -qp', '[ "$(rpm -qp', "five_station"),
+    ('|| $1 == "image" { print', "{ print", "five_digest"),
+    ('systemctl restart tailscaled.service || true\n    echo tailscaled.service', ":", "net"),
     ('tell installing "waiting', ': "waiting', "tells_waiting"),
     ("next=$(($(date +%s) + TELL))", "next=$end", "tells_waiting"),
     ('[ "$next" = 0 ] || tell installing', "true", "tells_waiting"),
@@ -1890,6 +2200,9 @@ CONTROLS = [
     ('elif cut -d: -f1 "$PASSWD" "$GROUP" | grep', "elif false | grep", "own_user"),
     ('ln "$AT/$now/$file" "$AT/.new/$as"', "true", "little_room"),
     ("if (file[p] in new) s", "if (1) s", "little_room"),
+    ("(once && !(file[p] in other) ? 0 : kept[file[p]])", "kept[file[p]]", "little_room_back"),
+    ('elif [ "$what" = once ]; then [ ! -e "$1/$as" ]', 'elif [ "$what" = once ]; then true; elif false; then [ ! -e "$1/$as" ]', "little_room_back"),
+    ('! cmp -s "$1/$as" "$AT/$(in_state former)/$file" ||', "", "spoiled_former"),
     ('[ "$free" -gt "$need" ] ||', "true ||", "little_room"),
     ("|| echo ivx-audiod.service", "|| true", "plugin_leaves_the_rest"),
     ('[ "$said_then" = "$said_now" ] || !', "!", "plugin_leaves_the_rest"),

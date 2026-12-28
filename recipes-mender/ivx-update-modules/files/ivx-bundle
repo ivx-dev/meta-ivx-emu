@@ -44,6 +44,13 @@
 # A program that is no plugin sets nothing, unless the image gave it that; to a car with nothing the first bundle is what the image is
 # to others. A car without the key gives no new right.
 #
+# Five packages are the image's and may come with a bundle all the same (OF_IMAGE, a closed list): Theia's three, this module's own, and
+# Tailscale. From the first bundle that has one on it is the bundle's, for good: a bundle without it is refused. The image keeps its own as
+# files (IMAGE), for the way back to a bundle that had none, and one that it does not keep may not come. If Theia is another, its supervisor
+# starts anew, before the groups, and every process of its own tree that ran must run again. This module lays its own package last, when all
+# else runs, and tries what it laid; the states that follow, and the way back, may then be that one's to do. So: what is written to
+# /var/lib/ivx/bundles may get more, and never another meaning.
+#
 # Mender calls: ivx-bundle STATE [WORK]; the payload is in WORK/files, WORK/tmp stays between the states. Two more words are ours:
 #   report       what the car has, for the server's inventory: its bundle, and the image's packages beside it, each as one number
 #   check WORK   all that an installation looks at before it begins, and nothing else. The ground station runs it (scripts/ivx-bundle-fits)
@@ -77,6 +84,11 @@ PASSWD="${IVX_CHECK_PASSWD:-/etc/passwd}"
 DEVICE="${IVX_CHECK_DEVICE:-/var/lib/mender/device_type}"   # device_type=KIND
 TRUST=/security-zone/trust/release       # release.pem and spare.pem: whose artifacts this car takes, as Mender's client has it
 APPLY=/usr/libexec/ivx/ivx-target-apply
+OF_IMAGE="theia-runtime theia-services theia-rig ivx-update-modules tailscale"
+IMAGE=/usr/share/ivx/image-packages      # PACKAGE.rpm of each of these, as the image has it
+SELF=/usr/share/mender/modules/v3/ivx-bundle
+THEIA=/opt/theia
+PROC="${IVX_BUNDLE_PROC:-/proc}"
 CONFIG_PLACES='^/etc/ivx/target[.]d(/[A-Za-z0-9._-]+)*$|^/etc/wireplumber/wireplumber[.]conf[.]d/70-ivx-target-[A-Za-z0-9._-]+[.]conf$'
 CONFIG_DIRS='^/etc(/ivx|/wireplumber(/wireplumber[.]conf[.]d)?)?$'
 ANY=                                 # check: the station is another machine than the car
@@ -109,6 +121,9 @@ list_of() { sed 's/^config /package /' "$1/bundle"; }
 names() { [ ! -f "$1/bundle" ] || list_of "$1" | sed -n 's/^package \([^ ]*\) .*/\1/p' | sort; }
 in_state() { [ ! -f "$AT/state" ] || sed -n "s/^$1 //p" "$AT/state"; }
 
+of_image() { case " $OF_IMAGE " in *" $1 "*) ;; *) return 1 ;; esac; }
+file_of() { list_of "$1" | sed -n "s/^package $2 [^ ]* [^ ]* //p"; }
+
 # The list in folder $1 is one.
 listed() {
     [ -f "$1/bundle" ] || { say "$1 has no list" >&2; return 1; }
@@ -140,8 +155,12 @@ digest() { list_of "$1" | sed -n 's/^package \([^ ]* [^ ]* [^ ]*\) .*/\1/p' | LC
 # All packages that are installed and not named in list $1, as one number.
 beside() {
     list="$1"; [ -f "$list" ] || list=/dev/null
-    rpm -qa --qf 'is %{NAME} %{VERSION}-%{RELEASE} %{SHA256HEADER}\n' |
-        awk '($1 == "package" || $1 == "config") { of[$2] } $1 == "is" && !($2 in of) { print $2, $3, $4 }' "$list" - | LC_ALL=C sort | sha256sum | cut -d' ' -f1
+    # One of the image's that a bundle brought is counted as the image has it: it is the same image.
+    { rpm -qa --qf 'is %{NAME} %{VERSION}-%{RELEASE} %{SHA256HEADER}\n'
+      for p in $OF_IMAGE; do
+          ! grep -q "^package $p " "$list" || rpm -qp --qf 'image %{NAME} %{VERSION}-%{RELEASE} %{SHA256HEADER}\n' "$IMAGE/$p.rpm" 2>/dev/null || true
+      done; } |
+        awk '($1 == "package" || $1 == "config") { of[$2] } ($1 == "is" && !($2 in of)) || $1 == "image" { print $2, $3, $4 }' "$list" - | LC_ALL=C sort | sha256sum | cut -d' ' -f1
 }
 
 # The files of bundle $1 that bundle $2 does not have the same.
@@ -158,18 +177,28 @@ not_as() {
 
 # What is to be laid of bundle $1 where $2 is or was begun, by the way of bundle $3: a partial one, or a whole one. When a person changes
 # one plugin ($only, see `change`), only what is not there already.
+# Of the image's five always that alone: Theia does not start anew for nothing.
 parts() {
-    if [ -n "$(field "$3" from)" ] || [ -n "${only:-}" ]; then { differ "$1" "$2"; not_as "$1" | cut -d' ' -f2; } | sort -u; else list_of "$1" | sed -n 's/^package .* //p'; fi
+    changed=$({ differ "$1" "$2"; not_as "$1" | cut -d' ' -f2; } | sort -u)
+    if [ -n "$(field "$3" from)" ] || [ -n "${only:-}" ]; then echo "$changed"; return; fi
+    list_of "$1" | sed -n 's/^package \([^ ]*\) .* /\1 /p' | while read -r package file; do
+        ! of_image "$package" || echo "$changed" | grep -q -x -F -e "$file" || continue
+        echo "$file"
+    done
 }
 
 # The payload in $1 as a whole bundle in $AT/.new: what it does not bring is the car's own, of the bundle that runs.
-# A package that it brings and the car's own bundle has too, the same, is not kept twice.
+# A package that it brings and the car's own bundle has too, the same, is not kept twice; nor one of the former bundle, which is kept
+# whole for the way back: that very bundle, sent once more, needs no second place. What is not whole there is seen by `fits`.
 gather() {
     rm -rf "$AT/.new" && mkdir "$AT/.new" && cp "$1/bundle" "$AT/.new/" || return 1
     other="$AT/$now/bundle"; [ -f "$other" ] || other=/dev/null
     { awk '$1 != "package" && $1 != "config" { next } FILENAME == ARGV[1] { has[$2 " " $4] = $5; next } ($2 " " $4) in has { print "same", has[$2 " " $4], $5 }' "$other" "$1/bundle"
+      once=$(in_state former); [ ! -f "$AT/${once:--}/bundle" ] ||
+          awk '$1 != "package" && $1 != "config" { next } FILENAME == ARGV[1] { has[$2 " " $4] = $5; next } ($2 " " $4) in has { print "once", has[$2 " " $4], $5 }' "$AT/$once/bundle" "$1/bundle"
       (cd "$1" && ls -A) | sed '/^bundle$/d; s/^/file /'; } | while read -r what file as; do
         if [ "$what" = same ]; then [ ! -e "$1/$as" ] || ln "$AT/$now/$file" "$AT/.new/$as" 2>/dev/null || true
+        elif [ "$what" = once ]; then [ ! -e "$1/$as" ] || [ -e "$AT/.new/$as" ] || ! cmp -s "$1/$as" "$AT/$(in_state former)/$file" || ln "$AT/$(in_state former)/$file" "$AT/.new/$as" 2>/dev/null || true
         else [ -e "$AT/.new/$file" ] || cp -r "$1/$file" "$AT/.new/$file" || exit 1; fi
     done || return 1
     [ -n "$(field "$1" from)" ] || return 0
@@ -386,8 +415,10 @@ tokens() {
 
 # What starts of the bundle in $1: systemd's units, and the groups of Theia's tree.
 # A system part's units are nothing without the plugin: they are stopped with it, and not demanded.
+# And the image's five are looked after by themselves (`theia_anew`, `net_anew`, `itself`): this module does not stop what called it.
 live_files() {
-    { for p in $(names "$1"); do ! of_system "$p" || [ -n "$(whose "$1" "$p")" ] || echo "- $p"; done; files_in "$1"; } |
+    { for p in $OF_IMAGE; do echo "- $p"; done
+      for p in $(names "$1"); do ! of_system "$p" || [ -n "$(whose "$1" "$p")" ] || echo "- $p"; done; files_in "$1"; } |
         awk '$1 == "-" { off[$2]; next } !($1 in off)'
 }
 units() { live_files "$1" | anew "$1" | sed -n 's,^.*/systemd/system/\([^/@]*[.]service\)$,\1,p' | sort -u; }
@@ -446,10 +477,37 @@ readers() {
 # The settings that the sound server reads as it starts, as one number.
 sound() { find /etc/pipewire /etc/wireplumber /usr/share/pipewire /usr/share/wireplumber -type f -exec sha256sum {} + 2>/dev/null | sort | sha256sum; }
 
+# Theia as it is laid, and Tailscale, each as one number.
+theia_is() { rpm -q --qf '%{SHA256HEADER}\n' theia-runtime theia-services theia-rig 2>/dev/null; readlink "$THEIA/current" 2>/dev/null || true; }
+net_is() { rpm -q --qf '%{SHA256HEADER}\n' tailscale 2>/dev/null || true; }
+
+# Theia runs what `current` names. A release that came in another way (theia-release) would stand before what a bundle brings: it is the
+# runtime's own again. The way back puts it as it was.
+aim() { [ "$(readlink "$THEIA/current" 2>/dev/null)" = "$1" ] || { rm -f "$THEIA/.current" && ln -s "$1" "$THEIA/.current" && mv -T "$THEIA/.current" "$THEIA/current"; }; }
+aim_at_own() {
+    for own in "$THEIA"/releases/runtime-*; do
+        [ "$(readlink "$own" 2>/dev/null)" != "$THEIA" ] || { aim "releases/${own##*/}"; return; }
+    done
+    say "Theia has no release of its own runtime" >&2
+    return 1
+}
+aim_as_before() {
+    [ -s "$AT/.current" ] || return 0
+    [ ! -e "$THEIA/$(cat "$AT/.current")/config/executor.json" ] || aim "$(cat "$AT/.current")"
+}
+
+# What bundle $2 brought of the image's five and bundle $1 (or nothing) has not: the image's own files of these.
+of_images() {
+    for p in $(names "$2"); do
+        of_image "$p" || continue
+        { [ -n "$1" ] && names "$1" | grep -q -x -F -e "$p"; } || echo "$IMAGE/$p.rpm"
+    done
+}
+
 # The packages of $1 in one transaction, all or those that changed ($3, see `parts`); what only $2 has is taken out first, for it
 # asks for that build of the others.
 lay() {
-    sound_was=$(sound)
+    sound_was=$(sound) theia_was=$(theia_is) net_was=$(net_is)
     rpm -qa >/dev/null 2>&1 || rpm --rebuilddb || return 1
     if [ -f "$2/bundle" ]; then
         # A unit whose package goes would run on until the car starts anew: the packages' scripts are not let stop it (below).
@@ -457,14 +515,23 @@ lay() {
             all_units "$1" | grep -q -x -F -e "$u" || systemctl stop "$u" 2>/dev/null || true
         done
         for former_only in $(names "$2"); do             # a shell function has no names of its own: not `name`
+            ! of_image "$former_only" || continue
             names "$1" | grep -q -x -F -e "$former_only" || ! rpm -q "$former_only" >/dev/null 2>&1 || rpm -e --nodeps "$former_only" || return 1
         done
     fi
     users "$1" || return 1
     some=$(parts "$1" "$2" "$3")
+    images=$(of_images "$1" "$2")
+    # Forth, this module's own package waits until all else runs (`itself`).
+    later=
+    if [ -n "${forth:-}" ]; then
+        later=$(file_of "$1" ivx-update-modules)
+        [ -z "$later" ] || { echo "$some" | grep -q -x -F -e "$later" && some=$(echo "$some" | grep -v -x -F -e "$later" || true); } || later=
+    fi
     # The packages' own scripts start each unit anew as soon as it is laid, between packages of two builds, and `runs` does it again:
     # the screen would go dark twice. Offline, systemctl enables what a script enables and starts nothing.
-    [ -z "$some" ] || (cd "$1" && SYSTEMD_OFFLINE=1 rpm -U --oldpackage --replacepkgs --replacefiles $some) || return 1
+    [ -z "$some$images" ] || (cd "$1" && SYSTEMD_OFFLINE=1 rpm -U --oldpackage --replacepkgs --replacefiles $some $images) || return 1
+    [ "$theia_was" = "$(theia_is)" ] || aim_at_own || return 1
     tokens "$1" "${2:-}" || return 1
     # The folders that a plugin asks for: systemd makes them at the car's start, and a plugin that is new here starts before that.
     folders=$( (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^/usr/lib/tmpfiles[.]d/\([^/]*[.]conf\)$,\1,p' | sort -u)
@@ -491,10 +558,69 @@ come_up() {
     done
 }
 
+# The processes of Theia's own that run: PROGRAM PID. And the programs that its tree wants to run always.
+theia_runs() {
+    for d in "$PROC"/[0-9]*; do
+        exe=$(readlink "$d/exe" 2>/dev/null) || continue
+        case "$exe" in "$THEIA"/*) echo "$(basename "${exe% (deleted)}") ${d##*/}" ;; esac
+    done | sort
+}
+theia_gone() { for d in "$PROC"/[0-9]*; do case "$(readlink "$d/exe" 2>/dev/null)" in "$THEIA"/*" (deleted)") return 0 ;; esac; done; return 1; }
+theia_wants() {
+    jq -r '.. | objects | select(.type? == "worker" and .restart? == "permanent" and .run_on_start? != false) | .start_cmd | if type == "array" then .[0] else . end' \
+        "$THEIA/current/config/executor.json" 2>/dev/null | sed 's/ .*//; s,.*/,,' | sort -u
+}
+
+# Theia's supervisor anew, if Theia is another than before `lay`. Good: it answers, and each program that its tree wants runs and stays; but
+# for one that did not run before either (com waits for the station's certificate).
+theia_anew() {
+    # Another than before `lay`; or what runs is no longer on the disk: a way back that was broken off had laid it already.
+    { [ -n "${theia_was+x}" ] && [ "$theia_was" != "$(theia_is)" ]; } || theia_gone || return 0
+    systemctl reset-failed theia-supervisor.service 2>/dev/null || true
+    systemctl restart theia-supervisor.service || true
+    want=$(theia_wants)
+    [ -n "$want" ] || { say "Theia's tree cannot be read" >&2; return 1; }
+    want=$(for one in $want; do ! grep -q -s -x -F -e "$one" "$AT/.idle" || { say "Theia's $one did not run before: not looked at" >&2; continue; }; echo "$one"; done)
+    until=$(($(date +%s) + WAIT)); stays= since_then=$(date +%s)
+    while :; do
+        run=$(theia_runs)
+        out=$(for one in supervisor $want; do echo "$run" | grep -q "^$one " || echo "$one"; done)
+        if [ -n "$out" ] || [ "$run" != "$stays" ]; then stays=$run since_then=$(date +%s)
+        elif [ $(($(date +%s) - since_then)) -ge "$STABLE" ] && theia-tree list >/dev/null 2>&1; then break; fi
+        [ "$(date +%s)" -lt "$until" ] || { say "Theia does not run:" ${out:-"it does not stay"} >&2; return 1; }
+        sleep 1
+    done
+    say "Theia runs anew: $(echo "$want" | grep -c .) of its programs"
+}
+# Tailscale, if it is another now and the car starts it: it has to run, joined to a network or not.
+net_anew() {
+    [ -n "${net_was+x}" ] && [ "$net_was" != "$(net_is)" ] && systemctl is-enabled -q tailscaled.service 2>/dev/null || return 0
+    systemctl restart tailscaled.service || true
+    echo tailscaled.service
+}
+
+# This module's own package, the last of all, and tried: what cannot answer goes out again at once, by this one, which still runs.
+itself() {
+    [ -n "${later:-}" ] || return 0
+    was_file="$AT/$2/$([ ! -f "$AT/$2/bundle" ] || file_of "$AT/$2" ivx-update-modules)"
+    [ -f "$was_file" ] || was_file="$IMAGE/ivx-update-modules.rpm"
+    if (cd "$AT/$1" && SYSTEMD_OFFLINE=1 rpm -U --oldpackage --replacepkgs --replacefiles "$later") && sync && systemctl daemon-reload && sh -n "$SELF" &&
+        [ "$("$SELF" SupportsRollback 2>/dev/null)" = Yes ] && "$SELF" report 2>/dev/null | grep -q -x -F -e "ivx_bundle=$2" &&
+        "$SELF" knows "$AT/mark" 2>/dev/null | grep -q -x -F -e "$2 $1"; then
+        say "this module is the new bundle's from here on"
+        return 0
+    fi
+    say "the new update module does not answer: the former one again" >&2
+    SYSTEMD_OFFLINE=1 rpm -U --oldpackage --replacepkgs --replacefiles "$was_file" && sync && systemctl daemon-reload || say "and that failed" >&2
+    return 1
+}
+
 # Starts what bundle $1 has, after $2, and says what of it does not run. What is broken is told at once; what only
 # takes long is waited for. For one plugin ($only) that is the plugin and who reads it; the rest of the car runs on.
 runs() {
     systemctl daemon-reload
+    theia_anew || { bad=" Theia"; say "does not run:$bad" >&2; return 1; }
+    net=$(net_anew)
     if [ ! -f "$1/bundle" ]; then theia-tree reload; return; fi         # nothing: nothing to start
     # What the packages' scripts were not let do (see `lay`): the sound server reads its settings anew, if they are others now (all
     # sound breaks off with it), and what waits for a file, a socket or a time does so.
@@ -571,6 +697,7 @@ runs() {
         done
     fi
     checked=$(date +%s)
+    [ -z "$net" ] || { list="$list $net"; counts="$counts $net=$(again "$net")"; }
     come_up "$list"
     say "it took: units started $((restarted - since)) s, Theia's groups $((checked - restarted)) s, until all ran $(($(date +%s) - checked)) s"
     if [ -z "$bad" ]; then
@@ -678,7 +805,10 @@ there() { for p in $(names "$1"); do ! rpm -q "$p" >/dev/null 2>&1 || echo "$p";
 # All that bundle $1 brought is taken out again: the car has nothing, as before its first one.
 take_out() {
     rpm -qa >/dev/null 2>&1 || rpm --rebuilddb || return 1
-    laid=$(there "$1")
+    theia_was=$(theia_is) net_was=$(net_is)
+    laid=$(for p in $(there "$1"); do of_image "$p" || echo "$p"; done)
+    images=$(of_images "" "$1")
+    [ -z "$images" ] || SYSTEMD_OFFLINE=1 rpm -U --oldpackage --replacepkgs --replacefiles $images || return 1
     rights=$(lists "$1" | cut -d' ' -f3)
     [ -z "$laid" ] || rpm -e --nodeps $laid || return 1
     for one in $rights; do rm -f /etc/ivx/vehicle/"$one".token /etc/ivx/vehicle/"$one".scope; done
@@ -692,24 +822,46 @@ back() {
         [ -f "$AT/$2/bundle" ] && take_out "$AT/$2"
     else
         say "laying $1 again"
-        whole "$AT/$1" && lay "$AT/$1" "$AT/$2" "$AT/$2"
-    fi && give_back && put_back && write state "current $1\nformer -\n" && rm -f "$AT/mark" && sync
+        forth= && whole "$AT/$1" && lay "$AT/$1" "$AT/$2" "$AT/$2"
+    fi && aim_as_before && give_back && put_back && write state "current $1\nformer -\n" && rm -f "$AT/mark" && sync
 }
 
-# There is room for what is in folder $1.
+# There is room for what is in folder $1; $2: of the files that bundle has the same, none is kept twice (the former one, see `gather`).
 room() {
     # A package that the car's bundle has the same is not kept twice (`gather`), and laid again it takes the place of its own files, one
     # after the other: the largest such package is counted once. Any other needs its place before the former one's files go.
-    need=$( (cd "$1" && { differ . "$AT/$now" | sed 's/^/new /'; du -k ./*.rpm | sed 's/^/kept /'; rpm -qp --qf 'laid %{SIZE} %{NAME}\n' ./*.rpm 2>/dev/null; list_of .; }) |
-        awk '{ sub(/[.]\//, "") } $1 == "new" { new[$2] } $1 == "kept" { kept[$3] = $2 } $1 == "laid" { laid[$3] = $2 / 1024 } $1 == "package" { file[$2] = $5 }
-             END { for (p in laid) if (file[p] in new) s += laid[p] + kept[file[p]]; else if (laid[p] > most) most = laid[p]; printf "%d", s + most + 10240 }')
+    need=$( (cd "$1" && { differ . "$AT/$now" | sed 's/^/new /'; [ ! -f "${2:-}/bundle" ] || { differ . "$2" | sed 's/^/other /'; echo once; }; du -k ./*.rpm | sed 's/^/kept /'; rpm -qp --qf 'laid %{SIZE} %{NAME}\n' ./*.rpm 2>/dev/null; list_of .; }) |
+        awk '{ sub(/[.]\//, "") } $1 == "new" { new[$2] } $1 == "other" { other[$2] } $1 == "once" { once = 1 } $1 == "kept" { kept[$3] = $2 } $1 == "laid" { laid[$3] = $2 / 1024 } $1 == "package" { file[$2] = $5 }
+             END { for (p in laid) if (file[p] in new) s += laid[p] + (once && !(file[p] in other) ? 0 : kept[file[p]]); else if (laid[p] > most) most = laid[p]; printf "%d", s + most + 10240 }')
     free=$(df -Pk "$AT" | awk 'NR == 2 { print $4 }')
     [ "$free" -gt "$need" ] || no "refused: $free KiB are free, $need are wanted"
 }
 
 # The whole bundle in $NEW may be laid in place of $now. It sets `some`, what is to be laid of it.
+# A theia-rig says who may speak to com from outside: only with the zone's key and certificate, never in plaintext. Says what is wrong with
+# that of bundle $1. theia-run itself names the word of the plaintext to refuse it, so there its being set is looked for.
+rig_opens() {
+    rig=$(file_of "$1" theia-rig)
+    [ -n "$rig" ] || return 0
+    rig_at=$(mktemp -d) || { echo "it cannot be read"; return; }
+    if rpm2cpio "$1/$rig" 2>/dev/null | (cd "$rig_at" && cpio -id --quiet --no-absolute-filenames) 2>/dev/null && [ -s "$rig_at$THEIA/config/executor.json" ]; then
+        ! grep -r -q THEIA_COM_INSECURE --exclude=theia-run "$rig_at" || echo "THEIA_COM_INSECURE is named;"
+        ! grep -r -q -E '^[^#"]*THEIA_COM_INSECURE=' "$rig_at" --include=theia-run || echo "THEIA_COM_INSECURE is set;"
+        ! grep -r -q -E 'THEIA_COM_TLS_REQUIRED=("?0|"?$)' "$rig_at" || echo "THEIA_COM_TLS_REQUIRED is taken away;"
+        jq -r '[.. | objects | select(.name? == "com" and has("start_cmd"))] |
+            if length != 1 then "\(length) programs are called com;" else .[0] | (.env // {}) as $env | (.needs_path // []) as $waits |
+            (select($env.THEIA_COM_TLS_REQUIRED != "1") | "THEIA_COM_TLS_REQUIRED is not 1;"),
+            (("KEY", "CERT", "CA") as $k | ($env["THEIA_COM_TLS_" + $k] // "") as $f |
+                (select($f | (startswith("/security-zone/") | not) or contains("..")) | "THEIA_COM_TLS_\($k) is not the zone\u0027s;"),
+                (select($k != "CA" and ($waits | index([$f]) | not)) | "com does not wait for its \($k);")) end' "$rig_at$THEIA/config/executor.json" 2>/dev/null || echo "its tree cannot be read"
+    else echo "it cannot be read"; fi
+    rm -rf "$rig_at"
+}
+
 fits() {
     whole "$NEW" || no "refused: the bundle is not whole"
+    not=$(rig_opens "$NEW" | tr '\n' ' ')
+    [ -z "$not" ] || no "refused: its theia-rig opens com: $not"
     config_fits "$NEW" || no "refused: its configuration is not for this unit"
     # Everything of the car's own bundle gets its new version, or was a plugin and goes, or is left out by name. A plugin that came in
     # another way than by a bundle or the installer could not be laid again by the way back.
@@ -717,6 +869,7 @@ fits() {
     gone=
     for p in $(names "$AT/$now"); do
         names "$NEW" | grep -q -x -F -e "$p" && continue
+        ! of_image "$p" || { lacks="$lacks $p"; continue; }       # not even by name: a car is never without
         ! rpm -q "$p" >/dev/null 2>&1 || gone="$gone $p"
         of_system "$p" || [ -n "$(whose "$AT/$now" "$p")" ] || grep -q -x -F -e "gone $p" "$NEW/bundle" || lacks="$lacks $p"
     done
@@ -741,6 +894,8 @@ begin() {
     sync && mv "$AT/.new" "$AT/$name"
     keep || no "refused: what the plugins keep could not be copied"
     mkdir -p "$WORK/tmp"
+    readlink "$THEIA/current" > "$AT/.current" 2>/dev/null || rm -f "$AT/.current"
+    { theia_runs | sed 's/ .*/ runs/'; theia_wants; } | sort -u | awk '$2 == "runs" { runs[$1]; next } { want[$1] } END { for (w in want) if (!(w in runs)) print w }' > "$AT/.idle"
     : > "$WORK/tmp/begun"
     write mark "$now $name\n"
 }
@@ -748,7 +903,7 @@ begin() {
 # What no bundle of this car's needs any more.
 clean() {
     rm -rf /var/lib/ivx/plugins/.off
-    rm -rf "$AT/.new" "$AT/.kept" "$AT/.kept.new" "$AT/.moved" "$AT/.own" "$AT/.own.new" "$AT/.out" "$AT/.check"
+    rm -rf "$AT/.new" "$AT/.kept" "$AT/.kept.new" "$AT/.moved" "$AT/.own" "$AT/.own.new" "$AT/.out" "$AT/.check" "$AT/.current" "$AT/.idle"
     for f in "$AT"/.signed/*; do                # of a plugin that no bundle here says a person put in
         is=$(basename "$f" .mender)
         cat "$AT/$(in_state current)/bundle" "$AT/$(in_state former)/bundle" 2>/dev/null |
@@ -1031,11 +1186,17 @@ ArtifactInstall | check)
         [ -z "$has" ] || no "refused: it starts from ${from% *}, and this car has another $(echo $has)"
     fi
     # A package that is there and not of the car's bundle is the image's: the way back could not lay it again.
-    has=$(for p in $(there "$NEW"); do names "$AT/$now" | grep -q -x -F -e "$p" || echo "$p"; done)
+    # But for the image's five, if it keeps the very one that is there; the station (check) does not see these files.
+    has=$(for p in $(there "$NEW"); do
+        names "$AT/$now" | grep -q -x -F -e "$p" && continue
+        ! of_image "$p" || { [ "$STATE" != check ] && [ "$(rpm -qp --qf '%{SHA256HEADER}' "$IMAGE/$p.rpm" 2>/dev/null)" != "$(rpm -q --qf '%{SHA256HEADER}' "$p")" ]; } || continue
+        echo "$p"
+    done)
     [ -z "$has" ] || no "refused: this car's bundle is $now, and beside it the car has $(echo $has)"
-    has=$(rpm -q --qf '%{VERSION}' theia-runtime 2>/dev/null) || has=none
+    has=$(sed -n 's/^package theia-runtime \([^ ]*\)-[^ -]* .*/\1/p' "$NEW/bundle")
+    [ -n "$has" ] || has=$(rpm -q --qf '%{VERSION}' theia-runtime 2>/dev/null) || has=none
     [ "$(field "$NEW" theia)" = "$has" ] || no "refused: it is built for theia $(field "$NEW" theia), this car has $has"
-    room "$NEW"
+    once=$(in_state former); room "$NEW" "$AT/${once:--}"
     gather "$NEW" || no "refused: the bundle is not whole"
     NEW="$AT/.new"
     persons_part
@@ -1044,6 +1205,7 @@ ArtifactInstall | check)
     parked || no "not now: the car was not parked"
 
     begin
+    forth=1 ran=$now                            # `lay` calls the time `now`
     lay "$AT/$name" "$AT/$now" "$AT/$name" || no "$name: rpm did not get to its end"
     put_aside
     if ! runs "$AT/$name"; then
@@ -1051,11 +1213,12 @@ ArtifactInstall | check)
         [ -z "$its" ] || note "$name goes back: $its, which a person put in, does not run with it. With that taken out the update goes in"
         no "$name is not good${its:+: $its, which a person put in, does not run with it}"
     fi
-    say "$name runs: $(echo "$some" | grep -c .) of its $(names "$AT/$name" | grep -c .) packages were laid"
+    itself "$name" "$ran" || no "$name is not good: its update module does not answer"
+    say "$name runs: $(echo "$some $later" | tr ' ' '\n' | grep -c .) of its $(names "$AT/$name" | grep -c .) packages were laid"
     ;;
 
 ArtifactCommit)
-    read -r former name < "$AT/mark" || no "nothing was begun"
+    read -r former name _ < "$AT/mark" || no "nothing was begun"
     write state "current $name\nformer $former\n"
     rm -f "$AT/mark" "$AT/.moved"
     sync
@@ -1066,7 +1229,7 @@ ArtifactRollback)
     [ -e "$WORK/tmp/begun" ] || exit 0          # refused: nothing was changed
     name=$(field "$WORK/files" name)
     if [ -f "$AT/mark" ]; then
-        read -r former name < "$AT/mark"
+        read -r former name _ < "$AT/mark"
         back "$former" "$name" || no "back failed: $former is not whole on this car, a person is needed"
     elif is=$(in_state current) && [ "${is%+*}" = "$name" ]; then       # with the person's part it is NAME+NUMBER
         name=$is
@@ -1093,7 +1256,7 @@ Cleanup)
 
 resume)                                         # at the car's start, before anything of the bundle
     [ -f "$AT/mark" ] || exit 0
-    read -r former name < "$AT/mark"
+    read -r former name _ < "$AT/mark"
     if [ "$(in_state current)" = "$name" ]; then
         rm -f "$AT/mark"                        # it was committed
     else
@@ -1148,6 +1311,9 @@ plugin | remove)
 
 record)
     cat "$AT/record" 2>/dev/null || true
+    ;;
+knows)                                          # what a mark says, FORMER NEW: asked of a new module before it is trusted
+    read -r former name _ < "$2" && echo "$former $name"
     ;;
 mine)
     now=$(in_state current)
