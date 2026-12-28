@@ -1386,6 +1386,26 @@ def listing(car):
     untouched(car)
 
 
+def list_after_gone(car):
+    """a bundle's list on top of a partial one: what that one let go is not asked for again, and what it has and the new one lacks still is"""
+    def made(name, start, *parts, gone=()):
+        d = car.at / "lists" / name
+        d.mkdir(parents=True)
+        for p in parts:
+            shutil.copy(car.shop.rpm[p], d)
+        r = subprocess.run([str(LIST), name, "0.3.3", "6.12.0", str(d), *([str(start), *gone] if start else [])], capture_output=True, text=True)
+        return d, r.returncode, r.stderr
+    first, code, said = made("l1", None, "ui1", "core1", "news1", "lib1")
+    assert code == 0, said
+    assert made("l2no", first, "ui1", "core1", "news1")[1] == 1
+    second, code, said = made("l2", first, "ui1", "core1", "news1", gone=["lib1"])
+    assert code == 0 and "gone lib1" in (second / "bundle").read_text(), said
+    third, code, said = made("l3", second, "ui2", "core1", "news1")
+    assert code == 0 and "gone" not in (third / "bundle").read_text() and len(list(third.glob("*.rpm"))) == 1, said
+    _, code, said = made("l3no", second, "ui2", "core1")
+    assert code == 1 and "name them" in said and "lib1" not in said, said
+
+
 def listing_refused(car):
     """a listing of a stranger, unsigned, of another name or kind, or of more than itself: not a byte of it is told"""
     for f, why in {"liststranger": "not signed", "listunsigned": "not signed", "listcalled": "is called bundle", "listkind": "another kind", "listtwo": "no listing", "listother": "no listing",
@@ -1696,7 +1716,7 @@ def tells(car):
     assert car.said.rstrip().endswith("-> 0"), "the agreement is left"
 
 
-CASES = {f.__name__: f for f in (tells, tells_waiting, listing, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, set_package, system_part, person_kept, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
