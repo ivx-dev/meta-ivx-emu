@@ -1,0 +1,14 @@
+# On the data partition: what the car's software keeps: its bundles, its plugins, its maps. Without that partition it is not mounted, and who needs it does not start:
+# a car that has lost its card's third partition must not take itself for a new one.
+[Unit]
+Description=IVX data: /var/lib/ivx
+RequiresMountsFor=/data
+
+[Mount]
+What=/data/ivx
+Where=/var/lib/ivx
+Type=none
+Options=bind
+
+[Install]
+WantedBy=local-fs.target

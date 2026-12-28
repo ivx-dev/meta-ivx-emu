@@ -1,0 +1,14 @@
+# On the data partition: Nina's own folder. Without that partition it is not mounted, and who needs it does not start:
+# a car that has lost its card's third partition must not take itself for a new one.
+[Unit]
+Description=IVX data: /var/lib/nina
+RequiresMountsFor=/data
+
+[Mount]
+What=/data/nina
+Where=/var/lib/nina
+Type=none
+Options=bind
+
+[Install]
+WantedBy=local-fs.target

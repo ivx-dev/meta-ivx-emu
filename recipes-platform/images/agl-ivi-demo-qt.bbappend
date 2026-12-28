@@ -76,7 +76,7 @@ IVX_APPLICATION = "ivx-(audiod|config-[a-z0-9-]*|system-ui|nina-view|vehicle-dom
 IVX_BARE ??= "0"
 IVX_BARE_ALSO = "qtgrpc qtgrpc-qmlplugins qtimageformats-plugins"
 IVX_BARE_KEEP = "agl-compositor kuksa-databroker theia-rig theia-services ivx-etcd mender-update mender-auth ivx-update-modules ivx-unit ivx-zone ivx-service-users \
-    ivx-flexgw-sim ivx-emu-guest"
+    ivx-flexgw-sim ivx-emu-guest tailscale ${@'ivx-data' if d.getVar('IVX_DATA_PARTITION') == '1' else ''}"
 IVX_BARE_SET := "${@os.path.normpath(d.getVar('THISDIR') + '/../../scripts/bare-set')}"
 do_rootfs[file-checksums] += "${IVX_BARE_SET}:True"
 ROOTFS_POSTPROCESS_COMMAND:append = "${@' ivx_bare;' if d.getVar('IVX_BARE') == '1' else ''}"
@@ -186,4 +186,44 @@ ivx_mender_name() {
         --compatible-types ${MENDER_DEVICE_TYPE} --version 3 --output-path ${IMAGE_ROOTFS}${localstatedir}/lib/mender/bootstrap.mender ||
         bbfatal "no bootstrap artifact"
     chmod 0400 ${IMAGE_ROOTFS}${localstatedir}/lib/mender/bootstrap.mender
+}
+
+# The image's own files of the five packages that a bundle may bring (ivx-bundle, OF_IMAGE): the way back from the first bundle that has one.
+# They are the very files this image was made of.
+ROOTFS_POSTPROCESS_COMMAND:append = " ivx_image_packages;"
+ivx_image_packages() {
+    ask="rpm --root ${IMAGE_ROOTFS} --dbpath ${localstatedir}/lib/rpm -q --qf"
+    to=${IMAGE_ROOTFS}${datadir}/ivx/image-packages
+    install -d $to
+    for p in $(sed -n 's/^OF_IMAGE="\(.*\)"$/\1/p' ${IMAGE_ROOTFS}${datadir}/mender/modules/v3/ivx-bundle); do
+        name=$($ask '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm' $p) || bbfatal "the image has no $p"
+        file=$(find ${WORKDIR}/oe-rootfs-repo/ -name "$name" | head -n 1)
+        [ -n "$file" ] || bbfatal "the image has $name and the build no file of it"
+        [ "$(rpm -qp --qf '%{SHA256HEADER}' $file)" = "$($ask '%{SHA256HEADER}' $p)" ] || bbfatal "$name is not the one that the image has"
+        install -m 0644 $file $to/$p.rpm
+    done
+    [ "$(ls $to | wc -l)" = 5 ] || bbfatal "not five packages of the image: $(ls $to)"
+    chown -R root:root $to
+}
+
+# What grows in a car goes to the data partition (ivx-data): the four folders move to /data, which wic makes a partition of its own. What is left
+# of them is an empty place to mount on, that nobody but root can write in.
+IVX_DATA_PARTITION ??= "0"
+IMAGE_INSTALL:append = "${@' ivx-data' if d.getVar('IVX_DATA_PARTITION') == '1' else ''}"
+IMAGE_PREPROCESS_COMMAND:append = "${@' ivx_data_partition;' if d.getVar('IVX_DATA_PARTITION') == '1' else ''}"
+ivx_data_partition() {
+    lib=${IMAGE_ROOTFS}${localstatedir}/lib
+    [ ! -e ${IMAGE_ROOTFS}/data/ivx ] || return 0
+    install -d -m 0755 ${IMAGE_ROOTFS}/data
+    [ -d $lib/etcd ] || install -d -m 0700 $lib/etcd
+    [ -d $lib/ivx-plugin-state ] || install -d -m 0755 $lib/ivx-plugin-state
+    if [ ! -d $lib/nina ]; then
+        install -d -m 0700 $lib/nina
+        chown $(awk -F: '$1 == "nina" {print $3 ":" $4}' ${IMAGE_ROOTFS}${sysconfdir}/passwd) $lib/nina
+    fi
+    for f in ivx nina ivx-plugin-state etcd; do
+        [ -d $lib/$f ] || bbfatal "no $f in the image: nothing for the data partition"
+        mv $lib/$f ${IMAGE_ROOTFS}/data/$f
+        install -d -m 0555 $lib/$f
+    done
 }

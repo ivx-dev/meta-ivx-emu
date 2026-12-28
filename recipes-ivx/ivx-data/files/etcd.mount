@@ -1,0 +1,14 @@
+# On the data partition: Theia's settings. Without that partition it is not mounted, and who needs it does not start:
+# a car that has lost its card's third partition must not take itself for a new one.
+[Unit]
+Description=IVX data: /var/lib/etcd
+RequiresMountsFor=/data
+
+[Mount]
+What=/data/etcd
+Where=/var/lib/etcd
+Type=none
+Options=bind
+
+[Install]
+WantedBy=local-fs.target

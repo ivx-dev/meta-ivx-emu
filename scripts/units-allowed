@@ -25,6 +25,7 @@ ivx-audiod ivx-target.service oneshot | sets what this kind of board needs | sta
 ivx-flexgw-sim ivx-flexgw-sim.service tree | not moved yet | IVX-PLT-SUP §8 step 4
 ivx-etcd etcd.service tree | not moved yet: a child of the base tree, ahead of per | IVX-PLT-SUP §8 step 7
 ivx-zone p11-kit-theia.service tree | not moved yet: a child of its own user, ahead of com | IVX-PLT-SUP §8 step 7
+tailscale tailscaled.service stays | the way to a car whose application or Theia is broken: beside the tree, by the owner's word (28 December 2026) | stays
 theia-rig theia-supervisor.service stays | it is the tree | stays
 ivx-zone ivx-zone.service oneshot | runs before the supervisor | stays
 ivx-zone ivx-zone-theia.service oneshot | runs before the supervisor | stays

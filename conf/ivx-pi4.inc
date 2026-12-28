@@ -7,3 +7,8 @@ require conf/ivx-emu.inc
 # A bundle is native code: one that is made for the emulator is offered to no board.
 MENDER_DEVICE_TYPE = "ivx-pi4"
 MENDER_DEVICE_TYPES_COMPATIBLE = "ivx-pi4"
+
+# The card: boot, system, and the rest for data (meta-ivx-bsp, wic/ivx-pi4.wks). What grows in a car lies on the third partition; the tool
+# that writes the card widens it to the card's end, and the file system follows at the first start.
+IVX_DATA_PARTITION = "1"
+WKS_FILE = "ivx-pi4.wks"

@@ -12,6 +12,8 @@ MENDER_SERVER_URL = "https://docker.mender.io"
 MENDER_DEVICE_TYPE = "ivx-emu"
 MENDER_ARTIFACT_NAME = "ivx-emu-base-0.1"
 IMAGE_INSTALL:append = " mender-server-certificate theia-rig ivx-update-modules ivx-unit"
+# The fleet's private network: installed and running, joined to nothing (meta-ivx). Of the base, and one of the five that a bundle may bring.
+IMAGE_INSTALL:append = " tailscale"
 # The security zone, emulated: SoftHSM2 behind pkcs11-provider holds the update client's key, made on the unit; the
 # client takes an update only when one of the fleet's two release keys verifies it. The build names the fleet's public
 # files in its own configuration: IVX_FLEET_TRUST_DIR (recipes-ivx/ivx-fleet-trust).

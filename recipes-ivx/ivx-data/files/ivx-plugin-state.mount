@@ -1,0 +1,14 @@
+# On the data partition: what the plugins keep. Without that partition it is not mounted, and who needs it does not start:
+# a car that has lost its card's third partition must not take itself for a new one.
+[Unit]
+Description=IVX data: /var/lib/ivx-plugin-state
+RequiresMountsFor=/data
+
+[Mount]
+What=/data/ivx-plugin-state
+Where=/var/lib/ivx-plugin-state
+Type=none
+Options=bind
+
+[Install]
+WantedBy=local-fs.target
