@@ -2078,6 +2078,8 @@ def switch_refused(car):
             assert code == 1 and why in said, (name, said)
     r = car.sh("exec 8>/var/lib/ivx/bundles/.lock; flock 8; ivx-bundle off radio; echo $?")
     assert r.stdout.split() == ["1"] and "an update is being laid" in r.stderr, car.said
+    r = car.sh("touch /var/lib/ivx/bundles/mark; ivx-bundle off radio; echo $?; rm /var/lib/ivx/bundles/mark")
+    assert r.stdout.split() == ["1"] and "an update is being laid" in r.stderr, car.said
     assert not (car.at / SWITCHED).exists() and told() == []
     (car.at / "var/play/live-refuses").write_text("x\n")
     assert car.one("off radio")[::2] == (1, "radio cannot be switched off: refused") and groups_of(car) == (all_groups, set()) and (car.at / SWITCHED).read_text() == "", car.said
@@ -2607,14 +2609,16 @@ CONTROLS = [
     ('        back "$ran" "$made" || no "$1 $why, and the way', '        true || no "$1 $why, and the way', "plugin_bad"),
     ('[ "${before:--}" = - ] ||', "true ||", "plugin_bad"),
     ('if ! lay "$AT/$made" "$AT/$ran" "$AT/$made"; then', 'lay "$AT/$made" "$AT/$ran" "$AT/$made" || true; if false; then', "plugin_bad"),
-    ('alone -n || no', "true || no", "plugin_busy"),
-    ('[ ! -f "$AT/mark" ] || no "an update', 'true || no "an update', "plugin_busy"),
+    ('plugin | remove)\n    alone -n || no', "plugin | remove)\n    true || no", "plugin_busy"),
+    ('[ ! -f "$AT/mark" ] || no "an update is being laid"\n    now=', 'true\n    now=', "plugin_busy"),
+    ('off | on)\n    alone -n || no', "off | on)\n    true || no", "switch_refused"),
+    ('[ ! -f "$AT/mark" ] || no "an update is being laid"\n    plugin=', 'true\n    plugin=', "switch_refused"),
     ('alone -w 900 ||', "true ||", "plugin_waited_for"),
     ('grep -q "^$TREE/" || return 0', "true", "switched_off_person"),
     ('alone -n || exit 0', "true", "plugin_cleanup"),
     ('|| systemctl stop "$u" 2>/dev/null', "|| true", "plugin_with_unit"),
     ('|| no "refused: its list has what only a car writes"', "|| true", "server_writes_no_own"),
-    ("|| no \"refused: $plugin belongs to the car\"", "|| true", "remove_refused"),
+    ('"$PLUGINS/$plugin/plugin.yaml" || no "refused: $plugin belongs to the car"', '"$PLUGINS/$plugin/plugin.yaml" || true', "remove_refused"),
     ('[ -n "$(of_plugin "$AT/$now" "$plugin")" ] || no', 'true || no', "remove_refused"),
     ('[ -z "$other" ] ||', "true ||", "plugin_no_way_back"),
     ('! grep -q "^own added $plugin " "$AT/$now/bundle" || did=\n', "true\n", "plugin_alone"),
