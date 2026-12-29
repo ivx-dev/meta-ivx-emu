@@ -23,7 +23,8 @@
 # A plugin is native code of one build with the shell, so nothing here keeps an old one alive: one that the bundle does not have goes,
 # and nobody is asked or told; what it kept stays. What is for another Theia is refused; the rest is rpm's to say, on a copy of its
 # database that already lacks what goes, and one thing that rpm does not know (see `of_other_qt`). It begins only
-# while the car is known to be parked (theia-state), and waits for that. All packages go in by one rpm transaction, then the units and
+# while the car is known to be parked (theia-state) and no call is on (oFono), and waits for that; a plugin of the marketplace does
+# not wait, for a person waits for the answer. All packages go in by one rpm transaction, then the units and
 # the plugins' groups start anew, and it is good only when all of them run.
 #
 # The way back is the former bundle, kept whole on the car: laid again when the new one is not good, and, since an rpm transaction
@@ -103,7 +104,8 @@ STABLE="${IVX_BUNDLE_STABLE_S:-10}"  # and then stays
 APART="${IVX_BUNDLE_APART_S:-2}"         # between the new start of one group of Theia's tree and the next
 
 TELL="${IVX_BUNDLE_TELL_S:-600}"        # how often it says meanwhile that it waits: UCM and ivx-update/ask believe no update that is silent for 3 h
-PARKED="${IVX_BUNDLE_PARKED_S:-10800}"  # how long it waits for the car to be parked; Mender ends a module after 4 h
+PARKED="${IVX_BUNDLE_PARKED_S:-10800}"  # how long it waits for the car to be parked and no call on; Mender ends a module after 4 h
+ASK="${IVX_BUNDLE_ASK_S:-3}"            # the longest one question to the system bus may take: a bus that hangs holds nothing up
 
 say() { echo "ivx-bundle: $*"; }
 no() { say "$*" >&2; reason="$*"; [ -n "${trying:-}" ] || tell failed "${reason#refused: }"; exit 1; }
@@ -795,14 +797,40 @@ put_back() {
     done < "$AT/.moved"
 }
 
-# Until the car is known to be parked. Ready, driving, no answer: not now.
+# A call is on: oFono's calls, the phone's own word (not the phone plugin's, which may be the one that is changed, or not run). Any
+# call, whatever its state. No oFono, no modem, a bus that does not answer within ASK, an answer that cannot be read: no call, and
+# said once. Root asks: the image's /etc/dbus-1/system.d/ofono.conf lets root send to org.ofono, and both roads run as root.
+call_on() {
+    said=$(ask_bus / org.ofono.Manager GetModems) && modems=$(printf '%s' "$said" | jq -r '.data[0][][0] | strings') ||
+        { unheard "the phones' service does not answer"; return 1; }
+    for modem in $modems; do
+        said=$(ask_bus "$modem" org.ofono.VoiceCallManager GetCalls) && calls=$(printf '%s' "$said" | jq -r '.data[0] | arrays | length') ||
+            { unheard "a phone's calls cannot be read"; continue; }
+        case "$calls" in
+        0) ;;
+        '' | *[!0-9]*) unheard "a phone's calls cannot be read" ;;
+        *) return 0 ;;
+        esac
+    done
+    return 1
+}
+ask_bus() { timeout "$((ASK + 1))" busctl --system --timeout="$ASK" --json=short call org.ofono "$@" 2>/dev/null; }
+unheard() { [ -n "${told_unheard:-}" ] || { told_unheard=1; say "$1: no call is counted"; }; }
+
+# Until the car is known to be parked and no call is on, at the moment before anything is laid: one wait, with one limit, for a car can
+# drive off while a call ends and a call begin while it is parked. Ready, driving, no answer: not now (1); a call that does not end: 2.
 parked() {
     end=$(($(date +%s) + PARKED))
     next=0                                      # when to say again that it waits
-    # In a car with nothing no program knows the vehicle, so none says that it is parked; State Management runs then and says no more.
-    until theia-state --is PARKED >/dev/null 2>&1 || { [ "$(in_state current)" = nothing ] && theia-state --is RUNNING >/dev/null 2>&1; }; do
-        [ "$(date +%s)" -lt "$end" ] || return 1
-        if [ "$(date +%s)" -ge "$next" ]; then tell installing "waiting for the car to be parked"; next=$(($(date +%s) + TELL)); fi
+    while :; do
+        # In a car with nothing no program knows the vehicle, so none says that it is parked; State Management runs then and says no more.
+        if ! { theia-state --is PARKED >/dev/null 2>&1 || { [ "$(in_state current)" = nothing ] && theia-state --is RUNNING >/dev/null 2>&1; }; }; then
+            waits="the car to be parked" why=1
+        elif call_on; then waits="the call to end" why=2
+        else break; fi
+        [ "$(date +%s)" -lt "$end" ] || return "$why"
+        if [ "$(date +%s)" -ge "$next" ] || [ "$waits" != "${waited:-}" ]; then tell installing "waiting for $waits"; next=$(($(date +%s) + TELL)); fi
+        waited=$waits
         sleep 5
     done
     [ "$next" = 0 ] || tell installing          # it waits no more
@@ -1195,7 +1223,7 @@ change() {
     only=${1%% *}                               # nothing but this one is laid and started anew, forth and back
     fits
     PARKED=0                                    # a person waits for the answer: now or not at all
-    parked || no "only while the car is parked"
+    parked || { [ $? = 2 ] && no "not while a call is on"; no "only while the car is parked"; }
     ran=$now made=$name before=$(in_state former)       # names that nothing below has: `lay` calls the time `now`
     there=$(of_plugin "$AT/$ran" "$only")
     begin
@@ -1271,7 +1299,7 @@ ArtifactInstall | check)
     persons_part
     fits
     [ "$STATE" != check ] || exit 0
-    parked || no "not now: the car was not parked"
+    parked || { [ $? = 2 ] && no "not now: a call did not end"; no "not now: the car was not parked"; }
 
     image_keeps "$NEW" || no "refused: the image's own files could not be kept"
     begin

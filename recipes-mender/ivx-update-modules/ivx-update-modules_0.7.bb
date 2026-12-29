@@ -36,7 +36,8 @@ FILES:${PN} = "${datadir}/mender/modules/v3 ${datadir}/mender/inventory ${syscon
 # rpm2cpio | cpio reads a package's scope file, openssl signs its token; theia-state says whether the car is parked
 # mender-artifact checks and opens one plugin's artifact and the marketplace's listing; flock: one change at a time
 RDEPENDS:${PN} = "rpm mender-update mender-artifact util-linux-flock findutils cpio openssl-bin theia-services"
-# ivx-update/ask: the server by curl, its answers by jq, the token by busctl (systemd); the group of who may ask
+# ivx-update/ask: the server by curl, its answers by jq, the token by busctl (systemd); the group of who may ask. ivx-bundle: oFono's
+# calls by busctl and jq, each question within coreutils' timeout
 RDEPENDS:${PN} += "curl jq mender-auth coreutils ivx-service-users"
 # an image with nothing of the application gets it with its first bundle
 RRECOMMENDS:${PN} = "ivx-vehicle-domains"

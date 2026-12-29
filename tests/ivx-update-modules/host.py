@@ -94,6 +94,28 @@ s=$(cat /var/play/car)
 [ "$s" != later ] || { [ $(wc -l < /var/play/asked) -gt 2 ] && s=PARKED; }
 [ "$s" = "$2" ]
 """
+# oFono on the system bus, as busctl --json=short gives its answers. calls: how many questions more see a call on; no-ofono: it is not
+# there; bus-hangs: it does not answer; bus-garbles: what it says cannot be read; calls-garble: its calls are not a list; cut-call: the
+# power goes while it is asked.
+PLAYED["busctl"] = """#!/bin/sh
+P=/var/play
+echo "$*" >> $P/bus
+if [ -e $P/cut-call ]; then rm $P/cut-call; kill -9 -1; fi
+[ ! -e $P/no-ofono ] || { echo "Call failed: The name org.ofono was not provided by any .service files" >&2; exit 1; }
+[ ! -e $P/bus-hangs ] || exec /usr/bin/sleep 600
+[ ! -e $P/bus-garbles ] || { echo '{"type":"a(oa{sv})","data":[[["/phonesim",{}]]]' ; exit 0; }
+[ ! -e $P/calls-garble ] || case "$*" in *GetCalls) echo '{"type":"s","data":["busy"]}'; exit 0 ;; esac
+case "$*" in
+*" / org.ofono.Manager GetModems") echo '{"type":"a(oa{sv})","data":[[["/phonesim",{"Online":{"type":"b","data":true}}]]]}' ;;
+*" /phonesim org.ofono.VoiceCallManager GetCalls")
+    n=$(cat $P/calls 2>/dev/null || echo 0)
+    if [ "$n" -gt 0 ]; then
+        echo $((n - 1)) > $P/calls
+        echo '{"type":"a(oa{sv})","data":[[["/phonesim/voicecall01",{"State":{"type":"s","data":"active"}}]]]}'
+    else echo '{"type":"a(oa{sv})","data":[[]]}'; fi ;;
+*) echo "Unknown method or interface" >&2; exit 1 ;;
+esac
+"""
 PLAYED["systemd-tmpfiles"] = """#!/bin/sh
 [ "$1" = --create ] && shift || exit 1
 for f in "$@"; do while read -r kind folder more; do [ "$kind" != d ] || mkdir -p "$folder"; done < /usr/lib/tmpfiles.d/$f || exit 1; done
@@ -939,6 +961,87 @@ def parked_later(car):
     """it waits until the car is parked"""
     (car.at / "var/play/car").write_text("later\n")
     assert car.mender("2") and car.has() == all_of("2")
+
+
+def call_waited_for(car):
+    """parked, but a call is on: it waits, and lays when the call is over"""
+    at = heard(car)
+    (car.at / "var/play/calls").write_text("2\n")
+    assert car.mender("2") and car.has() == all_of("2"), car.said
+    said, waits = at.read_text().splitlines(), "installing|waiting for the call to end|"
+    assert said[:4] == ["installing|", waits, "installing|", "done|||"], said
+    assert (car.at / "var/play/calls").read_text() == "0\n", "it did not ask again"
+
+
+def call_not_over(car):
+    """a call that does not end within parked's limit: nothing is touched, and the reason is the call"""
+    (car.at / "var/play/calls").write_text("100\n")
+    assert not car.mender("2") and "not now: a call did not end" in car.said, car.said
+    untouched(car)
+
+
+def call_and_driving(car):
+    """one wait for both: first for the car to be parked, then for the call to end, each said when it begins"""
+    at = heard(car)
+    (car.at / "var/play/calls").write_text("1\n")
+    (car.at / "var/play/car").write_text("later\n")
+    (car.at / "var/play/asked").write_text("x\n")           # parked after 5 s: the call begins between two tellings of the interval
+    assert car.mender("2") and car.has() == all_of("2"), car.said
+    said = at.read_text().splitlines()
+    assert said[:5] == ["installing|", "installing|waiting for the car to be parked|", "installing|waiting for the call to end|", "installing|", "done|||"], said
+
+
+def call_market(car):
+    """on the marketplace's road a call refuses at once: nothing changed, no lock kept, the call not waited for"""
+    (car.at / "var/play/calls").write_text("100\n")
+    for what in ("plugin @chess1.1.0", "remove radio"):
+        clock = (car.at / "var/play/clock").read_text()
+        assert car.one(what)[::2] == (1, "not while a call is on"), car.said
+        assert (car.at / "var/play/clock").read_text() == clock, "it waited"
+    assert car.sh("flock -n /var/lib/ivx/bundles/.lock true").returncode == 0, "the lock is kept"
+    assert not (car.at / "var/lib/ivx/bundles/.new").exists() and not (car.at / "var/lib/ivx/bundles/.work").exists()
+    untouched(car)
+    (car.at / "var/play/calls").write_text("0\n")
+    assert car.one("plugin @chess1.1.0")[0] == 0, "after the call it goes in"
+
+
+def call_no_ofono(car):
+    """no oFono, a bus that hangs, an answer that cannot be read: no call is counted, that is said once, and the change goes in"""
+    for how, says in (("no-ofono", "the phones' service does not answer"), ("bus-hangs", "the phones' service does not answer"),
+                      ("bus-garbles", "the phones' service does not answer"), ("calls-garble", "a phone's calls cannot be read")):
+        (car.at / f"var/play/{how}").write_text("")
+        for what in ("plugin @chess1.1.0", "remove chess"):
+            car.said = ""
+            assert car.one(what)[0] == 0, (how, car.said)
+            assert car.said.count(says + ": no call is counted") == 1, (how, car.said)
+        (car.at / f"var/play/{how}").unlink()
+    (car.at / "var/play/no-ofono").write_text("")
+    assert car.mender("2") and car.has() == all_of("2"), car.said
+
+
+def call_not_on_the_way_back(car):
+    """neither an undo nor the start after a cut asks whether a call is on: what goes back goes back at once"""
+    assert car.mender("2", commit=False)
+    (car.at / "var/play/calls").write_text("100\n")
+    bus = car.at / "var/play/bus"
+    bus.unlink(missing_ok=True)
+    assert car.module("ArtifactRollback") == 0 and car.has() == all_of("1") and not bus.exists(), car.said
+    (car.at / "var/play/calls").write_text("0\n")
+    assert car.mender("2", cut="start") is None and car.state()[1]
+    (car.at / "var/play/calls").write_text("100\n")
+    bus.unlink(missing_ok=True)
+    code, then = car.starts()
+    assert code == 0 and then == all_of("1") and car.has() == all_of("1") and not bus.exists(), (code, then, car.said)
+
+
+def call_cut(car):
+    """the power goes while it waits for a call to end: nothing was begun, so the next start has nothing to finish"""
+    (car.at / "var/play/calls").write_text("100\n")
+    assert car.mender("2", cut="call") is None
+    assert not car.state()[1], "a mark was left"
+    code, then = car.starts()
+    assert code == 0 and then == all_of("1"), (code, then)
+    untouched(car)
 
 
 def alone(car):
@@ -2124,7 +2227,7 @@ def theia_cut(place):
 
 
 
-CASES = {f.__name__: f for f in (theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, set_package, system_part, person_kept, person_partial, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, set_package, system_part, person_kept, person_partial, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -2249,7 +2352,7 @@ CONTROLS = [
     ('[ "$(version_of "$AT/.new" "$plugin")" = "$version" ] ||', "true ||", "plugin_refused"),
     ('    fits\n    PARKED', '    some=$(parts "$NEW" "$AT/$now" "$NEW")\n    PARKED', "plugin_refused"),
     ("    PARKED=0 ", "    true ", "plugin_driving"),
-    ('parked || no "only', 'true || no "only', "plugin_driving"),
+    ('parked || { [ $? = 2 ] && no "not while a call is on"; no "only', 'true || { [ $? = 2 ] && no "not while a call is on"; no "only', "plugin_driving"),
     ('        back "$ran" "$made" || no "$1 $why, and the way', '        true || no "$1 $why, and the way', "plugin_bad"),
     ('[ "${before:--}" = - ] ||', "true ||", "plugin_bad"),
     ('if ! lay "$AT/$made" "$AT/$ran" "$AT/$made"; then', 'lay "$AT/$made" "$AT/$ran" "$AT/$made" || true; if false; then', "plugin_bad"),
@@ -2315,7 +2418,7 @@ CONTROLS = [
     ('[ -n "$(whose "$AT/$now" "$p")" ] || grep', "grep", "lacks"),
     ('mv "$ADDED/$p" "$ADDED/.off/$p"', ":", "persons"),
     ("&& put_back &&", "&&", "persons_cut"),
-    ('parked || no "not', 'parked || say "not', "not_parked"),
+    ('no "not now: the car was not parked"; }', 'say "not now: the car was not parked"; }', "not_parked"),
     ('|| p="$(basename "$d"),-of-no-package"', '|| p=""', "stray"),
     ('[ "$(field "$NEW" theia)" = "$has" ] ||', "true ||", "theia"),
     ('[ "${from#* }" = "$(digest "$AT/$now")" ]', "true", "partial_elsewhere"),
@@ -2378,6 +2481,16 @@ CONTROLS = [
     ('&& rm -f "$AT/mark" && sync', "&& sync", "does_not_run"),
     ('if [ "$(in_state current)" = "$name" ]; then\n        rm', "if false; then\n        rm", "cut_in_commit"),
     ('runs "$AT/$former" || no', 'runs "$AT/$former" || say', "back_fails"),
+    ('elif call_on; then waits', 'elif false; then waits', "call_waited_for"),
+    ('[ $? = 2 ] && no "not now: a call did not end"; ', "", "call_not_over"),
+    ('|| [ "$waits" != "${waited:-}" ]', "", "call_and_driving"),
+    ('parked || { [ $? = 2 ] && no "not while a call is on"; ', "parked || { ", "call_market"),
+    ("{ unheard \"the phones' service does not answer\"; return 1; }", "return 0", "call_no_ofono"),
+    ('ask_bus() { timeout "$((ASK + 1))" busctl', "ask_bus() { busctl", "call_no_ofono"),
+    ("        '' | *[!0-9]*) unheard \"a phone's calls cannot be read\" ;;\n", "", "call_no_ofono"),
+    ('    [ -e "$WORK/tmp/begun" ] || exit 0          # refused: nothing was changed\n', '    [ -e "$WORK/tmp/begun" ] || exit 0          # refused: nothing was changed\n    parked || no "not now"\n', "call_not_on_the_way_back"),
+    ('    [ -f "$AT/mark" ] || exit 0\n    read -r former name _ < "$AT/mark"\n    if [', '    [ -f "$AT/mark" ] || exit 0\n    parked || no "not now"\n    read -r former name _ < "$AT/mark"\n    if [', "call_not_on_the_way_back"),
+    ('    parked || { [ $? = 2 ] && no "not now: a call did not end"; ', '    begin\n    parked || { [ $? = 2 ] && no "not now: a call did not end"; ', "call_cut"),
 ]
 
 
