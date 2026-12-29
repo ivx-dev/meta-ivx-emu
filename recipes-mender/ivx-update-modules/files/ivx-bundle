@@ -45,6 +45,7 @@
 # A program that is no plugin sets nothing, unless the image gave it that; to a car with nothing the first bundle is what the image is
 # to others. What a program senses for others (VSS: it provides the value) only that one package gives, and only at that very path: a row of
 # the ledger, "provides PATH PACKAGE". A car without the key gives no new right.
+# A token is of a group that the car has already, or of the plugin's own. One program that is no plugin brings its group itself (HELPER).
 #
 # Six packages are the image's and may come with a bundle all the same (OF_IMAGE, a closed list): Theia's three, this module's own,
 # Tailscale, and the security zone's programs (ivx-zone). From the first bundle that has one on it is the bundle's, for good: a bundle
@@ -107,6 +108,7 @@ WAIT="${IVX_BUNDLE_WAIT_S:-300}"     # until all runs, from when all was started
 OFF=/var/lib/ivx/switched-off
 TREE=/usr/lib/theia/tree.d
 ASIDE=/usr/lib/theia/tree.off        # NAME/: the files of the plugin NAME that the supervisor is not to have
+HELPER="nina-car-daynight nina-daynight nina-daynight"      # PACKAGE LIST GROUP: her helper that says day or night; the package makes the group as it is laid
 AGAIN=3                              # a unit that systemd had to start again so often is broken: ours have no start limit, so none ever counts as failed
 STABLE="${IVX_BUNDLE_STABLE_S:-10}"  # and then stays
 APART="${IVX_BUNDLE_APART_S:-2}"         # between the new start of one group of Theia's tree and the next
@@ -340,6 +342,7 @@ not_given() {
             ivx-*)                              # a plugin's own, made with it (`users`), and no other's: a stand-in's is of its group in Theia's tree
                 its=$(files_in "$1" | sed -n "s,^$package /usr/lib/theia/tree[.]d/ivx-\([a-z0-9-]*\)[.]json\$,\1,p" | tr '\n' ' ')
                 case "$ids$its" in *" ${group#ivx-} "* | "${group#ivx-} "*) ;; *) echo "$name: the group $group is not its own" ;; esac ;;
+            "${HELPER##* }") [ "$package $name $group" = "$HELPER" ] || echo "$name: the group $group is not its own" ;;
             *) cut -d: -f1 "$GROUP" | grep -q -x -F -e "$group" || echo "$name: no group $group" ;;
         esac
         if [ "$(in_state current)" = nothing ] && [ -z "$(whose "$1" "$package")" ] && [ -s "$KEY" ]; then
@@ -443,6 +446,7 @@ tokens() {
         new=/etc/ivx/vehicle/.new
         (umask 077; : > $new && chmod 0600 $new && printf %s "$body.$signed" > $new) || exit 1
         if [ -n "$group" ]; then chgrp "$group" $new && chmod 0640 $new || exit 1; else chgrp 0 $new || exit 1; fi
+        [ "$(stat -c '%U:%G %a' $new)" = "root:${group:-root} $([ -n "$group" ] && echo 640 || echo 600)" ] || { say "the token of $name is not its group's alone" >&2; rm -f $new; exit 1; }
         mv $new "/etc/ivx/vehicle/$name.token" || exit 1
         rm -f /etc/ivx/vehicle/"$name".scope
     done || return 1
