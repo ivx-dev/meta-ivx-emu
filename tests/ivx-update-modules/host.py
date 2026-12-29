@@ -484,6 +484,7 @@ class Shop:
         self.bundle("libs", *one, "news1", "lib1", "lib2")
         self.bundle("asked", "ui2", "core2", "radio2", "news2", "asked")
         self.bundle("own", *one, "news1", "own", "ownunit")
+        self.bundle("chessless", *(p + "2" for p in ("ui", "core", "radio", "news")), gone=["ivx-plugin-chess"])
         self.bundle("ownless", *one, "news1", start="own", gone=["ivx-plugin-own", "ivx-own-unit"])
         self.bundle("system", *one, "news1", "sys", "sysset")
         self.bundle("othersystem", *one, "news1", "othersys")
@@ -1387,6 +1388,21 @@ def person_partial(car):
     assert car.one("remove radio")[0] == 0 and car.one("remove chess")[0] == 0 and car.mender("less") and car.mender("2") and car.one("mine")[1] == "removed radio 1.1.0\n", (car.one("mine"), car.state())
 
 
+def person_partial_lays(car):
+    """a partial one lays only what changed on a car with a person's own plugins too, forth, back and for the next one; a whole one lays all"""
+    assert car.one("plugin @radio")[0] == 0 and car.one("plugin @chess1.1.0")[0] == 0 and car.state()[0][0] == "b1+2"
+    before = laid(car)
+    assert car.mender("part") and car.state()[0] == ["bpart+1", "b1+2"] and changed(car, before) == {"news"}, (car.said, changed(car, before))
+    assert "1 of its 5 packages" in car.said, car.said
+    assert car.module("ArtifactRollback") == 0 and car.has() == all_of("1") | {"radio": "1.1.0", "chess": "1.1.0"} and changed(car, before) == {"news"}, changed(car, before)
+    car.module("Cleanup")
+    assert car.mender("part") and car.one("remove chess")[0] == 0 and car.state()[0][0] == "bpart+2", (car.said, car.state())
+    before = laid(car)
+    assert car.mender("part2") and car.has()["news"] == "1.2" and changed(car, before) == {"news"}, (car.said, changed(car, before))
+    before = laid(car)
+    assert car.mender("2") and changed(car, before) >= {"ivx-system-ui", "nina-car-core"}, (car.said, changed(car, before))
+
+
 def person_gone(car):
     """a bundle that lets a package go, by its name, goes in too when a person has a plugin of their own; one that forgets it does not"""
     assert car.mender("libs") and car.one("plugin @chess1.1.0")[0] == 0 and car.state()[0][0] == "blibs+1"
@@ -1395,6 +1411,14 @@ def person_gone(car):
     assert car.mender("nolib") and car.has() == {k: v for k, v in has.items() if k != "lib1"} and car.one("mine")[1] == "added chess 1.1.0\n", car.said
     assert car.module("ArtifactRollback") == 0 and car.has() == has, (car.said, car.has())
     assert car.mender("nolib") and car.one("remove chess")[0] == 0 and "lib1" not in car.has(), car.said
+
+
+def person_lets_go(car):
+    """a plugin that a bundle lets go by its name goes, though a person has a newer one or put it in themselves; what they did else stays"""
+    assert car.one("plugin @radio")[0] == 0 and car.one("plugin @chess1.1.0")[0] == 0
+    assert car.mender("partless") and "radio" not in car.has() and "radio goes: this software lets it go" in car.said, car.said
+    assert car.has().get("chess") == "1.1.0" and car.one("mine")[1] == "added chess 1.1.0\n", car.one("mine")
+    assert car.mender("chessless") and car.has() == all_of("2") and "chess goes: this software lets it go" in car.said and car.one("mine")[1] == "", (car.said, car.has())
 
 
 def person_partial_elsewhere(car):
@@ -1414,12 +1438,15 @@ def person_partial_out(car):
 
 
 def person_newer(car):
-    """the newer one of the person's and the bundle's: with the bundle's the plugin is the bundle's again"""
+    """the newer one of the person's and the bundle's: with the bundle's the plugin is the bundle's again, and goes with it; the person's stays when a bundle comes without it, if the car has its signed file"""
     assert car.one("plugin @chess1.1.0")[0] == 0
     assert car.mender("chess1.2.0") and car.has().get("chess") == "1.2.0" and car.one("mine")[1] == "" and car.state()[0][0] == "bchess1.2.0", (car.one("mine"), car.state())
     assert car.mender("libs") and "chess" not in car.has(), "the bundle's own went with it"
     assert car.one("plugin @chess1.2.0")[0] == 0 and car.mender("chess1.1.0") and car.has().get("chess") == "1.2.0" and car.one("mine")[1] == "changed chess 1.2.0\n", car.one("mine")
-    assert car.mender("libs") and "chess" not in car.has() and car.one("mine")[1] == "" and "chess goes: the new bundle has it no more" in car.said, car.said
+    assert car.mender("libs") and car.has().get("chess") == "1.2.0" and car.one("mine")[1] == "added chess 1.2.0\n", (car.said, car.one("mine"))
+    assert car.mender("chess1.1.0") and car.has().get("chess") == "1.2.0" and car.one("mine")[1] == "changed chess 1.2.0\n", "and a bundle that has it again, older"
+    (car.at / "var/lib/ivx/bundles/.signed/ivx-plugin-chess-1.2.0.mender").unlink()
+    assert car.mender("libs") and "chess" not in car.has() and car.one("mine")[1] == "" and "chess 1.2.0 is not kept: this car has no signed file of it" in car.said, car.said
 
 
 def heard(car):
@@ -2511,7 +2538,7 @@ def theia_cut(place):
 
 
 
-CASES = {f.__name__: f for f in (log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, switched_off, switch_refused, switched_off_update, switched_off_back, switched_off_log, switched_off_start, switched_off_person, switched_off_unit, switched_off_no_door, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, helper, helper_token, set_package, system_part, person_kept, person_partial, person_gone, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, switched_off, switch_refused, switched_off_update, switched_off_back, switched_off_log, switched_off_start, switched_off_person, switched_off_unit, switched_off_no_door, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, helper, helper_token, set_package, system_part, person_kept, person_partial, person_partial_lays, person_gone, person_lets_go, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -2591,7 +2618,9 @@ CONTROLS = [
     ('*" $one "*) echo', '*) echo', "person_does_not_run"),
     ('|| note "$name goes back', '|| say "$name goes back', "person_does_not_run"),
     ("    persons_part\n", "", "person_kept"),
-    ("'^(theia|qt|gone) '", "'^(theia|qt) '", "person_gone"),
+    ("'^(theia|qt|from|gone) '", "'^(theia|qt|from) '", "person_gone"),
+    ("'^(theia|qt|from|gone) '", "'^(theia|qt|gone) '", "person_partial_lays"),
+    ('! grep -q -x -F -e "gone ivx-plugin-$plugin" "$NEW/bundle" ||', "true ||", "person_lets_go"),
     ('"$AT/.new"; bases\'', '"$AT/.new"\'', "plugin_driving"),
     ('grep -q "^base [^ ]* $(basename "$d")\\$"', "false", "person_partial"),
     ('&& [ "${from#* }" = "${base#* }" ]', "&& false", "person_partial"),
@@ -2606,7 +2635,7 @@ CONTROLS = [
     ('[ "${is%+*}" = "$name" ]', '[ "$is" = "$name" ]', "person_kept"),
     ('|| newer "$version" "${is:-0}" || continue', "|| continue", "person_newer"),
     ('|| newer "$version" "${is:-0}" || continue', "|| true", "person_newer"),
-    ('[ -n "$there" ] || [ "$did" = added ] ||', "true ||", "person_newer"),
+    ('            [ -z "$there" ] || newer "$version" "${is:-0}"', '            [ -n "$there" ] || [ "$did" = added ] || continue\n            [ -z "$there" ] || newer "$version" "${is:-0}"', "person_newer"),
     ("grep -q -E '^removable: *false' || { note \"$plugin comes", "grep -q x || { note \"$plugin comes", "person_not_kept"),
     ('        exchange_back "$with"\n', "", "person_not_kept"),
     ("$1 == \"package\" && $NF == f { found = 1 }", "", "person_clash"),

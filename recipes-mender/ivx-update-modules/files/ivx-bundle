@@ -6,7 +6,7 @@
 #   name nina-car-2026.12.25
 #   theia 0.3.3                                     the runtime it was built for
 #   from nina-car-2026.12.21 DIGEST                 partial: only for a car that has this bundle, with or without what a person changed
-#   gone PACKAGE                                    no plugin, and left out on purpose
+#   gone PACKAGE                                    left out on purpose: no plugin, or one that leaves this car though a person put it in
 #   package NAME VERSION-RELEASE SHA256 FILE
 #   config NAME VERSION-RELEASE SHA256 FILE         at most one: ivx-config-TARGET, what is set for this kind of board
 #
@@ -1263,7 +1263,7 @@ newer() { awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, "."); f
 
 # What a person did to the plugins of $now is done to $NEW too, and then $name says so. Taken out stays out, but for what belongs to the
 # car. Put in, or a newer one than the bundle has, is laid again of the signed file that the car kept, which is looked at as on its first
-# day: keys may have changed. What does not go with the new bundle is left, and said: it is never a reason to refuse the bundle.
+# day: keys may have changed; also when the new bundle has that plugin no more. What does not go with the new bundle is left, and said: it is never a reason to refuse the bundle.
 persons_part() {
     [ -f "$AT/$now/bundle" ] && own=$(field "$AT/$now" own) && [ -n "$own" ] || return 0
     of="$name $(digest "$NEW")"
@@ -1278,8 +1278,11 @@ persons_part() {
             ! yaml_of "$NEW" "$plugin" | grep -q -E '^removable: *false' || { note "$plugin comes back: it belongs to the car"; continue; }
             ;;
         *)
-            [ -n "$there" ] || [ "$did" = added ] || { note "$plugin goes: the new bundle has it no more"; continue; }
+            # One that the new bundle has no more stays as the person's own, if they exchanged it: of that one the car has the signed file.
+            # But `gone` is said of what has to leave every car, a person's own too.
+            [ -n "$there" ] || ! grep -q -x -F -e "gone ivx-plugin-$plugin" "$NEW/bundle" || { note "$plugin goes: this software lets it go"; continue; }
             [ -z "$there" ] || newer "$version" "${is:-0}" || continue
+            [ -f "$AT/.signed/ivx-plugin-$plugin-$version.mender" ] || { note "$plugin $version is not kept: this car has no signed file of it"; continue; }
             with="$AT/.check/files"
             rm -rf "$AT/.check" && mkdir -p "$AT/.check/tmp"
             why=$( (trying=1; WORK="$AT/.check"; a_plugin "$AT/.signed/ivx-plugin-$plugin-$version.mender") 2>&1) || { note "$plugin $version is not kept: ${why#*refused: }"; continue; }
@@ -1297,7 +1300,8 @@ EOF
     if [ -s "$AT/.own" ]; then
         k=0; [ "${now%+*}" != "$name" ] || k=${now##*+}
         name="$name+$((k + 1))"
-        { echo "name $name"; grep -E '^(theia|qt|gone) ' "$NEW/bundle"; echo "base $of"; cat "$AT/.own"; grep -E '^(package|config) ' "$NEW/bundle"; } > "$AT/.own.new" && mv "$AT/.own.new" "$NEW/bundle"
+        # `from` stays in it: a partial one lays only what changed here too (`parts`), and so does the way back from it.
+        { echo "name $name"; grep -E '^(theia|qt|from|gone) ' "$NEW/bundle"; echo "base $of"; cat "$AT/.own"; grep -E '^(package|config) ' "$NEW/bundle"; } > "$AT/.own.new" && mv "$AT/.own.new" "$NEW/bundle"
     fi
     rm -rf "$AT/.own" "$AT/.out" "$AT/.check"
 }
