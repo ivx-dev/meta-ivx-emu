@@ -8,3 +8,15 @@ pkg_postinst:ivx-navigation-system() {
         systemctl start data-maps.mount || true
     fi
 }
+
+# Which server this machine loads its maps from (the plugin's README.md, "Maps by region"). Said by the machine's configuration: without
+# it there is no file, and the panel says that this car has no server for maps.
+IVX_MAPS_SERVER ??= ""
+do_install:append() {
+    if [ -n "${IVX_MAPS_SERVER}" ]; then
+        install -d ${D}${sysconfdir}/ivx
+        printf '{"server": "%s"}\n' '${IVX_MAPS_SERVER}' > ${D}${sysconfdir}/ivx/maps.json
+        chmod 0644 ${D}${sysconfdir}/ivx/maps.json
+    fi
+}
+FILES:ivx-navigation-system += "${sysconfdir}/ivx/maps.json"

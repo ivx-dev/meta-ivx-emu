@@ -33,6 +33,8 @@ IVX_LOG_FILES = "1"
 IVX_LOG_LIMIT = ";max=1M;keep=4"
 # Nina's line for a tool's call says its values here, but places and secrets. Never a car's.
 NINA_LOG_VALUES = "1"
+# The maps, from the same server on the host as the marketplace of the test guests: 10.0.2.2 is the host as QEMU's guest sees it.
+IVX_MAPS_SERVER = "http://10.0.2.2:8772"
 # The emulator's Databroker, for day and night (nina-car-core). Its token is made with the image, or with the bundle.
 IVX_VEHICLE_BROKER = "127.0.0.1:55555"
 require conf/ivx-emu-mender.inc
