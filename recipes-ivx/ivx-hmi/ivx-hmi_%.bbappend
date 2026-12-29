@@ -1,19 +1,11 @@
-# The emulator has no vehicle: a stand-in answers in its place (ivx-hmi vehicle/README.md) and says that it is one. The
-# weather is MET Norway's, for the place in vehicle-standin; the weather's own stand-in is there for a trial without it
-# (plugins/weather/README.md: IVX_WEATHER_FROM in /usr/lib/theia/tree.d/ivx-weather.json).
+# The emulator has no vehicle: a stand-in answers in its place (ivx-hmi vehicle/README.md) and says that it is one.
 # In this layer only, so that no car's image has them.
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 # The seats and the cabin's air are the emulator's Databroker's (ivx-flexgw-sim publishes them); the stand-in reads the seats with a token
 # of its own, made with the image. The climate is its own plugin (ivx-plugin-hvac), which brings its rights itself.
 SRC_URI += "file://vehicle-standin file://ivx-vehicle-standin.scope file://ivx-dials-standin.service file://70-ivx-fingers.rules file://heard-from-standin.conf file://page.yaml file://pages-address.conf file://projection.conf file://tree.d"
 DEPENDS += "grpc grpc-native protobuf protobuf-native"
-EXTRA_OECMAKE += "-DIVX_VEHICLE_STANDIN=ON -DIVX_VEHICLE_BROKER=ON -DIVX_WEATHER_STANDIN=ON -DIVX_DIALS_STANDIN=ON"
-# Whom MET Norway can reach about this image's questions: without it the weather asks nobody, and CMake only warns.
-EXTRA_OECMAKE += "-DIVX_WEATHER_CONTACT=https://github.com/ivx-dev/ivx-hmi"
-do_install[postfuncs] += "ivx_weather_contact"
-ivx_weather_contact() {
-    grep -q '"IVX_WEATHER_CONTACT": "https://' ${D}${nonarch_libdir}/theia/tree.d/ivx-weather.json || bbfatal "the weather has no contact: it would ask nobody"
-}
+EXTRA_OECMAKE += "-DIVX_VEHICLE_STANDIN=ON -DIVX_VEHICLE_BROKER=ON -DIVX_DIALS_STANDIN=ON"
 # The left pane under its rules, and Nina's word for the screen. In the emulator first; this line undoes them
 # (and ivx-plugin-screen in theia-rig).
 PACKAGECONFIG:append = " pane screen"
@@ -27,13 +19,11 @@ FILES:ivx-system-ui += "${sysconfdir}/ivx/services.d/page.yaml ${systemd_system_
 do_configure:append() {
     grep -q '^Qt6WebEngineQuick_DIR:PATH=/' ${B}/CMakeCache.txt || bbfatal "Qt WebEngine was not found: no plugin's page would be shown"
 }
-PACKAGES =+ "ivx-vehicle-standin ivx-weather-standin ivx-dials-standin"
+PACKAGES =+ "ivx-vehicle-standin ivx-dials-standin"
 SYSTEMD_PACKAGES += "ivx-dials-standin"
 SUMMARY:ivx-vehicle-standin = "The Vehicle Observer's stand-in, for the emulator"
 FILES:ivx-vehicle-standin = "${libexecdir}/ivx/vehicle-standin ${sysconfdir}/ivx/vehicle-standin ${sysconfdir}/ivx/vehicle/ivx-vehicle-standin.scope ${nonarch_libdir}/theia/tree.d/ivx-vehicle-standin.json"
 CONFFILES:ivx-vehicle-standin = "${sysconfdir}/ivx/vehicle-standin"
-SUMMARY:ivx-weather-standin = "The weather service's stand-in, for the emulator"
-FILES:ivx-weather-standin = "${libexecdir}/ivx/weather-standin ${nonarch_libdir}/theia/tree.d/ivx-weather-standin.json"
 SUMMARY:ivx-dials-standin = "Six keys in place of the car's two dials, for the emulator"
 FILES:ivx-dials-standin = "${libexecdir}/ivx/dials-standin ${systemd_system_unitdir}/ivx-dials-standin.service \
                            ${nonarch_libdir}/udev/rules.d/70-ivx-fingers.rules"
