@@ -8,7 +8,7 @@ The device's identity is not in the image: its key is made in the security zone 
 (ivx-zone), a station lays its certificate there, and com's entry in the executor tree \
 points com at them (com-zone-env.py)."
 LICENSE = "Apache-2.0"
-PR = "r4"
+PR = "r5"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
 
 THEIA_DIST ??= "${TOPDIR}/../theia-dist"
@@ -18,6 +18,9 @@ SRC_URI = "file://theia-supervisor.service \
            file://tipc.conf \
            file://ivx-log.conf \
            file://audiod-log.conf \
+           file://google-log-kept.conf \
+           file://own-log-kept.conf \
+           file://var-volatile-log-private.mount \
            file://${THEIA_DIST}/ota;subdir=dist \
            file://${THEIA_DIST}/manifest;subdir=dist"
 S = "${UNPACKDIR}"
@@ -70,6 +73,13 @@ do_install() {
         # ivx-audiod is systemd's, not the supervisor's: its log's place is said beside its unit.
         install -D -m 0644 ${S}/audiod-log.conf ${D}${systemd_system_unitdir}/ivx-audiod.service.d/audiod-log.conf
         sed -i 's/@LIMIT@/${IVX_LOG_LIMIT}/' ${D}${systemd_system_unitdir}/ivx-audiod.service.d/audiod-log.conf
+        # So are these three. Their packages say a folder in /var/log, which is memory: here it is on the data partition.
+        for one in ivx-phone ivx-android-auto; do
+            install -D -m 0644 ${S}/own-log-kept.conf ${D}${systemd_system_unitdir}/$one.service.d/log-kept.conf
+            sed -i -e "s/@NAME@/$one/g" -e 's/@LIMIT@/${IVX_LOG_LIMIT}/' ${D}${systemd_system_unitdir}/$one.service.d/log-kept.conf
+        done
+        install -D -m 0644 ${S}/google-log-kept.conf ${D}${systemd_system_unitdir}/ivx-google.service.d/log-kept.conf
+        install -m 0644 ${S}/var-volatile-log-private.mount ${D}${systemd_system_unitdir}/
     fi
     # What Theia's supervisor starts of IVX is a file for each group beside Theia's tree, which an update of Theia leaves
     # alone (Theia 0.3.3 or later). Every package brings its own: a plugin (ivx-hmi 3e45ff3 or later, plugins/tree.cmake), a stand-in.

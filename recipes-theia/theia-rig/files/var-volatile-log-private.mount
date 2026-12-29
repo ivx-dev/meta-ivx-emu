@@ -1,0 +1,16 @@
+# Where systemd puts the log folder of a service with DynamicUser (Google's plugin): on the data partition, as the other logs. /var/log is a
+# link to /var/volatile/log, and a mount names the real path. Nothing requires it: without it that log is in memory, and its service runs.
+[Unit]
+Description=IVX: the logs of services without a fixed user, on the data partition
+DefaultDependencies=no
+RequiresMountsFor=/data
+After=systemd-tmpfiles-setup.service
+Conflicts=umount.target
+Before=umount.target
+
+[Mount]
+What=/data/ivx-log/private
+Where=/var/volatile/log/private
+Type=none
+Options=bind
+DirectoryMode=0700
