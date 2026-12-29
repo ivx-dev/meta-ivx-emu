@@ -375,8 +375,10 @@ no_user() {
         elif [ ${#one} -gt 27 ]; then echo "ivx-$one is too long a name"; fi
     done
 }
+# Nor has a person who can stand in for Nina (persona-NAME) a process: files alone, that Nina reads, and so no user.
+a_person() { case "$1" in persona-*) ;; *) false ;; esac; }
 # A stand-in is no plugin and has a group in Theia's tree too, ivx-NAME, and so a user.
-plugins_in() { { for p in $(names "$1"); do of_system "$p" || plugins_of "$1" "$p"; done; files_in "$1" | sed -n 's,^[^ ]* /usr/lib/theia/tree[.]d/ivx-\([a-z0-9-]*\)[.]json$,\1,p'; } | sort -u; }
+plugins_in() { { for p in $(names "$1"); do of_system "$p" || plugins_of "$1" "$p"; done; files_in "$1" | sed -n 's,^[^ ]* /usr/lib/theia/tree[.]d/ivx-\([a-z0-9-]*\)[.]json$,\1,p'; } | grep -v '^persona-' | sort -u; }
 users() {
     wrong=$(no_user $(plugins_in "$1"))
     [ -z "$wrong" ] || { say "no user for a plugin: $wrong" >&2; return 1; }
@@ -1042,13 +1044,15 @@ of_plugin() { for p in $(names "$1"); do of_system "$p" || [ "$(whose "$1" "$p")
 # plugin $2 in the folder $1 is taken only: files in its own places, plain ones of root's, that no other package of the car has; no script; no
 # word about other packages; its two own folders to be made; one group for the supervisor, with its own programs. What a plugin needs
 # beyond that (a right on the vehicle, a unit, a mount) is a package ivx-NAME-system, which only the car's bundle brings.
+# Of a person it is less: files in its folder alone, none that can be run, 8 MiB at most, and a manifest that says that it is one.
 FOLDERS='(/run/ivx-plugins|/var/lib/ivx-plugin-state)'
 own_only() {
     places="($PLUGINS|/usr/libexec/ivx)/$2(/[A-Za-z0-9._+-]+)*"
     files="/usr/lib/theia/tree[.]d/ivx-$2[.]json|/usr/lib/tmpfiles[.]d/ivx-plugin-$2[.]conf"
     above="/usr(/lib(/theia(/tree[.]d)?|/tmpfiles[.]d)?|/libexec(/ivx)?|/share(/ivx(/plugins)?)?)?"
+    ! a_person "$2" || { places="$PLUGINS/$2(/[A-Za-z0-9._+-]+)*"; files='-'; above="/usr(/share(/ivx(/plugins)?)?)?"; }
     its=$(sed -n 's/^package \([^ ]*\) .*/\1/p' "$1/bundle")
-    wrong=$(no_user "$2")
+    wrong=$(a_person "$2" || no_user "$2")
     [ -z "$wrong" ] || no "refused: the plugin $2 cannot have its user: $wrong"
     wrong=$(printf '%s\n' "$its" | grep -v -x -F -e "ivx-plugin-$2" | sed 's/^/the package /'
     for f in "$1"/*.rpm; do
@@ -1072,6 +1076,7 @@ own_only() {
             case "$perms" in d*) ;; *) [ ! -e "$path" ] || rpm -qf --qf '%{NAME}\n' "$path" 2>/dev/null | grep -v ' ' | grep -v -x -F -e "$its" | sed "s,^,$path of ," ;; esac
         done
         for path in "/usr/lib/tmpfiles.d/ivx-plugin-$2.conf" "/usr/lib/theia/tree.d/ivx-$2.json"; do
+            ! a_person "$2" || continue
             sum=$(rpm -qp --qf '[%{FILENAMES} %{FILEDIGESTS}\n]' "$f" 2>/dev/null | sed -n "s,^$path ,,p")
             [ -n "$sum" ] || continue
             rpm2cpio "$f" | cpio -i --quiet --to-stdout ".$path" > "$WORK/tmp/its" 2>/dev/null
@@ -1085,8 +1090,19 @@ own_only() {
                         echo "its group: the address family netlink, which its manifest does not say" ;;
             esac
         done
+        ! a_person "$2" || a_persons "$f" "$2"
     done)
     [ -z "$wrong" ] || no "refused: the plugin $2 has what a plugin of the marketplace may not have: $(printf '%s\n' "$wrong" | head -5 | paste -sd';' -)"
+}
+
+# What the package $1 of the person $2 has more than files for Nina to read. That it is fit to stand in she says herself, and IVI Core of the
+# manifest, however it is written: here it is what a mistake would bring.
+a_persons() {
+    rpm -qp --qf '[%{FILEMODES:perms} %{FILENAMES}\n]' "$1" 2>/dev/null | sed -n 's/^-[rw-]*x[^ ]* \(.*\)/\1, which can be run/p'
+    [ "$(rpm -qp --qf '[%{FILESIZES}\n]' "$1" 2>/dev/null | awk '{ n += $1 } END { print n + 0 }')" -le $((8 << 20)) ] || echo "more than 8 MiB"
+    rpm2cpio "$1" | cpio -i --quiet --to-stdout ".$PLUGINS/$2/plugin.yaml" > "$WORK/tmp/its" 2>/dev/null
+    grep -q -x -E 'kind: *persona *(#.*)?' "$WORK/tmp/its" || echo "a manifest that is no person's"
+    sed -n 's/^\(module\|view\|system\|process\|hosts\|settings\|skill\|served_by\|brings\) *:.*/\1 in its manifest/p' "$WORK/tmp/its"
 }
 
 # What the supervisor is told on stdin (JSON) and may not be by the plugin $1: another group's name, a program that is not the plugin's, a

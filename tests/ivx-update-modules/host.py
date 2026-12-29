@@ -271,7 +271,7 @@ def order(plugin, **more):
     return json.dumps({"name": "ivx-" + plugin, "version": "0.1.0", "strategy": "one_for_one", "max_restarts": 3, "max_seconds": 5, "on_limit": "stop_group", "children": [child | change]} | more, indent=2)
 
 
-def shown(out, name, version, how="good", *more, says=None, shell="1", tree=None, head="", scripts="", mode={}, link=None, twin=None, also="", package=None):
+def shown(out, name, version, how="good", *more, says=None, shell="1", tree=None, head="", scripts="", mode={}, link=None, twin=None, also="", package=None, alone=None):
     """A plugin as the marketplace has it, of root's and in its own places. more: (file, its text). The arguments after it make wrong ones."""
     package = package or f"ivx-plugin-{name}"
     root, own = out / f"src-{package}-{version}", f"/usr/libexec/ivx/{name}"
@@ -281,6 +281,8 @@ def shown(out, name, version, how="good", *more, says=None, shell="1", tree=None
         del files[f"/usr/share/ivx/plugins/{name}/plugin.yaml"]
     if tree is False:                               # its process is a unit's, which a bundle brings
         del files[f"/usr/lib/theia/tree.d/ivx-{name}.json"]
+    if alone:                                       # these files and no other
+        files = {**alone, **dict(more)}
     if package.endswith("-set"):
         files = {f"/etc/ivx/vehicle/{name}-set.scope": f"group:ivx-{name}"}
     for f, text in files.items():
@@ -294,7 +296,7 @@ def shown(out, name, version, how="good", *more, says=None, shell="1", tree=None
     # its own folders are its package's, as the recipes have it: they go with it
     mine = sorted({str(d) for f in files for d in pathlib.PurePath(f).parents if str(d).startswith((own, f"/usr/share/ivx/plugins/{name}", "/usr/lib/theia/tree.d"))})
     spec = out / f"{package}-{version}.spec"
-    spec.write_text(f"Name: {package}\nVersion: {version}\nRelease: r0\nSummary: x\nLicense: x\nBuildArch: noarch\nRequires: ivx-system-ui = {shell}\n{head}\n%description\nx\n"
+    spec.write_text(f"Name: {package}\nVersion: {version}\nRelease: r0\nSummary: x\nLicense: x\nBuildArch: noarch\n{'' if alone else f'Requires: ivx-system-ui = {shell}'}\n{head}\n%description\nx\n"
                     f"%install\nmkdir -p %{{buildroot}}\ncp -a {root}/. %{{buildroot}}/\n{scripts}\n%files\n%defattr(0644,root,root,0755)\n"
                     + "".join(f"%dir {d}\n" for d in mine) + "".join(f"{mode.get(f, '')} {f}\n" for f in [*files, *([link[0]] if link else []), *([twin[1]] if twin and twin[1] not in files else [])]) + also + "\n")
     r = subprocess.run([*RPMBUILD, "--define", f"_topdir {out}/b-{package}-{version}", "--define", f"_rpmdir {out}/rpms", str(spec)], capture_output=True, text=True)
@@ -338,6 +340,27 @@ def not_only_its_own():
         "asroot": (tree(child={"user": "root"}), "its group: the user"), "astheia": (tree(child={"user": "theia"}), "its group: the user"), "asother": (tree(child={"user": "ivx-radio"}), "its group: the user"), "asnobody": ({"tree": order("extra").replace('"user": "ivx-extra",', "")}, "its group: a program without its user"), "preload": (tree(child={"env": {"LD_PRELOAD": "/x"}}), "its group: LD_PRELOAD"), "supervisor": (tree(child={"type": "supervisor"}), "its group: the type"),
         "groupname": (tree(name="ivx-radio"), "its group: the name"), "escaped": ({"tree": order("extra").replace("start_cmd", "start\\u005fcmd")}, "its group: a \\"),
         "noprogram": ({"tree": '{"name": "ivx-extra", "children": []}'}, "no name or no program"), "package": ({"package": "extra"}, "the package extra"), "system": ({"package": "ivx-extra-system"}, "the package ivx-extra-system"), "set": ({"package": "ivx-plugin-extra-set"}, "the package ivx-plugin-extra-set")}
+
+
+ADA = "/usr/share/ivx/plugins/persona-ada"
+
+
+def ada(version, manifest="kind: persona      # she stands in"):
+    """The files of somebody who stands in for Nina."""
+    return {ADA + "/plugin.yaml": f"name: persona-ada\nversion: {version}\n{manifest}\nprovides: {{persona: ada}}", ADA + "/persona.md": "Calm.", ADA + "/face/neutral.webp": "x"}
+
+
+def not_a_persons():
+    """What the package of a person "ada" may not have: {case: (the arguments of `shown`, what is said of it)}"""
+    f = lambda path, text="x": ({"more": [(path, text)]}, path)  # noqa: E731
+    says = lambda word: ({"alone": ada("1.1.0", "kind: persona\n" + word)}, word.split(":")[0] + " in its manifest")  # noqa: E731
+    return {
+        "program": f("/usr/libexec/ivx/persona-ada/ada"), "tree": f("/usr/lib/theia/tree.d/ivx-persona-ada.json", order("persona-ada")), "folders": f("/usr/lib/tmpfiles.d/ivx-plugin-persona-ada.conf", "# x"),
+        "other": f("/usr/share/ivx/plugins/persona-bob/persona.md"), "image": f("/usr/share/nina/personas/ada/persona.md"), "scope": f("/etc/ivx/vehicle/persona-ada.scope"),
+        "runs": ({"mode": {ADA + "/persona.md": "%attr(0755,root,root)"}}, "persona.md, which can be run"), "link": ({"link": (ADA + "/more", "/etc/shadow")}, ADA + "/more (lrwx"),
+        "script": ({"scripts": "%post\ntrue"}, "a script"), "big": ({"more": [(ADA + "/face/smile.webp", "x" * (8 << 20))]}, "more than 8 MiB"),
+        "kind": ({"alone": ada("1.1.0", "category: persons")}, "a manifest that is no person's"),
+        **{k: says(k + ": x") for k in ("view", "system", "module", "process", "hosts", "settings", "skill", "served_by", "brings")}}
 
 
 class Shop:
@@ -533,6 +556,13 @@ class Shop:
             (o / "extra" / k / "rpms/noarch").mkdir(parents=True)
             self.artifact("extra-" + k, "extra", "1.1.0", shown(o / "extra" / k, "extra", "1.1.0", "good", head="Requires: ivx-plugin-key(system.address_families)" if k == "netlinkkey" else "",
                           tree=order("extra", child={"address_families": ["unix", "netlink"] if k == "netlinkkey" else ["unix"], "logger": "file:/var/log/ivx/ivx-extra/ivx-extra.log;max=" + log})))
+        for v in ("1.0.0", "1.1.0"):
+            self.artifact("ada" + v, "persona-ada", v, shown(o / "one", "persona-ada", v, alone=ada(v)))
+        self.artifact("persona-" + "a" * 28, "persona-" + "a" * 28, "1.0.0", shown(o / "one", "persona-" + "a" * 28, "1.0.0", alone={f"/usr/share/ivx/plugins/persona-{'a' * 28}/plugin.yaml": f"name: persona-{'a' * 28}\nversion: 1.0.0\nkind: persona"}))
+        self.nobodys = not_a_persons()
+        for case, (k, _) in self.nobodys.items():
+            (o / "ada" / case / "rpms/noarch").mkdir(parents=True)
+            self.artifact("ada-" + case, "persona-ada", "1.1.0", shown(o / "ada" / case, "persona-ada", "1.1.0", "good", *k.get("more", ()), **{"alone": ada("1.1.0"), **{x: y for x, y in k.items() if x != "more"}}))
         self.artifact("liar", "chess", "1.1.0", shown(o / "liar", "chess", "1.1.0", says="9.0.0"))
         self.artifact("notits", "chess", "1.1.0", shown(o / "beside", "chess", "1.1.0", says=False))
         self.artifact("cars", "core", "1.1.0", self.rpm["core2"])
@@ -685,7 +715,7 @@ class Car:
             name, version = line.split()
             assert name not in out, f"{name} is there twice"
             out[name] = version
-        programs = {n for n in out if not n.startswith("ivx-config-")}       # a configuration has no program
+        programs = {n for n in out if not n.startswith(("ivx-config-", "ivx-plugin-persona-"))}       # a configuration has no program, nor has a person
         for name in programs:
             short = name.removeprefix("ivx-plugin-")
             f = self.at / "libexec/ivx" / name
@@ -1902,6 +1932,22 @@ def plugin_own_only(car):
     assert car.one("plugin @extra-taken")[0] == 0 and car.has() == all_of("1") | {"extra": "1.1.0"}, car.said
 
 
+def plugin_persona(car):
+    """somebody who stands in for Nina: files alone, laid, exchanged and taken out as any plugin, and nobody is made for her; what is more than files is refused by its name"""
+    who, first = (car.at / "passwd").read_text(), car.has()
+    for v in ("1.0.0", "1.1.0"):
+        assert car.one("plugin @ada" + v)[0] == 0 and car.has() == first | {"persona-ada": v}, car.said
+    assert (car.at / "share-ivx/plugins/persona-ada/persona.md").is_file()
+    assert "persona-ada" not in (car.at / "passwd").read_text() and not (car.at / "var/lib/ivx-plugin-state/persona-ada").exists(), car.said
+    assert car.mender("2") and car.has() == all_of("2") | {"persona-ada": "1.1.0"} and "persona-ada" not in (car.at / "passwd").read_text(), car.said
+    assert car.one("remove persona-ada")[0] == 0 and car.has() == all_of("2") and not (car.at / "share-ivx/plugins/persona-ada").exists(), car.said
+    assert car.one("plugin @persona-" + "a" * 28)[0] == 0 and car.one("remove persona-" + "a" * 28)[0] == 0, "a name too long for a user, which she has not: " + car.said
+    assert who.count("persona") == 0
+    for case, (_, why) in car.shop.nobodys.items():
+        code, _, said = car.one("plugin @ada-" + case)
+        assert code == 1 and "may not have" in said and why in said and car.has() == all_of("2"), (case, why, code, said)
+
+
 def plugin_bad(car):
     """one that does not run, and one that rpm cannot lay: the car is as it was, its older way back too"""
     assert car.mender("2")
@@ -2257,7 +2303,7 @@ def theia_cut(place):
 
 
 
-CASES = {f.__name__: f for f in (log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, set_package, system_part, person_kept, person_partial, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, set_package, system_part, person_kept, person_partial, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -2368,6 +2414,14 @@ CONTROLS = [
     ("else if (NR && as != ran)", "else if (0)", "plugin_own_only"),
     ('|| index($(i + 2), "..")', "", "plugin_own_only"),
     ('if (NR && (!named || !ran))', "if (0)", "plugin_own_only"),
+    ("| grep -v '^persona-' | sort -u; }", "| sort -u; }", "plugin_persona"),
+    ('wrong=$(a_person "$2" || no_user "$2")', 'wrong=$(no_user "$2")', "plugin_persona"),
+    ('! a_person "$2" || { places=', "true || { places=", "plugin_persona"),
+    ('! a_person "$2" || a_persons "$f" "$2"', "true", "plugin_persona"),
+    ("\\1, which can be run/p", "/;d", "plugin_persona"),
+    ('-le $((8 << 20)) ] ||', "-ge 0 ] ||", "plugin_persona"),
+    ("grep -q -x -E 'kind: *persona *(#.*)?'", "true", "plugin_persona"),
+    ("\\1 in its manifest/p", "/;d", "plugin_persona"),
     ('[ -n "$ours" ] ||', "true ||", "plugin_refused"),
     ('[ -n "$ours" ] ||', "true ||", "listing_refused"),
     ("for one in release.pem spare.pem; do", "for one in release.pem; do", "listing"),
