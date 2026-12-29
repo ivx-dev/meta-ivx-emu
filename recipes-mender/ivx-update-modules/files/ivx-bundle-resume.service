@@ -1,6 +1,9 @@
 [Unit]
-Description=IVX: an update that was cut off is taken back
-ConditionPathExists=/var/lib/ivx/bundles/mark
+Description=IVX: an update that was cut off is taken back, and what is switched off stays off
+# One of them is enough: an update that was begun; plugins that are switched off; or some that were, and their files are still put aside.
+ConditionPathExists=|/var/lib/ivx/bundles/mark
+ConditionFileNotEmpty=|/var/lib/ivx/switched-off
+ConditionDirectoryNotEmpty=|/usr/lib/theia/tree.off
 RequiresMountsFor=/var/lib/ivx/bundles
 Before=ivx-audiod.service ivx-system-ui.service theia-supervisor.service mender-updated.service
 

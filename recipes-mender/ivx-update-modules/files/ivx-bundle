@@ -64,6 +64,7 @@
 #   listing FILE   the marketplace's listing out of its artifact, on stdout; nothing is kept
 #   plugin FILE    lays the plugin in this artifact, new or in place of the one that is there
 #   remove NAME    takes a plugin out
+#   off NAME       switches a plugin off: it stays installed, and has no view, no process and no tool of Nina's. `on NAME`: all of that again
 #   mine           what a person changed here: a line each, `added|changed|removed NAME VERSION`
 #   record         what became of that at an update: a line each, `TIME WHAT`; the last hundred
 # FILE is a Mender artifact of a type that Mender's client has no module for, signed by the release key: checked first, by Mender's own
@@ -73,6 +74,10 @@
 #   base BUNDLE DIGEST                              the server's, that it began from
 #   own added|changed|removed NAME VERSION          what a person changed since
 # Each ends with 0: it is laid and runs; or 1: the car is as it was, and the last line on stderr says why.
+# What is switched off is no part of a bundle: it is in /var/lib/ivx/switched-off, a name on each line, for every bundle and every image
+# that comes. Only this module writes it, whole or not at all; IVI Core reads it, and says it to Nina and the Settings page. The rest
+# follows from it (`switched`), after each time that packages are laid and at the car's start: the plugin's group is no file of the
+# supervisor's folder, and its units are masked. A file that is gone, or a line in it that is no removable plugin of this car: that is on.
 set -eu
 STATE="$1"
 WORK="${2:-.}"
@@ -99,6 +104,9 @@ CONFIG_DIRS='^/etc(/ivx|/wireplumber(/wireplumber[.]conf[.]d)?)?$'
 ANY=                                 # check: the station is another machine than the car
 [ "$STATE" != check ] || ANY="--ignorearch --ignoreos"
 WAIT="${IVX_BUNDLE_WAIT_S:-300}"     # until all runs, from when all was started: a slow car is no broken one
+OFF=/var/lib/ivx/switched-off
+TREE=/usr/lib/theia/tree.d
+ASIDE=/usr/lib/theia/tree.off        # NAME/: the files of the plugin NAME that the supervisor is not to have
 AGAIN=3                              # a unit that systemd had to start again so often is broken: ours have no start limit, so none ever counts as failed
 STABLE="${IVX_BUNDLE_STABLE_S:-10}"  # and then stays
 APART="${IVX_BUNDLE_APART_S:-2}"         # between the new start of one group of Theia's tree and the next
@@ -457,7 +465,50 @@ live_files() {
 }
 units() { live_files "$1" | anew "$1" | sed -n 's,^.*/systemd/system/\([^/@]*[.]service\)$,\1,p' | sort -u; }
 all_units() { live_files "$1" | sed -n 's,^.*/systemd/system/\([^/@]*[.]\(service\|path\|socket\|timer\)\)$,\1,p' | sort -u; }
-groups() { files_in "$1" | anew "$1" | sed -n 's,^[^ ]* /usr/lib/theia/tree[.]d/\([^/]*\)[.]json$,\1,p' | sort -u; }
+groups() {
+    files_in "$1" | anew "$1" | sed -n 's,^[^ ]* /usr/lib/theia/tree[.]d/\([^/]*\)[.]json$,\1,p' | sort -u | while read -r g; do
+        [ -n "$(ls "$ASIDE"/*/"$g.json" 2>/dev/null)" ] || echo "$g"       # switched off: it is not to run
+    done
+}
+
+# ---- what a person switched off
+
+said_off() { [ ! -f "$OFF" ] || head -c 65536 "$OFF" | grep -a -x -E -e '[a-z][a-z0-9-]*' | sort -u; }
+stays_on() { grep -q -s -E '^removable: *false' "$PLUGINS/$1/plugin.yaml"; }
+is_off() { said_off | grep -q -x -F -e "$1" && [ -d "$PLUGINS/$1" ] && ! stays_on "$1"; }
+turn() {        # $1, a plugin, is $2 from here on: off or on
+    { said_off | grep -v -x -F -e "$1" || true; [ "$2" = on ] || echo "$1"; } > "$OFF.new" && chmod 0644 "$OFF.new" && sync && mv "$OFF.new" "$OFF" && sync
+}
+# The files of plugin $1 that is installed, and of its system part; its units among them.
+its_files() { rpm -ql "ivx-plugin-$1" "ivx-$1-system" "ivx-$1-system-set" 2>/dev/null | grep '^/' || true; }
+its_units() { its_files "$1" | sed -n 's,^.*/systemd/system/\([^/]*[.]\(service\|socket\|path\|timer\)\)$,\1,p'; }
+
+# The supervisor's folder and systemd as $OFF says. Can be cut and done again at any place. It starts nothing.
+switched() {
+    for d in "$ASIDE"/*/; do
+        [ -d "$d" ] || continue
+        p=$(basename "$d")
+        ! is_off "$p" || continue
+        for f in "$d"*.json; do                 # back, if the package has it still, and has not laid it since
+            [ -e "$f" ] && [ ! -e "$TREE/${f##*/}" ] && its_files "$p" | grep -q -x -F -e "$TREE/${f##*/}" || continue
+            mv "$f" "$TREE/" || return 1
+        done
+        for u in $(its_units "$p"); do systemctl unmask --runtime -q "$u" || return 1; done
+        rm -rf "$d"
+    done
+    for p in $(said_off); do
+        is_off "$p" || continue
+        its=$(its_files "$p" | grep "^$TREE/[^/]*[.]json\$") || true
+        mkdir -p "$ASIDE/$p" || return 1
+        for f in "$ASIDE/$p"/*; do [ ! -e "$f" ] || echo "$its" | grep -q -x -F -e "$TREE/${f##*/}" || rm -f "$f"; done
+        for f in $its; do [ ! -e "$f" ] || mv -f "$f" "$ASIDE/$p/" || return 1; done
+        for u in $(its_units "$p"); do          # for this run of the car: its next start comes by here again
+            systemctl mask --runtime -q "$u" || return 1
+            # As the car starts nobody can be waited for: it would be this very unit. What was to be started is not.
+            if [ "$STATE" = resume ]; then systemctl stop --no-block "$u" || true; else systemctl stop "$u" || return 1; fi
+        done
+    done
+}
 
 # Of the lines PACKAGE PATH on stdin, those of what starts anew with bundle $1: all; or, when a person changes one plugin ($only), of what
 # was laid now ($some), of what asks for one of those by its name, and of the plugin's system part, whose programs may be the plugin's.
@@ -573,6 +624,7 @@ lay() {
     [ -z "$folders" ] || systemd-tmpfiles --create $folders || return 1
     kept_by "$1" || return 1
     logged "$1"
+    switched || return 1
     sync
 }
 
@@ -670,6 +722,17 @@ itself() {
     return 1
 }
 
+# The folder read again. "Does not answer" (exit 3) is a supervisor that is starting anew, as on a car with much to do: asked again
+# when it answers, until the time is up. Any other no is the folder's own.
+tree_anew() {
+    until=$(($(date +%s) + WAIT))
+    while :; do
+        rc=0; theia-tree reload || rc=$?
+        [ "$rc" = 3 ] && [ "$(date +%s)" -lt "$until" ] || break
+        until theia-tree list >/dev/null 2>&1 || [ "$(date +%s)" -ge "$until" ]; do sleep 1; done
+    done
+}
+
 # Starts what bundle $1 has, after $2, and says what of it does not run. What is broken is told at once; what only
 # takes long is waited for. For one plugin ($only) that is the plugin and who reads it; the rest of the car runs on.
 runs() {
@@ -708,14 +771,7 @@ runs() {
     counts=
     for u in $list; do counts="$counts $u=$(again "$u")"; done  # from here on, not from the unit's life before
     restarted=$(date +%s)
-    # The folder read again. "Does not answer" (exit 3) is a supervisor that is starting anew, as on a car with much to do: asked again
-    # when it answers, until the time is up. Any other no is the folder's own.
-    until=$(($(date +%s) + WAIT))
-    while :; do
-        rc=0; theia-tree reload || rc=$?
-        [ "$rc" = 3 ] && [ "$(date +%s)" -lt "$until" ] || break
-        until theia-tree list >/dev/null 2>&1 || [ "$(date +%s)" -ge "$until" ]; do sleep 1; done
-    done
+    tree_anew
     [ "$rc" = 0 ] || bad="$bad Theia's-tree"
     rm -f "$AT"/.fails.*
     # Each is started anew and watched for ten seconds, one a little after the other. Asked for all at once, Theia's supervisor up to
@@ -1252,6 +1308,29 @@ persons_bad() {
     done | awk '{ printf "%s%s", (NR == 1 ? "" : ", "), $0 }'
 }
 
+# $plugin is switched $1, off or on; $2 is what it was; empty: not known, for a switch was broken off. What is wrong is in $bad.
+turned() {
+    turn "$plugin" "$1" || { bad="that cannot be written down"; return 1; }
+    [ "$1" = off ] || switched || { bad="its files cannot be put back"; return 1; }
+    # IVI Core reads what is written: it lets the view go and lists the plugin as off, or takes it in before its process starts.
+    if [ "$1" != "$2" ] && systemctl is-active -q ivx-system-ui.service; then
+        rc=0
+        if [ -x "$LIVE" ]; then said=$("$LIVE" replace "$plugin" 2>&1) || rc=$?; else rc=3; fi
+        case "$rc" in
+            0) ;;
+            3) systemctl restart ivx-system-ui.service || true ;;       # it has no such door, or the view keeps a library there
+            *) [ -z "$2" ] || { bad="${said#ivx-plugins: replace "$plugin": }"; return 1; } ;;     # on the way back: who does not answer reads it at its next start
+        esac
+    fi
+    [ "$1" = on ] || switched || { bad="its process cannot be ended"; return 1; }
+    [ "$1" = off ] || for u in $(its_units "$plugin"); do
+        case "$(systemctl is-enabled "$u" 2>/dev/null)" in enabled*) systemctl start "$u" || { bad="$u does not start"; return 1; } ;; esac
+    done
+    its_files "$plugin" | grep -q "^$TREE/" || return 0        # a person who stands in for Nina: files, and no process
+    tree_anew
+    [ "$rc" = 0 ] || { bad="Theia's supervisor does not take it"; return 1; }
+}
+
 # What the car composed for $1, a plugin, is laid, or the car is as it was.
 change() {
     NEW="$AT/.new"
@@ -1388,6 +1467,7 @@ Cleanup)
     ;;
 
 resume)                                         # at the car's start, before anything of the bundle
+    switched || say "what is switched off may run" >&2          # an image that came has all of the supervisor's files
     [ -f "$AT/mark" ] || exit 0
     read -r former name _ < "$AT/mark"
     if [ "$(in_state current)" = "$name" ]; then
@@ -1427,6 +1507,7 @@ plugin | remove)
             [ "$(whose "$AT/.new" "$p")" = "$plugin" ] || no "refused: $p is not of the plugin $plugin"
         done
         [ "$(version_of "$AT/.new" "$plugin")" = "$version" ] || no "refused: the plugin says another version of itself than $version"
+        [ -n "$(of_plugin "$AT/$now" "$plugin")" ] || ! said_off | grep -q -x -F -e "$plugin" || turn "$plugin" on     # new here: whoever installs it wants it
         mkdir -p "$AT/.signed" && cp "$FILE" "$AT/.signed/$title.new" && mv "$AT/.signed/$title.new" "$AT/.signed/$title.mender" || no "refused: it could not be kept"
         change "$plugin $version"
     else
@@ -1439,7 +1520,25 @@ plugin | remove)
         ! grep -q "^own added $plugin " "$AT/$now/bundle" || did=
         compose "$plugin" "" "$did" || no "refused: it could not be put together"
         change "$plugin"
+        ! said_off | grep -q -x -F -e "$plugin" || turn "$plugin" on
     fi
+    ;;
+
+off | on)
+    alone -n || no "an update is being laid"
+    [ ! -f "$AT/mark" ] || no "an update is being laid"
+    plugin=$2
+    printf '%s\n' "$plugin" | grep -q -x -E -e '[a-z][a-z0-9-]*' || no "refused: that is no plugin's name"
+    [ "$(its_files "$plugin" | sed -n "s,^$PLUGINS/\([^/]*\)\$,\1,p")" = "$plugin" ] || no "refused: $plugin is not in this car, or not alone in its package"
+    ! stays_on "$plugin" || no "refused: $plugin belongs to the car"
+    was=on
+    ! is_off "$plugin" || was=off
+    if ! turned "$STATE" "$was"; then
+        why=$bad
+        turned "$was" "" || no "$plugin cannot be switched $STATE: $why; and not back either: a person is needed"
+        no "$plugin cannot be switched $STATE: $why"
+    fi
+    say "$plugin is switched $STATE"
     ;;
 
 record)

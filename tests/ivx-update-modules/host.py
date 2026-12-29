@@ -61,6 +61,7 @@ daemon-reload) if [ -e $P/cut-start ]; then rm $P/cut-start; kill -9 -1; fi ;;
 is-enabled) case " $* " in *" -q "*) exit 0 ;; esac; if [ "$u" = ivx-asked.service ]; then echo static; else echo enabled; fi ;;      # both exit 0, as systemd has it
 start | try-restart) echo "$*" >> $P/begun ;;
 stop) echo "$u" >> $P/stopped ;;
+mask | unmask) echo "$1 $2 $u" >> $P/masks ;;
 restart) shift; for u in "$@"; do echo $(($(cat $P/$u 2>/dev/null || echo 0) + 1)) > $P/$u; done ;;
 is-active) case "$(how $u)" in *bad*|*dies*|*failed*|gone) exit 3 ;; *late*) echo x >> $P/$u.looks; [ $(wc -l < $P/$u.looks) -gt 3 ] ;; esac ;;
 is-failed) case "$(how $u)" in *failed*) ;; *) exit 1 ;; esac ;;
@@ -75,6 +76,7 @@ grep -q dark /usr/libexec/ivx/ivx-system-ui || echo "ivx-system-ui: home shown"
 [ "$1" != list ] || echo list >> /var/asked
 [ "$2" != --check ] || echo "check $3" >> /var/asked
 echo "$*" >> /var/play/tree
+[ ! -e /var/play/tree-refuses ] || { rm /var/play/tree-refuses; echo "theia-tree: a file is none" >&2; exit 1; }
 [ ! -e /var/play/gives-up ] || [ "$2" != --check ] || { mv /var/play/gives-up /var/play/away; exit 1; }
 [ ! -e /var/play/away-first ] || [ "$1" != reload ] || [ -n "$2" ] || { mv /var/play/away-first /var/play/away; exit 3; }
 [ ! -e /var/play/away ] || { [ "$1" != list ] || echo >> /var/play/away; [ $(wc -l < /var/play/away) -lt 5 ] || rm /var/play/away; exit 3; }
@@ -2038,6 +2040,151 @@ def remove_refused(car):
     untouched(car)
 
 
+SWITCHED = "var/lib/ivx/switched-off"
+
+
+def groups_of(car):
+    """The files that the supervisor has, and those put aside"""
+    return {f.stem for f in (car.at / "theia/tree.d").glob("*.json")}, {f.stem for f in (car.at / "theia/tree.off").glob("*/*.json")}
+
+
+def switched_off(car):
+    """a plugin is switched off: written down, IVI Core reads it, and its group is no longer in the supervisor's folder; it stays installed; on again all of that comes back; neither waits for the car to stand"""
+    told, starts = with_door(car)
+    assert car.one("plugin @chess1.1.0")[0] == 0
+    first, has, off, tree = starts(), car.has(), car.at / SWITCHED, car.at / "var/play/tree"
+    (car.at / "var/play/car").write_text("RUNNING\n")
+    all_groups = groups_of(car)[0]
+    told()
+    for _ in range(2):      # a second time it is so already
+        assert car.one("off chess")[0] == 0 and off.read_text() == "chess\n" and groups_of(car) == (all_groups - {"ivx-chess"}, {"ivx-chess"}) and car.has() == has, car.said
+        assert tree.read_text().splitlines()[-1] == "reload" and off.stat().st_mode & 0o777 == 0o644
+    assert told() == ["replace chess lies before"] and starts() == first and car.one("mine")[1] == "added chess 1.1.0\n", car.said
+    assert car.one("off radio")[0] == 0 and off.read_text() == "chess\nradio\n" and groups_of(car)[1] == {"ivx-chess", "ivx-plugin-radio"}, car.said
+    told()
+    for _ in range(2):
+        assert car.one("on chess")[0] == 0 and off.read_text() == "radio\n" and groups_of(car)[1] == {"ivx-plugin-radio"} and "ivx-chess" in groups_of(car)[0], car.said
+    assert told() == ["replace chess lies before"] and car.one("on radio")[0] == 0 and groups_of(car) == (all_groups, set()) and off.read_text() == "" and starts() == first and car.has() == has, car.said
+
+
+def switch_refused(car):
+    """what belongs to the car, what is not there and no name; while something is laid; and when IVI Core or the supervisor does not take it, it is as it was, with their reason"""
+    told, _ = with_door(car)
+    all_groups = groups_of(car)[0]
+    (car.at / "share-ivx/plugins/news/plugin.yaml").open("a").write("removable: false\n")
+    for word in ("off", "on"):
+        for name, why in {"news": "belongs to the car", "chess": "not in this car", "../radio": "no plugin's name", "''": "no plugin's name", "nina-car-core": "not in this car"}.items():
+            code, _, said = car.one(f"{word} {name}")
+            assert code == 1 and why in said, (name, said)
+    r = car.sh("exec 8>/var/lib/ivx/bundles/.lock; flock 8; ivx-bundle off radio; echo $?")
+    assert r.stdout.split() == ["1"] and "an update is being laid" in r.stderr, car.said
+    assert not (car.at / SWITCHED).exists() and told() == []
+    (car.at / "var/play/live-refuses").write_text("x\n")
+    assert car.one("off radio")[::2] == (1, "radio cannot be switched off: refused") and groups_of(car) == (all_groups, set()) and (car.at / SWITCHED).read_text() == "", car.said
+    assert car.one("off radio")[0] == 0, car.said
+    (car.at / "var/play/live-refuses").write_text("x\n")
+    assert car.one("on radio")[::2] == (1, "radio cannot be switched on: refused") and groups_of(car)[1] == {"ivx-plugin-radio"} and (car.at / SWITCHED).read_text() == "radio\n", car.said
+    (car.at / "var/play/tree-refuses").write_text("")
+    told()
+    assert car.one("on radio")[::2] == (1, "radio cannot be switched on: Theia's supervisor does not take it") and groups_of(car)[1] == {"ivx-plugin-radio"}, car.said
+    assert told() == ["replace radio lies before"] * 2 and (car.at / SWITCHED).read_text() == "radio\n", car.said
+
+
+def switched_off_update(car):
+    """what is switched off stays off through its own next version, a new bundle and the way back from one, and is no reason to refuse them; removed and put in again it is on"""
+    told, _ = with_door(car)
+    assert car.one("plugin @chess1.1.0")[0] == 0 and car.one("off chess")[0] == 0 and car.one("off radio")[0] == 0, car.said
+    told()
+    aside = car.at / "theia/tree.off/chess/ivx-chess.json"
+    aside.write_text("old")
+    assert car.one("plugin @chess1.2.0")[0] == 0 and car.has()["chess"] == "1.2.0" and "ivx-chess" not in groups_of(car)[0] and aside.read_text() != "old", car.said
+    assert "ivx-chess" not in (car.at / "var/play/tree").read_text() and told() == ["replace chess lies before"], car.said
+    told()
+    assert car.one("remove chess")[0] == 0 and "chess" not in car.has() and (car.at / SWITCHED).read_text() == "radio\n" and groups_of(car)[1] == {"ivx-plugin-radio"}, car.said
+    (car.at / SWITCHED).write_text("chess\nradio\n")       # as when a bundle took it out
+    assert car.one("plugin @chess1.1.0")[0] == 0 and "ivx-chess" in groups_of(car)[0] and "ivx-plugin-radio" not in groups_of(car)[0] and (car.at / SWITCHED).read_text() == "radio\n", car.said
+    assert car.mender("2") and car.has()["radio"] == "2" and groups_of(car)[1] == {"ivx-plugin-radio"} and "ivx-plugin-radio" not in groups_of(car)[0], car.said
+    asked = (car.at / "var/play/tree").read_text()
+    assert "ivx-plugin-radio" not in asked and "--check ivx-plugin-news" in asked, car.said
+
+
+def switched_off_back(car):
+    """the way back from a bundle that is not good: off as before"""
+    assert car.one("off radio")[0] == 0, car.said
+    assert not car.mender("6") and "$ ivx-bundle ArtifactRollback" in car.said and "laying b1 again" in car.said and car.has() == all_of("1") and groups_of(car)[1] == {"ivx-plugin-radio"} and "ivx-plugin-radio" not in groups_of(car)[0], car.said
+
+
+def switched_off_log(car):
+    """the next version of one that is off is given its log too, and is put aside with it"""
+    (car.at / "etc/plugin-logs").write_text(";max=1M;keep=4\n")
+    assert car.one("plugin @quiet1.0.0")[0] == 0 and car.one("off quiet")[0] == 0 and car.one("plugin @quiet1.1.0")[0] == 0, car.said
+    assert "ivx-quiet" not in groups_of(car)[0] and '"logger"' in (car.at / "theia/tree.off/quiet/ivx-quiet.json").read_text(), car.said
+    assert car.one("on quiet")[0] == 0 and '"logger"' in (car.at / "theia/tree.d/ivx-quiet.json").read_text(), car.said
+
+
+def switched_off_start(car):
+    """the car starts, with an image that came and has all of the supervisor's files: what is off is put aside before that starts. A file that is lost or damaged switches nothing off, and what was put aside comes back"""
+    assert car.one("off radio")[0] == 0 and car.one("off news")[0] == 0, car.said
+    all_groups, off = set.union(*groups_of(car)), car.at / SWITCHED
+    for f in (car.at / "theia/tree.off").glob("*/*.json"):
+        f.rename(car.at / "theia/tree.d" / f.name)
+    for d in (car.at / "theia/tree.off").iterdir():
+        d.rmdir()
+    (car.at / "theia/tree.off").rmdir()
+    assert car.module("resume") == 0 and groups_of(car) == (all_groups - {"ivx-plugin-radio", "ivx-plugin-news"}, {"ivx-plugin-radio", "ivx-plugin-news"}), car.said
+    off.write_bytes(b"\0\xff\xfe/etc\n../news\nradio news\nno-such\nradio\nnews")     # its last line is whole, though without its end
+    assert car.module("resume") == 0 and groups_of(car)[1] == {"ivx-plugin-radio", "ivx-plugin-news"}, car.said
+    off.write_bytes(b"\0\xff\xfe/etc\n../news\nradio news\nno-such\nradio\nne")
+    assert car.module("resume") == 0 and groups_of(car) == (all_groups - {"ivx-plugin-radio"}, {"ivx-plugin-radio"}), car.said
+    with (car.at / "share-ivx/plugins/radio/plugin.yaml").open("a") as f:      # it belongs to the car from this version on
+        f.write("removable: false\n")
+    assert car.module("resume") == 0 and groups_of(car) == (all_groups, set()), car.said
+    off.unlink()
+    assert car.one("off news")[0] == 0
+    off.unlink()
+    assert car.module("resume") == 0 and groups_of(car) == (all_groups, set()), car.said
+    unit_ = (FILES / "ivx-bundle-resume.service").read_text()
+    assert "=|/var/lib/ivx/switched-off" in unit_ and "=|/usr/lib/theia/tree.off" in unit_ and "=|/var/lib/ivx/bundles/mark" in unit_ and "Before=" in unit_ and "theia-supervisor.service" in unit_
+
+
+def switched_off_person(car):
+    """somebody who stands in for Nina is switched off and on too: that is written down and IVI Core reads it; the supervisor and systemd, which know nothing of such a one, are not asked; her next version and a new bundle leave her off"""
+    told, starts = with_door(car)
+    assert car.one("plugin @ada1.0.0")[0] == 0, car.said
+    has, who, first, off, tree = car.has(), (car.at / "passwd").read_text(), starts(), car.at / SWITCHED, car.at / "var/play/tree"
+    (car.at / "var/play/tree-refuses").write_text("")
+    told()
+    all_groups = groups_of(car)
+    for word, says in (("off", "persona-ada\n"), ("on", ""), ("off", "persona-ada\n")):
+        assert car.one(word + " persona-ada")[:2] == (0, f"ivx-bundle: persona-ada is switched {word}\n") and off.read_text() == says and tree.read_text() == "", car.said
+        assert told() == ["replace persona-ada lies before"] and groups_of(car) == all_groups and car.has() == has and starts() == first, car.said
+    (car.at / "var/play/tree-refuses").unlink()
+    assert car.one("plugin @ada1.1.0")[0] == 0 and car.has() == has | {"persona-ada": "1.1.0"} and off.read_text() == "persona-ada\n", car.said
+    assert car.mender("2") and car.has() == all_of("2") | {"persona-ada": "1.1.0"} and off.read_text() == "persona-ada\n" and (car.at / "passwd").read_text() == who, car.said
+    assert car.one("remove persona-ada")[0] == 0 and off.read_text() == "" and not (car.at / "share-ivx/plugins/persona-ada").exists(), car.said
+
+
+def switched_off_unit(car):
+    """one whose system part is a unit: that is ended and masked for this run of the car, and at its next start before it runs; on again it starts"""
+    assert car.mender("system"), car.said
+    play = car.at / "var/play"
+    lines = lambda f: (play / f).read_text().split("\n")[:-1] if (play / f).exists() else []  # noqa: E731
+    assert car.one("off radio")[0] == 0 and lines("masks") == ["mask --runtime ivx-radio-system.service"] and lines("stopped") == ["ivx-radio-system.service"], car.said
+    assert car.module("resume") == 0 and lines("masks") == ["mask --runtime ivx-radio-system.service"] * 2, car.said
+    assert "start ivx-radio-system.service" not in lines("begun")
+    assert car.one("on radio")[0] == 0 and lines("masks")[-1] == "unmask --runtime ivx-radio-system.service" and "start ivx-radio-system.service" in lines("begun"), car.said
+
+
+def switched_off_no_door(car):
+    """a view that keeps a library in the System UI, or a System UI without the door: that alone starts anew, and reads what is off"""
+    starts = lambda: int((car.at / "var/play/ivx-system-ui.service").read_text())  # noqa: E731
+    first = starts()
+    assert car.one("off radio")[0] == 0 and starts() == first + 1, car.said
+    with_door(car)
+    (car.at / "var/play/live-keeps").write_text("")
+    assert car.one("on radio")[0] == 0 and starts() == first + 2, car.said
+
+
 def plugin_no_way_back(car):
     """a car whose own bundle is not whole, or that has another package than its bundle"""
     car.sh("rpm -U --nodeps --force /shop/one/rpms/noarch/ivx-plugin-radio-1.1.0-r0.noarch.rpm")
@@ -2303,7 +2450,7 @@ def theia_cut(place):
 
 
 
-CASES = {f.__name__: f for f in (log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, set_package, system_part, person_kept, person_partial, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, switched_off, switch_refused, switched_off_update, switched_off_back, switched_off_log, switched_off_start, switched_off_person, switched_off_unit, switched_off_no_door, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, set_package, system_part, person_kept, person_partial, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -2315,6 +2462,26 @@ CASES |= {"module_cut_old": module_cut("before-module", "same"), "module_cut_new
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
+    ('mv "$OFF.new" "$OFF"', 'rm "$OFF.new"', "switched_off"),
+    ('its_files "$plugin" | sed -n "s,^$PLUGINS/', 'echo "$PLUGINS/$plugin" | sed -n "s,^$PLUGINS/', "switch_refused"),
+    ('! stays_on "$plugin" || no "refused: $plugin belongs to the car"', ":", "switch_refused"),
+    ('turned "$was" "" ||', "true ||", "switch_refused"),
+    ('[ "$rc" = 0 ] || { bad="Theia\'s supervisor does not take it"; return 1; }', ":", "switch_refused"),
+    ('bad="${said#ivx-plugins: replace "$plugin": }"; return 1;', ":;", "switch_refused"),
+    ('[ "$1" != "$2" ] && systemctl', "systemctl", "switched_off"),
+    ('[ "$1" = on ] || switched || {', "true || {", "switched_off"),
+    ('    logged "$1"\n    switched || return 1\n', '    logged "$1"\n', "switched_off_update"),
+    ('|| turn "$plugin" on     # new here', "|| true     # new here", "switched_off_update"),
+    ('    logged "$1"\n    switched || return 1\n', '    switched || return 1\n    logged "$1"\n', "switched_off_log"),
+    ('[ -n "$(ls "$ASIDE"/*/"$g.json" 2>/dev/null)" ] || echo "$g"', 'echo "$g"', "switched_off_update"),
+    ('        ! said_off | grep -q -x -F -e "$plugin" || turn "$plugin" on\n    fi', "    fi", "switched_off_update"),
+    ('    switched || say "what is switched off may run" >&2', "    :", "switched_off_start"),
+    ('&& [ -d "$PLUGINS/$1" ] && ! stays_on "$1"', "", "switched_off_start"),
+    ('mv "$f" "$TREE/" || return 1', ":", "switched_off_start"),
+    ('systemctl mask --runtime -q "$u" || return 1', ":", "switched_off_unit"),
+    ('systemctl unmask --runtime -q "$u" || return 1', ":", "switched_off_unit"),
+    ('enabled*) systemctl start "$u" || {', "enabled*) true || {", "switched_off_unit"),
+    ('3) systemctl restart ivx-system-ui.service || true ;;', "3) ;;", "switched_off_no_door"),
     ('read -r former name _ < "$AT/mark"\n    if [ "$(in_state', 'read -r former name < "$AT/mark"\n    if [ "$(in_state', "module_reads"),
     ('|| echo "THEIA_COM_INSECURE is named;"', "|| true", "rig_forth"),
     ('|| echo "THEIA_COM_INSECURE is set;"', "|| true", "rig_forth"),
@@ -2443,6 +2610,7 @@ CONTROLS = [
     ('alone -n || no', "true || no", "plugin_busy"),
     ('[ ! -f "$AT/mark" ] || no "an update', 'true || no "an update', "plugin_busy"),
     ('alone -w 900 ||', "true ||", "plugin_waited_for"),
+    ('grep -q "^$TREE/" || return 0', "true", "switched_off_person"),
     ('alone -n || exit 0', "true", "plugin_cleanup"),
     ('|| systemctl stop "$u" 2>/dev/null', "|| true", "plugin_with_unit"),
     ('|| no "refused: its list has what only a car writes"', "|| true", "server_writes_no_own"),
