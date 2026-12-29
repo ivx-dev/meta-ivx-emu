@@ -8,6 +8,9 @@ SRC_URI = "file://ivx-bundle file://ivx-bundle-resume.service file://Sync_Enter_
 S = "${UNPACKDIR}"
 inherit allarch systemd
 SYSTEMD_SERVICE:${PN} = "ivx-bundle-resume.service ivx-update-ask.path ivx-update-inventory.timer ivx-update-first.timer"
+# "1": a file for each program's log (theia-rig), and so for a plugin of the marketplace too, which names none itself (ivx-bundle's `logged`).
+IVX_LOG_FILES ??= ""
+IVX_LOG_LIMIT ??= ""
 do_configure[noexec] = "1"
 do_compile[noexec] = "1"
 do_install() {
@@ -26,13 +29,18 @@ do_install() {
     done
     install -D -m 0755 ${S}/mender-inventory-ivx ${D}${datadir}/mender/inventory/mender-inventory-ivx
     install -D -m 0644 ${S}/vehicle-domains ${D}${datadir}/ivx/vehicle-domains
+    if [ "${IVX_LOG_FILES}" = 1 ]; then
+        [ -n "${IVX_LOG_LIMIT}" ] || bbfatal "IVX_LOG_FILES without IVX_LOG_LIMIT: a plugin's log would grow without end"
+        install -d ${D}${sysconfdir}/ivx
+        echo "${IVX_LOG_LIMIT}" > ${D}${sysconfdir}/ivx/plugin-logs
+    fi
     echo 3 > ${D}${sysconfdir}/mender/scripts/version       # the scripts' format, which Mender asks for
 }
 # Whose each domain of the vehicle is: of the bundle, so that a new plugin can bring a new one.
 PACKAGES =+ "ivx-vehicle-domains"
 SUMMARY:ivx-vehicle-domains = "Whose each domain of the vehicle's signals is"
 FILES:ivx-vehicle-domains = "${datadir}/ivx/vehicle-domains"
-FILES:${PN} = "${datadir}/mender/modules/v3 ${datadir}/mender/inventory ${sysconfdir}/mender/scripts ${systemd_system_unitdir} ${libexecdir}/ivx-update ${nonarch_libdir}/tmpfiles.d"
+FILES:${PN} = "${sysconfdir}/ivx/plugin-logs ${datadir}/mender/modules/v3 ${datadir}/mender/inventory ${sysconfdir}/mender/scripts ${systemd_system_unitdir} ${libexecdir}/ivx-update ${nonarch_libdir}/tmpfiles.d"
 # rpm2cpio | cpio reads a package's scope file, openssl signs its token; theia-state says whether the car is parked
 # mender-artifact checks and opens one plugin's artifact and the marketplace's listing; flock: one change at a time
 RDEPENDS:${PN} = "rpm mender-update mender-artifact util-linux-flock findutils cpio openssl-bin theia-services"

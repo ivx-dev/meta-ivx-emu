@@ -393,6 +393,24 @@ kept_by() {
     done
 }
 
+# A plugin of the marketplace is one package for every car, and names no log. Where this car keeps one for each program (LOGS, one line as
+# ";max=1M;keep=4", there only when the image's build asks for it: IVX_LOG_FILES), its group is given what a plugin of the image has. A group
+# that names one keeps it. Without a log the plugin runs all the same: nothing here stops a change.
+LOGS=/etc/ivx/plugin-logs
+logged() {
+    [ -f "$LOGS" ] || return 0
+    limit=$(cat "$LOGS")
+    printf '%s\n' "$limit" | grep -q -x -E ';max=([1-9][0-9]{0,2}K|([1-9]|1[0-6])M);keep=[0-4]' && [ "$(wc -l < "$LOGS")" -le 1 ] || { say "$LOGS is not understood: no log for a plugin" >&2; return 0; }
+    for one in $(files_in "$1" | sed -n 's,^ivx-plugin-\([a-z0-9-]*\) /usr/lib/theia/tree[.]d/ivx-\1[.]json$,\1,p' | sort -u); do
+        its=/usr/lib/theia/tree.d/ivx-$one.json
+        jq -e 'any(.children[]; has("logger") | not)' "$its" >/dev/null 2>&1 || continue
+        jq --arg to "file:/var/log/ivx/ivx-$one/ivx-$one.log$limit" '.children |= map(if has("logger") then . else . + {logger: $to} end)' "$its" > "$its.new" 2>/dev/null &&
+            [ -s "$its.new" ] && echo "d /var/log/ivx/ivx-$one 2750 ivx-$one theia -" | systemd-tmpfiles --create - && chmod 0644 "$its.new" && mv "$its.new" "$its" ||
+            { rm -f "$its.new"; say "$one runs without a log" >&2; }
+    done
+    return 0
+}
+
 # A token for each list of rights of the bundle in $1; those that only $2 has go. Without the key all stay as they are.
 b64() { openssl base64 -A | tr '+/' '-_' | tr -d =; }
 tokens() {
@@ -552,6 +570,7 @@ lay() {
     folders=$( (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^/usr/lib/tmpfiles[.]d/\([^/]*[.]conf\)$,\1,p' | sort -u)
     [ -z "$folders" ] || systemd-tmpfiles --create $folders || return 1
     kept_by "$1" || return 1
+    logged "$1"
     sync
 }
 

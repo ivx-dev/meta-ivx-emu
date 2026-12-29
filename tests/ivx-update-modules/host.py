@@ -118,7 +118,10 @@ esac
 """
 PLAYED["systemd-tmpfiles"] = """#!/bin/sh
 [ "$1" = --create ] && shift || exit 1
-for f in "$@"; do while read -r kind folder more; do [ "$kind" != d ] || mkdir -p "$folder"; done < /usr/lib/tmpfiles.d/$f || exit 1; done
+for f in "$@"; do
+    [ "$f" = - ] && from=/dev/stdin || from=/usr/lib/tmpfiles.d/$f
+    while read -r kind folder more; do [ "$kind" != d ] || { mkdir -p "$folder" && { [ "$f" != - ] || echo "$folder $more" >> /var/play/said-folders; }; }; done < $from || exit 1
+done
 if [ -e /var/play/cut-folders ]; then rm /var/play/cut-folders; kill -9 -1; fi
 """
 PLAYED["useradd"] = """#!/bin/sh
@@ -491,6 +494,8 @@ class Shop:
             self.artifact("chess" + v, "chess", v, f)
         for name in ("zone", "update", "a" * 28):       # names that are another's in the car, and one that is too long for a user
             self.artifact(name, name, "1.0.0", shown(o / "one", name, "1.0.0"))
+        for v in ("1.0.0", "1.1.0"):                    # one that names no log, as the marketplace has them
+            self.artifact("quiet" + v, "quiet", v, shown(o / "one", "quiet", v, tree=order("quiet", child={"logger": None}).replace(',\n      "logger": null', "")))
         self.artifact("chessbad", "chess", "1.3.0", shown(o / "one", "chess", "1.3.0", "bad"))
         for v, roles in (("1.0.0", "Music"), ("1.1.0", "Music"), ("1.2.0", "Music, Call")):      # one with sound
             self.artifact("loud" + v, "loud", v, shown(o / "one", "loud", v, "good", ("/usr/share/ivx/plugins/loud/plugin.yaml", f"name: loud\nversion: {v}\naudio: {{roles: [{roles}]}}")))
@@ -1516,6 +1521,31 @@ def gives_up(car):
     assert not car.mender("3") and "ivx-plugin-radio" in car.said.split("does not run:")[1].split("\n")[0] and car.has() == all_of("1"), car.said
 
 
+def log_given(car):
+    """where the car keeps a log for each program, a plugin that names none is given one in its own place, each time it is laid; one that names one keeps it"""
+    tree, sent = car.at / "theia/tree.d/ivx-quiet.json", order("quiet", child={"logger": None}).replace(',\n      "logger": null', "") + "\n"
+    assert '"logger"' not in sent and "null" not in sent
+    (car.at / "etc/plugin-logs").write_text(";max=1M;keep=4\n")
+    for v in ("1.0.0", "1.1.0"):
+        assert car.one(f"plugin @quiet{v}")[0] == 0, car.said
+        now, was = json.loads(tree.read_text()), json.loads(sent)
+        assert now["children"][0].pop("logger", None) == "file:/var/log/ivx/ivx-quiet/ivx-quiet.log;max=1M;keep=4" and now == was, now
+        assert tree.stat().st_mode & 0o777 == 0o644 and not list(tree.parent.glob("*.new"))
+    assert (car.at / "var/play/said-folders").read_text().splitlines() == ["/var/log/ivx/ivx-quiet 2750 ivx-quiet theia -"] * 2
+    assert car.one("plugin @chess1.1.0")[0] == 0, car.said
+    assert (car.at / "theia/tree.d/ivx-chess.json").read_text() == order("chess") + "\n", "it names its own"
+    assert '"logger"' in tree.read_text() and car.one("remove quiet")[0] == 0 and not tree.exists(), car.said
+
+
+def log_none(car):
+    """without that word, or with one that is no limit, a plugin that names no log is laid as it was sent, and runs"""
+    tree, sent = car.at / "theia/tree.d/ivx-quiet.json", order("quiet", child={"logger": None}).replace(',\n      "logger": null', "") + "\n"
+    assert car.one("plugin @quiet1.0.0")[0] == 0 and tree.read_text() == sent, car.said
+    for n, word in enumerate(("", ";max=99M;keep=4\n", ";max=1M;keep=9\n", ';max=1M;keep=4", "user": "root\n', ";max=1M;keep=4\n;max=1M;keep=4\n")):
+        (car.at / "etc/plugin-logs").write_text(word)
+        assert car.one("remove quiet")[0] == 0 and car.one("plugin @quiet1.0.0")[0] == 0 and tree.read_text() == sent, (word, car.said)
+
+
 def new_plugin_back(car):
     """back from a bundle that brought a plugin more: it is gone again"""
     assert not car.mender("morebad") and car.rolled == 0 and car.has() == all_of("1") and car.state() == ONE, car.has()
@@ -2227,7 +2257,7 @@ def theia_cut(place):
 
 
 
-CASES = {f.__name__: f for f in (theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, set_package, system_part, person_kept, person_partial, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, set_package, system_part, person_kept, person_partial, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -2476,6 +2506,9 @@ CONTROLS = [
     ("grep -q 'home shown'", "true", "does_not_run"),
     ('[ "$was" = "$(pids $list $ui)" ] ||', "true ||", "does_not_run"),
     ('|| rpm -e --nodeps "$former_only" || return 1', "|| true", "new_plugin_back"),
+    ('    logged "$1"\n', "", "log_given"),
+    (' && [ "$(wc -l < "$LOGS")" -le 1 ] ||', " ||", "log_none"),
+    ("grep -q -x -E ';max=", "grep -q -E ';max=", "log_none"),
     ("&& give_back &&", "&&", "kept"),
     ('write mark "$now $name\\n"', ":", "cut_nina_car_core_2"),
     ('&& rm -f "$AT/mark" && sync', "&& sync", "does_not_run"),
