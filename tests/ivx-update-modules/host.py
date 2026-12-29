@@ -1387,6 +1387,16 @@ def person_partial(car):
     assert car.one("remove radio")[0] == 0 and car.one("remove chess")[0] == 0 and car.mender("less") and car.mender("2") and car.one("mine")[1] == "removed radio 1.1.0\n", (car.one("mine"), car.state())
 
 
+def person_gone(car):
+    """a bundle that lets a package go, by its name, goes in too when a person has a plugin of their own; one that forgets it does not"""
+    assert car.mender("libs") and car.one("plugin @chess1.1.0")[0] == 0 and car.state()[0][0] == "blibs+1"
+    has = all_of("1") | {"lib1": "1", "lib2": "2", "chess": "1.1.0"}
+    assert not car.mender("1") and "no new version of lib1 lib2" in car.said and car.has() == has, car.said
+    assert car.mender("nolib") and car.has() == {k: v for k, v in has.items() if k != "lib1"} and car.one("mine")[1] == "added chess 1.1.0\n", car.said
+    assert car.module("ArtifactRollback") == 0 and car.has() == has, (car.said, car.has())
+    assert car.mender("nolib") and car.one("remove chess")[0] == 0 and "lib1" not in car.has(), car.said
+
+
 def person_partial_elsewhere(car):
     """a person's change does not open the car to a partial one of another bundle"""
     assert car.one("plugin @chess1.1.0")[0] == 0
@@ -2501,7 +2511,7 @@ def theia_cut(place):
 
 
 
-CASES = {f.__name__: f for f in (log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, switched_off, switch_refused, switched_off_update, switched_off_back, switched_off_log, switched_off_start, switched_off_person, switched_off_unit, switched_off_no_door, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, helper, helper_token, set_package, system_part, person_kept, person_partial, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, switched_off, switch_refused, switched_off_update, switched_off_back, switched_off_log, switched_off_start, switched_off_person, switched_off_unit, switched_off_no_door, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, helper, helper_token, set_package, system_part, person_kept, person_partial, person_gone, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -2581,6 +2591,7 @@ CONTROLS = [
     ('*" $one "*) echo', '*) echo', "person_does_not_run"),
     ('|| note "$name goes back', '|| say "$name goes back', "person_does_not_run"),
     ("    persons_part\n", "", "person_kept"),
+    ("'^(theia|qt|gone) '", "'^(theia|qt) '", "person_gone"),
     ('"$AT/.new"; bases\'', '"$AT/.new"\'', "plugin_driving"),
     ('grep -q "^base [^ ]* $(basename "$d")\\$"', "false", "person_partial"),
     ('&& [ "${from#* }" = "${base#* }" ]', "&& false", "person_partial"),

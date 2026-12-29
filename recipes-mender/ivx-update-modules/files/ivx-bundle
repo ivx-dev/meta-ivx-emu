@@ -1297,7 +1297,7 @@ EOF
     if [ -s "$AT/.own" ]; then
         k=0; [ "${now%+*}" != "$name" ] || k=${now##*+}
         name="$name+$((k + 1))"
-        { echo "name $name"; grep -E '^(theia|qt) ' "$NEW/bundle"; echo "base $of"; cat "$AT/.own"; grep -E '^(package|config) ' "$NEW/bundle"; } > "$AT/.own.new" && mv "$AT/.own.new" "$NEW/bundle"
+        { echo "name $name"; grep -E '^(theia|qt|gone) ' "$NEW/bundle"; echo "base $of"; cat "$AT/.own"; grep -E '^(package|config) ' "$NEW/bundle"; } > "$AT/.own.new" && mv "$AT/.own.new" "$NEW/bundle"
     fi
     rm -rf "$AT/.own" "$AT/.out" "$AT/.check"
 }
