@@ -3,6 +3,8 @@
 require conf/ivx-emu.inc
 # Not before the emulator has shown that the limit to a file's size holds: a card fills up.
 IVX_LOG_FILES = ""
+# What is said to Nina and what her tools are given stands in the log of the emulator alone (revisor, 28 December 2026).
+NINA_LOG_VALUES = ""
 # Nor day and night, until the emulator has shown it.
 IVX_VEHICLE_BROKER = ""
 
