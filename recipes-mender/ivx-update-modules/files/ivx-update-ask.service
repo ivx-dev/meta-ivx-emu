@@ -6,7 +6,8 @@ StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/ivx-update/ask
-TimeoutStartSec=120
+# two requests at most, of 60 s each
+TimeoutStartSec=150
 NoNewPrivileges=yes
 ProtectSystem=strict
 # The client's store: `mender-update show-provides` locks it.

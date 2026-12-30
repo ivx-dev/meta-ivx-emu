@@ -21,7 +21,7 @@ import time
 HERE = pathlib.Path(__file__).resolve().parent
 FILES = HERE.parents[1] / "recipes-mender/ivx-update-modules/files"
 SCRIPTS = ("Sync_Enter_05_ivx_consent", "Sync_Enter_10_parked", "Download_Leave_50_ivx_same", "Download_Error_50_ivx_failed", "Idle_Enter_50_ivx_over")
-TEXTS = {n: (FILES / n).read_text() for n in ("ivx-update-ask", "ivx-update-step", "ivx-update-first.timer", "ivx-update-first.service", *SCRIPTS)}
+TEXTS = {n: (FILES / n).read_text() for n in ("ivx-update-ask", "ivx-update-station", "ivx-update-step", "ivx-update-first.timer", "ivx-update-first.service", *SCRIPTS)}
 PROXY = "http://127.0.0.1:41001"        # what the real mender-auth gives for its server: its own proxy (another port with each token)
 ADDRESS, TOKEN, LINK = "192.0.2.1", "eyJ.first-token.sig", "https://192.0.2.1/link/artifact?signature=SECRET"
 
@@ -30,6 +30,7 @@ PLAYED = {
     "busctl": r"""#!/bin/sh
 for w in "$@"; do :; done
 echo "$w" >> /play/bus
+[ "$w" != FetchJwtToken ] || [ ! -e /play/slow-bus ] || /usr/bin/sleep 9
 [ ! -e /play/no-authd ] || exit 1
 case "$w" in
 GetJwtToken) printf '{"type":"ss","data":["%s","%s"]}\n' "$(cat /play/token)" "$(cat /play/server)" ;;
@@ -53,7 +54,7 @@ esac
     "stat": '#!/bin/sh\nfor f in "$@"; do :; done\nif grep -q -x "$f" /play/theias 2>/dev/null; then echo 910; else exec /usr/bin/stat "$@"; fi\n',
 }
 SERVER = r"""
-import http.server, json, pathlib, ssl, threading
+import http.server, json, pathlib, ssl, threading, time
 P = pathlib.Path("/play")
 class H(http.server.BaseHTTPRequestHandler):
     def do(self):
@@ -64,7 +65,9 @@ class H(http.server.BaseHTTPRequestHandler):
         good = self.headers.get("Authorization") == "Bearer " + (P / "takes").read_text().strip()
         code, answer = (int((P / "code").read_text()), (P / "answer").read_text()) if good else (401, "{}")
         if good and self.path.startswith("/api/devices/v2/") and (P / "older").exists(): code, answer = 404, "404 page not found"
+        if (P / "slow").exists(): time.sleep(float((P / "slow").read_text()))
         self.send_response(code)
+        if code in (301, 302): self.send_header("Location", (P / "link").read_text().strip())
         if code != 204: self.send_header("Content-Length", str(len(answer)))
         self.end_headers()
         if code != 204: self.wfile.write(answer.encode())
@@ -91,9 +94,9 @@ for one in os.listdir("/usr/bin"):
 class Car:
     def __init__(self, at, texts):
         self.at, self.said, self.texts = at, "", texts
-        for d in ("bin", "play", "run/ivx-update", "run/ivx-update-own", "scripts", "libexec", "mender/modules/v3/payloads/0000/tree/header", "inventory", "var/lib/mender"):
+        for d in ("etc-mender/scripts", "bin", "play", "run/ivx-update", "run/ivx-update-own", "scripts", "libexec", "mender/modules/v3/payloads/0000/tree/header", "inventory", "var/lib/mender"):
             (at / d).mkdir(parents=True)
-        for folder, some in (("bin", PLAYED), ("scripts", {n: texts[n] for n in SCRIPTS}), ("libexec", {"ask": texts["ivx-update-ask"], "step": texts["ivx-update-step"]}),
+        for folder, some in (("bin", PLAYED), ("scripts", {n: texts[n] for n in SCRIPTS}), ("libexec", {"ask": texts["ivx-update-ask"], "station": texts["ivx-update-station"], "step": texts["ivx-update-step"]}),
                              ("inventory", {"mender-inventory-a": "#!/bin/sh\necho mac=1\necho mac=2\necho os=IVX 1 = x\n", "mender-inventory-v": "#!/bin/sh\necho mender_client_version=5.2.1\n"})):
             for n, text in some.items():
                 (at / folder / n).write_text(text)
@@ -123,7 +126,7 @@ class Car:
         start = f"ip link set lo up; ip addr add {ADDRESS}/32 dev lo; rm -f /play/up; python3 -I /play/server.py & n=0; until [ -e /play/up ] || [ $n -gt 400 ]; do /usr/bin/sleep 0.02; n=$((n+1)); done; " if server else ""
         r = subprocess.run(["bwrap", "--unshare-all", "--die-with-parent", "--uid", "0", "--gid", "0", "--cap-add", "ALL", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", f"{a}/var", "/var", *(w for d in ("sbin", "lib", "lib64") for w in ("--ro-bind", f"/usr/{d}", f"/usr/{d}")), "--ro-bind", "/usr/bin", "/host", "--ro-bind", USR_BIN, "/usr/bin", "--ro-bind", "/etc/alternatives", "/etc/alternatives",
                             "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/sbin", "/sbin", "--bind", f"{a}/inventory", "/usr/share/mender/inventory",
-                            "--bind", f"{a}/libexec", "/usr/libexec/ivx-update", "--bind", f"{a}/run", "/run", "--bind", f"{a}/play", "/play", "--bind", f"{a}/mender", "/var/lib/mender", "--bind", f"{a}/scripts", "/etc/mender/scripts",
+                            "--bind", f"{a}/libexec", "/usr/libexec/ivx-update", "--bind", f"{a}/run", "/run", "--bind", f"{a}/play", "/play", "--bind", f"{a}/mender", "/var/lib/mender", "--bind", f"{a}/etc-mender", "/etc/mender", "--bind", f"{a}/scripts", "/etc/mender/scripts",
                             "--ro-bind", f"{a}/bin", "/car", "--clearenv", "--setenv", "PATH", "/car:/usr/bin:/usr/sbin:/sbin", "--setenv", "CURL_CA_BUNDLE", "/play/cert", "--setenv", "HOME", "/tmp",
                             "sh", "-c", f"{start}{command}; rc=$?; kill %1 2>/dev/null; exit $rc"], capture_output=True, text=True, timeout=60)
         self.said += f"$ {command}\n{r.stdout}{r.stderr}-> {r.returncode}\n"
@@ -346,7 +349,7 @@ def first_bundle(car):
     assert car.client("first-2") == "did not ask"
     for unit in ("ivx-update-first.timer", "ivx-update-first.service"):
         assert "\nConditionPathExists=!/usr/bin/ivx-system-ui\n" in car.texts[unit], unit
-    recipe = (FILES.parent / "ivx-update-modules_0.2.bb").read_text()
+    recipe = next(FILES.parent.glob("ivx-update-modules_*.bb")).read_text()
     assert re.search(r'^SYSTEMD_SERVICE.*ivx-update-first[.]timer', recipe, re.M) and "ExecStart=/usr/bin/mender-update check-update\n" in car.texts["ivx-update-first.service"]
 
 
@@ -407,7 +410,7 @@ def own_proxy(car):
         assert car.ask("check") == "offered" and len(car.requests()) == n and car.requests()[-1][2] == "Bearer " + TOKEN, (server, car.state())
         assert car.sh("/usr/libexec/ivx-update/ask inventory").returncode == 0, server
         (car.at / "play/requests").write_text("".join(json.dumps(r) + "\n" for r in car.requests()[:n]))
-    pattern = re.search(r"OF_THE_CAR='(.*)'", car.texts["ivx-update-ask"])[1]
+    pattern = re.search(r"OF_THE_CAR='(.*)'", car.texts["ivx-update-station"])[1]
     assert subprocess.run(["grep", "-x", "-E", pattern], input="http://[::1]:41001\nhttp://x:41001\n", capture_output=True, text=True).stdout == "http://[::1]:41001\n"
     car.play(server=PROXY, takes="eyJ.second.sig", token_next="eyJ.second.sig", server_next="http://127.0.0.1:41002")
     assert car.ask("check") == "offered" and (car.at / "play/port").read_text() == "41002", car.state()
@@ -500,6 +503,87 @@ def inventory(car):
     assert car.sh("/usr/libexec/ivx-update/ask inventory").returncode == 1
 
 
+CATALOG = "GET /depot/v1/catalog?kind=plugin"
+FILE = "GET /depot/v1/file/plugin/chess/1.1.0/x86_64/ivx-plugin-chess-1.1.0.x86_64.mender"
+
+
+def station(car, says, server=True, before=""):
+    (car.at / "play/says").write_text(says)
+    r = car.sh(before + "/usr/libexec/ivx-update/station < /play/says", server)
+    assert not r.stderr and TOKEN not in r.stdout and "SECRET" not in r.stderr, r
+    return r.returncode, r.stdout
+
+
+def catalogue(car):
+    """a program of root's asks the depot: the status, and the whole body behind it; a refusal of the station is an answer too"""
+    big = json.dumps({"schema": 1, "kind": "plugin", "assets": [{"name": "chess", "about": {"avatar": "A" * 3000000, "title": "a \\ b"}}]})
+    car.play(code="200", answer=big)
+    code, said = station(car, CATALOG + "\n")
+    assert code == 0 and said.split("\n", 1)[0] == "200" and json.loads(said.split("\n", 1)[1]) == json.loads(big)
+    assert car.requests() == [["GET", "/depot/v1/catalog?kind=plugin", "Bearer " + TOKEN, None]], car.requests()
+    for answer in ("403", "404", "422", "503", "500"):
+        car.play(code=answer, answer='{"detail": "x"}')
+        code, said = station(car, CATALOG)
+        assert (code, said.split()) == (0, [answer, '{"detail":', '"x"}']), said
+
+
+def link(car):
+    """of a redirection the link is given, and the one certificate where mender.conf names one; only to https at the address of mender.conf's ServerURL"""
+    conf = car.at / "etc-mender/mender.conf"
+    good = f"https://{ADDRESS}/depot-files/x.mender?X-Sig=SECRET%2Fa"
+    car.play(code="302", answer="", link=good)
+    assert station(car, FILE) == (5, ""), "no mender.conf"
+    car.play(link="http://example.org/x")
+    assert station(car, FILE) == (5, ""), "no mender.conf, and a link that is none"
+    car.play(link=good)
+    conf.write_text(json.dumps({"ServerURL": f"https://{ADDRESS}"}))
+    assert station(car, FILE) == (0, f"302\n{good}\n")
+    conf.write_text(json.dumps({"ServerURL": f"https://{ADDRESS}:443/", "ServerCertificate": "/etc/mender/station.crt"}))
+    assert station(car, FILE) == (0, f"302\n{good}\nca /etc/mender/station.crt\n")
+    conf.write_text(json.dumps({"Servers": [{"ServerURL": f"https://{ADDRESS}"}]}))
+    assert station(car, FILE)[0] == 0
+    for other in (good.replace("https", "http"), "https://192.0.2.2/x", f"https://{ADDRESS}.example.org/x", f"https://{ADDRESS}@example.org/x", f"https://me@{ADDRESS}/x", f"https://{ADDRESS}:8443/x", f"https://example.org/?{good}", "file:///etc/passwd"):
+        car.play(link=other)
+        assert station(car, FILE) == (5, ""), other
+    assert len({r[1] for r in car.requests()}) == 1, "the link itself is not followed here: " + str(car.requests())
+
+
+def asks_for_else(car):
+    """what is not on its list is not asked for, whatever the letters are"""
+    for says in ("", "\n", "GET", "GET ", "/depot/v1/catalog", "DELETE /depot/v1/catalog", "POST /depot/v1/catalog", "GET /api/management/v1/x", "GET /depot/v2/x", "GET /depot/v1/../../api/x", "GET /depot/v1/%2e%2E/x",
+                 "GET /depot/v1//x", "GET /depot/v1/a%2Fb", 'GET /depot/v1/"\nurl = "http://x', "GET /depot/v1/a b", "GET https://example.org/depot/v1/x", "GET @example.org/depot/v1/x", "PUT /api/devices/v1/inventory/device/attributes/x",
+                 "GET /depot/v1/" + "x" * 3000, "GET /depot/v1/catalog\n{not json"):
+        assert station(car, says) == (6, "") and not car.requests() and not car.told("bus"), says
+
+
+def station_away(car):
+    """it ends by a number: no way there, a certificate that is not trusted, not signed in, too slow"""
+    assert station(car, CATALOG, server=False) == (4, "")
+    car.play(server=f"https://{ADDRESS}")
+    assert station(car, CATALOG, before="export CURL_CA_BUNDLE=/etc/alternatives/README; ") == (5, "")
+    car.play(server=PROXY, slow="15")
+    text = car.at / "libexec/station"
+    text.write_text(car.texts["ivx-update-station"].replace("\nIN=60 ", "\nIN=5 "))
+    began = time.time()
+    assert station(car, CATALOG) == (4, "") and time.time() - began < 11
+    (car.at / "play/slow").unlink()
+    (car.at / "play/slow-bus").touch()
+    car.play(token="")
+    assert station(car, CATALOG) == (4, ""), "the time went by with the token: that is not `not signed in`"
+    (car.at / "play/slow-bus").unlink()
+    text.write_text(car.texts["ivx-update-station"])
+    (car.at / "play/no-authd").touch()
+    assert station(car, CATALOG) == (3, "")
+
+
+def one_at_a_time(car):
+    """the token ran out, and three programs ask at once: one new token is asked for, and all three have their answer"""
+    car.play(takes="eyJ.second.sig", token_next="eyJ.second.sig", code="200", answer="{}", says=CATALOG, slow="0.4")         # so that all three have the old one
+    r = car.sh("for i in 1 2 3; do /usr/libexec/ivx-update/station < /play/says > /play/out$i & p=\"${p:-} $!\"; done; wait $p")
+    assert [(car.at / f"play/out{i}").read_text().split() for i in (1, 2, 3)] == [["200", "{}"]] * 3, car.said
+    assert car.told("bus").count("FetchJwtToken") == 1, car.told("bus")
+
+
 def ucm_told(car):
     """UCM's parameters name the folder that is made and that the helper reads; a Theia without the parameter is refused, its file left as it was"""
     layer = FILES.parents[2]
@@ -536,10 +620,10 @@ def words(car):
 
 
 CASES = {f.__name__: f for f in (offered, up_to_date, no_agreement, agreed, expired, long_download, another, not_offered, nothing_there, other_module, broken_off, driving, busy, left_behind, refusal_shows, first_bundle, no_path, older_server, no_server, plain, own_proxy, signs_in, no_client, strange,
-                                 not_roots, links, nothing_told, inventory, ucm_told, words)}
+                                 not_roots, links, nothing_told, inventory, ucm_told, words, catalogue, link, asks_for_else, station_away, one_at_a_time)}
 
 # Each rule taken away: (the file, what is replaced, by what, the case that must see it)
-ASK, STEP, CONSENT, SAME, FAILED, _OVER = "ivx-update-ask", "ivx-update-step", SCRIPTS[0], SCRIPTS[2], SCRIPTS[3], SCRIPTS[4]
+ASK, STATION, STEP, CONSENT, SAME, FAILED, _OVER = "ivx-update-ask", "ivx-update-station", "ivx-update-step", SCRIPTS[0], SCRIPTS[2], SCRIPTS[3], SCRIPTS[4]
 CONTROLS = [
     (CONSENT, "[ -f $go ] && [ ! -L $go ] && [ \"$(stat -c %u $go)\" = 0 ] || exit 1", "[ -f $go ] || exit 0", "no_agreement"),
     (CONSENT, '[ "$(stat -c %u $go)" = 0 ]', "true", "not_roots"),
@@ -578,26 +662,41 @@ CONTROLS = [
     (ASK, "        204) release= ;;\n", "", "up_to_date"),
     (ASK, "| put offer", "| cat > /dev/null", "offered"),
     (ASK, 'printf %s "$release" | grep -q -x -E "$NAME" ||', "true ||", "no_server"),
-    (ASK, "35 | 51 | 58 | 59 | 60 | 77)", "35)", "no_server"),
-    (ASK, '-x -E "https://', '-x -E "https?://', "plain"),
-    (ASK, "|$OF_THE_CAR", "", "own_proxy"),
+    (STATION, "35 | 51 | 58 | 59 | 60 | 77)", "35)", "no_server"),
+    (STATION, '-x -E "https://', '-x -E "https?://', "plain"),
+    (STATION, "|$OF_THE_CAR", "", "own_proxy"),
     (ASK, '    if [ "$code" = 404 ]; then', "    if false; then", "older_server"),
     (ASK, '(.device_type // "" | @uri)', '(.device_type // "")', "older_server"),
     (ASK, '(.artifact_name // "" | @uri)', '(.artifact_name // "")', "older_server"),
     (ASK, '    if [ "$code" = 404 ]; then', '    if [ "$code" != 200 ] && [ "$code" != 204 ]; then', "older_server"),
-    (ASK, "OF_THE_CAR='http://(127[.]0[.]0[.]1|localhost|", "OF_THE_CAR='http://([^/]*|", "plain"),
-    (ASK, ":[1-9][0-9]{0,4}/?'", "(:[1-9][0-9]{0,4})?/?'", "plain"),
-    (ASK, ":[1-9][0-9]{0,4}/?'", ":[1-9][0-9]{0,4}.*'", "plain"),
-    (ASK, "127[.]0[.]0[.]1", "127.0.0.1", "plain"),
-    (ASK, "http://(127", "http://.*(127", "plain"),
-    (ASK, '--proto "=${server%%:*}"', "--proto =https", "own_proxy"),
-    (ASK, '[ "$code" = 401 ] && [ $try = first ] || break', "break", "signs_in"),
-    (ASK, "known || anew ||", "known ||", "signs_in"),
+    (STATION, "OF_THE_CAR='http://(127[.]0[.]0[.]1|localhost|", "OF_THE_CAR='http://([^/]*|", "plain"),
+    (STATION, ":[1-9][0-9]{0,4}/?'", "(:[1-9][0-9]{0,4})?/?'", "plain"),
+    (STATION, ":[1-9][0-9]{0,4}/?'", ":[1-9][0-9]{0,4}.*'", "plain"),
+    (STATION, "127[.]0[.]0[.]1", "127.0.0.1", "plain"),
+    (STATION, "http://(127", "http://.*(127", "plain"),
+    (STATION, '--proto "=${server%%:*}"', "--proto =https", "own_proxy"),
+    (STATION, '[ "$code" = 401 ] && [ $try = first ] || break', "break", "signs_in"),
+    (STATION, 'known || other "" || without', "known || without", "signs_in"),
     (ASK, 'rm -f "$AT/go"; "$STEP" failed', '"$STEP" failed', "no_client"),
     (ASK, 'grep -q -x -E "check|install $NAME"', 'grep -q -E "check|install $NAME"', "strange"),
     (ASK, '[ -L "$AT/ask" ]', "false", "strange"),
-    (ASK, "-K - 2>/dev/null", "-K - -A \"$token\" 2>/dev/null", "nothing_told"),
-    (ASK, 'answer=$(printf \'%s\\n\' "$is" | sed \'$d\')', 'answer=$(printf \'%s\\n\' "$is" | sed \'$d\' | tee "$OWN/answer")', "nothing_told"),
+    (STATION, "-K - 2>/dev/null", "-K - -A \"$token\" 2>/dev/null", "nothing_told"),
+    (ASK, 'answer=$(printf \'%s\\n\' "$is" | sed 1d)', 'answer=$(printf \'%s\\n\' "$is" | sed 1d | tee "$OWN/answer")', "nothing_told"),
+    (STATION, '[ "$(at "$link")" = "$home" ]', "true", "link"),
+    (STATION, '[ -n "$home" ] &&', "", "link"),
+    (STATION, "s#^https://(", "s#^https?://(", "link"),
+    (STATION, "| sed 's/:443$//'", "", "link"),
+    (STATION, '[ -z "$ca" ] || echo "ca $ca"', ":", "link"),
+    (STATION, "// .Servers[0].ServerURL", "", "link"),
+    (STATION, '    *) exit 6 ;;\nesac\nbody', '    *) ;;\nesac\nbody', "asks_for_else"),
+    (STATION, "*..* | *//* | *%2[eEfF]*", "*//* | *%2[eEfF]*", "asks_for_else"),
+    (STATION, "*..* | *//* | *%2[eEfF]*", "*..* | *%2[eEfF]*", "asks_for_else"),
+    (STATION, "*..* | *//* | *%2[eEfF]*", "*..* | *//*", "asks_for_else"),
+    (STATION, "[ ${#path} -le 2000 ] && ", "", "asks_for_else"),
+    (STATION, 'without() { time=$(left) || exit 4; ', 'without() { ', "station_away"),
+    (STATION, '--max-time "$time"', "--max-time 30", "station_away"),
+    (STATION, '|| [ "$token" = "$1" ]; then', "|| true; then", "one_at_a_time"),
+    (STATION, "--max-filesize 16000000", "--max-filesize 1000000", "catalogue"),
     (ASK, 'reason="no way to it"', 'reason="no way to $server"', "nothing_told"),
     (ASK, "(if length == 1 then .[0].value else map(.value) end)", ".[0].value", "inventory"),
     (ASK, '[ "$code" = 200 ] || { say "no inventory', 'true || { say "no inventory', "inventory"),

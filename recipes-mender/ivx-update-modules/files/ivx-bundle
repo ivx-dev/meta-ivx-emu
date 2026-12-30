@@ -36,6 +36,7 @@
 #   /var/lib/ivx/bundles/state     current NAME (or nothing), former NAME (or nothing, or -: none is kept)
 #   /var/lib/ivx/bundles/mark      FORMER NEW: begun and not committed
 #   /var/lib/ivx/bundles/.signed/  the signed files of the plugins that a person put in, for the next bundle (see `persons_part`)
+#   /var/lib/ivx/bundles/highest   NAME VERSION: the highest version of each plugin that this car ever ran, by a bundle or a person (see `had`)
 #   /var/lib/ivx/plugins/.off/     plugins that a person installed, put aside until the new bundle is good, and then gone
 #
 # A plugin's rights on the vehicle come with it: its package has /etc/ivx/vehicle/NAME.scope, and here, as at the image's build
@@ -63,13 +64,16 @@
 #
 # One plugin alone, for the car's marketplace (ivx-hmi, market/README.md: ivx-plugind calls these, and Mender knows nothing of them):
 #   listing FILE   the marketplace's listing out of its artifact, on stdout; nothing is kept
-#   plugin FILE    lays the plugin in this artifact, new or in place of the one that is there
+#   plugin FILE    lays the plugin in this artifact, new or in place of the one that is there; an older version than the car ever ran is refused.
+#                  With `NAME VERSION` behind it: only if it is that one, for who read in an unsigned catalogue what FILE should be
 #   remove NAME    takes a plugin out
 #   off NAME       switches a plugin off: it stays installed, and has no view, no process and no tool of Nina's. `on NAME`: all of that again
 #   mine           what a person changed here: a line each, `added|changed|removed NAME VERSION`
+#   highest        the highest version of each plugin that this car ever ran: a line each, `NAME VERSION`
 #   record         what became of that at an update: a line each, `TIME WHAT`; the last hundred
 # FILE is a Mender artifact of a type that Mender's client has no module for, signed by the release key: checked first, by Mender's own
-# tool. The payload of `plugin` is .rpm files and `bundle`, with the lines `plugin NAME VERSION` and `package ...` as above.
+# tool. What it is good for is read from itself, whoever offered it: interface and machine by rpm from its package, Qt from its header.
+# The payload of `plugin` is .rpm files and `bundle`, with the lines `plugin NAME VERSION` and `package ...` as above.
 # The car makes a bundle of its own from the one that runs, with that plugin put in, exchanged or left out, and lays it as any other: the
 # same checks, trial and way back. It is called BUNDLE+N, and its list has two kinds of lines more, which no bundle from a server may have:
 #   base BUNDLE DIGEST                              the server's, that it began from
@@ -1085,8 +1089,16 @@ opened() {
     mkdir "$WORK/files" && mender-artifact dump --files "$WORK/files" "$1" >/dev/null 2>&1 || no "refused: it cannot be opened"
 }
 
+# The version of Qt that the car has with the bundle in $1 laid, or has now.
+qt_with() {
+    comes=$([ ! -f "$1/bundle" ] || sed -n 's/^package qtbase \([^ ]*\)-[^ -]* .*/\1/p' "$1/bundle")
+    [ -n "$comes" ] || comes=$(rpm -q --qf '%{VERSION}' qtbase 2>/dev/null) || comes=
+    echo "$comes"
+}
+
 # The artifact $1 is one plugin of the marketplace, with its own things alone: $NEW is the folder of its packages, $plugin and $version what it is.
 a_plugin() {
+    to=${NEW:-}                                 # the bundle that it is to go with, when one is being laid
     opened "$1" ivx-plugin 'ivx-plugin-[a-z][a-z0-9-]*-[0-9]+[.][0-9]+[.][0-9]+'
     NEW="$WORK/files"
     [ -f "$NEW/bundle" ] && ! grep -v -E -q '^(plugin [a-z][a-z0-9-]* [0-9]+[.][0-9]+[.][0-9]+|package [A-Za-z0-9][A-Za-z0-9._+-]* [A-Za-z0-9][A-Za-z0-9._+~-]* [0-9a-f]{64} [A-Za-z0-9][A-Za-z0-9._+~-]*[.]rpm)$' "$NEW/bundle" &&
@@ -1095,6 +1107,12 @@ a_plugin() {
     plugin=$(field "$NEW" plugin); version=${plugin#* }; plugin=${plugin% *}
     [ "$title" = "ivx-plugin-$plugin-$version" ] || no "refused: it is called $title and has $plugin $version"
     own_only "$NEW" "$plugin"
+    # It is good for the one Qt that it was built with, and rpm knows only "Qt 6": the signed header says which (ivx-hmi, market/release.py).
+    a_person "$plugin" && return 0
+    built=$(tar -xOf "$1" header.tar.gz 2>/dev/null | tar -xzO headers/0000/meta-data 2>/dev/null | jq -r '.qt | strings' 2>/dev/null) || built=
+    has=$(qt_with "$to")
+    [ -n "$built" ] || no "refused: it does not say with which Qt it was built"
+    [ "$built" = "$has" ] || no "refused: it was built with Qt $built, and this car has ${has:-none}"
 }
 
 # The packages of plugin $2 in the bundle in $1: those that are of it and of no other.
@@ -1199,7 +1217,8 @@ order() {
 }
 
 # The version that the plugin $2 says of itself in the bundle in $1.
-version_of() { yaml_of "$1" "$2" | sed -n "s/^version: *[\"']*\([^ \"'#]*\).*/\1/p"; }      # a word may stand behind it: "0.1.0   # why"
+version_of() { yaml_of "$1" "$2" | version_in; }
+version_in() { sed -n "s/^version: *[\"']*\([^ \"'#]*\).*/\1/p" "$@"; }      # a word may stand behind it: "0.1.0   # why"
 yaml_of() {
     for p in $(of_plugin "$1" "$2"); do
         rpm2cpio "$1/$(list_of "$1" | sed -n "s/^package $p [^ ]* [^ ]* //p")" | cpio -i --quiet --to-stdout ".$PLUGINS/$2/plugin.yaml" 2>/dev/null
@@ -1259,6 +1278,19 @@ exchange_back() {
     [ -z "$1" ] || (cd "$1" && for f in *.rpm; do awk -v f="$f" '$1 == "package" && $NF == f { found = 1 } END { exit !found }' "$AT/.out/bundle" || rm -f "$NEW/$f"; done)
     mv "$AT/.out"/* "$NEW/"
 }
+# The highest version of each plugin that this car ever ran is written down, and `plugin` takes no older one: whoever offers an old one, signed
+# in its day, does not bring its faults back. It is written after a change is good, so that what never ran does not count; a bundle is
+# not held against it, for it is signed as one whole. It never says why something fails: a car that cannot write it is as it was, and what
+# is installed counts in any case. Not of a plugin that says no version of the form N.N.N.
+had() {
+    is=$({ highest; for y in "$PLUGINS"/*/plugin.yaml; do
+            [ -f "$y" ] || continue
+            y=${y%/plugin.yaml}
+            echo "${y##*/} $(version_in "$y/plugin.yaml" | head -n 1)"
+        done; } | grep -x -E -e '[a-z][a-z0-9-]* [0-9]{1,9}([.][0-9]{1,9}){2}' | sort -k1,1 -k2,2V | awk '{ is[$1] = $2 } END { for (p in is) print p, is[p] }' | LC_ALL=C sort)
+    [ "$is" = "$(cat "$AT/highest" 2>/dev/null)" ] || write highest "$is\n" || say "the highest versions could not be written down" >&2
+}
+highest() { cat "$AT/highest" 2>/dev/null || true; }
 newer() { awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, "."); for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 > y[i] + 0); exit 1 }'; }
 
 # What a person did to the plugins of $now is done to $NEW too, and then $name says so. Taken out stays out, but for what belongs to the
@@ -1363,6 +1395,7 @@ change() {
     fi
     write state "current $made\nformer $ran\n"
     rm -f "$AT/mark"
+    had
     clean
 }
 
@@ -1441,6 +1474,7 @@ ArtifactCommit)
     read -r former name _ < "$AT/mark" || no "nothing was begun"
     write state "current $name\nformer $former\n"
     rm -f "$AT/mark" "$AT/.moved"
+    had
     sync
     tell done "" "$(cat "$WORK/header/artifact_name" 2>/dev/null)"
     ;;
@@ -1505,6 +1539,10 @@ plugin | remove)
     if [ "$STATE" = plugin ]; then
         FILE=$(readlink -f "$2") && [ -f "$FILE" ] || no "refused: there is no such file"
         a_plugin "$FILE"
+        [ $# -le 2 ] || [ "$#:$3 ${4:-}" = "4:$plugin $version" ] || no "refused: it is $plugin $version, and another was asked for"
+        had                                     # what is there now, too: the car may have it from before this was written down
+        ever=$(highest | sed -n "s/^$plugin //p")
+        [ -z "$ever" ] || ! newer "$ever" "$version" || no "refused: $plugin $version is older than $ever, which this car had"
         room "$NEW"
         did=added
         if grep -q -E "^own (changed|removed) $plugin " "$AT/$now/bundle"; then did=changed
@@ -1549,6 +1587,7 @@ off | on)
     say "$plugin is switched $STATE"
     ;;
 
+highest) highest ;;
 record)
     cat "$AT/record" 2>/dev/null || true
     ;;

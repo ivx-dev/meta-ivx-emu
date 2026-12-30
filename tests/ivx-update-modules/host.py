@@ -283,7 +283,7 @@ def order(plugin, **more):
     return json.dumps({"name": "ivx-" + plugin, "version": "0.1.0", "strategy": "one_for_one", "max_restarts": 3, "max_seconds": 5, "on_limit": "stop_group", "children": [child | change]} | more, indent=2)
 
 
-def shown(out, name, version, how="good", *more, says=None, shell="1", tree=None, head="", scripts="", mode={}, link=None, twin=None, also="", package=None, alone=None):
+def shown(out, name, version, how="good", *more, says=None, shell="1", tree=None, head="", scripts="", mode={}, link=None, twin=None, also="", package=None, alone=None, arch="noarch"):
     """A plugin as the marketplace has it, of root's and in its own places. more: (file, its text). The arguments after it make wrong ones."""
     package = package or f"ivx-plugin-{name}"
     root, own = out / f"src-{package}-{version}", f"/usr/libexec/ivx/{name}"
@@ -308,12 +308,12 @@ def shown(out, name, version, how="good", *more, says=None, shell="1", tree=None
     # its own folders are its package's, as the recipes have it: they go with it
     mine = sorted({str(d) for f in files for d in pathlib.PurePath(f).parents if str(d).startswith((own, f"/usr/share/ivx/plugins/{name}", "/usr/lib/theia/tree.d"))})
     spec = out / f"{package}-{version}.spec"
-    spec.write_text(f"Name: {package}\nVersion: {version}\nRelease: r0\nSummary: x\nLicense: x\nBuildArch: noarch\n{'' if alone else f'Requires: ivx-system-ui = {shell}'}\n{head}\n%description\nx\n"
+    spec.write_text(f"Name: {package}\nVersion: {version}\nRelease: r0\nSummary: x\nLicense: x\n{'BuildArch: noarch' if arch == 'noarch' else ''}\n{'' if alone else f'Requires: ivx-system-ui = {shell}'}\n{head}\n%description\nx\n"
                     f"%install\nmkdir -p %{{buildroot}}\ncp -a {root}/. %{{buildroot}}/\n{scripts}\n%files\n%defattr(0644,root,root,0755)\n"
                     + "".join(f"%dir {d}\n" for d in mine) + "".join(f"{mode.get(f, '')} {f}\n" for f in [*files, *([link[0]] if link else []), *([twin[1]] if twin and twin[1] not in files else [])]) + also + "\n")
-    r = subprocess.run([*RPMBUILD, "--define", f"_topdir {out}/b-{package}-{version}", "--define", f"_rpmdir {out}/rpms", str(spec)], capture_output=True, text=True)
+    r = subprocess.run([*RPMBUILD, *([] if arch == "noarch" else ["--target", arch]), "--define", f"_topdir {out}/b-{package}-{version}", "--define", f"_rpmdir {out}/rpms", str(spec)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    return out / "rpms/noarch" / f"{package}-{version}-r0.noarch.rpm"
+    return out / "rpms" / arch / f"{package}-{version}-r0.{arch}.rpm"
 
 
 def not_only_its_own():
@@ -585,6 +585,11 @@ class Shop:
         for case, (k, _) in self.nobodys.items():
             (o / "ada" / case / "rpms/noarch").mkdir(parents=True)
             self.artifact("ada-" + case, "persona-ada", "1.1.0", shown(o / "ada" / case, "persona-ada", "1.1.0", "good", *k.get("more", ()), **{"alone": ada("1.1.0"), **{x: y for x, y in k.items() if x != "more"}}))
+        self.artifact("qtother", "chess", "1.1.0", chess["1.1.0"], qt="6.13.0")
+        self.artifact("qtunsaid", "chess", "1.1.0", chess["1.1.0"], qt=None)
+        (o / "one/rpms/aarch64").mkdir(parents=True)
+        self.artifact("machine", "chess", "1.1.0", shown(o / "one", "chess", "1.1.0", arch="aarch64"))
+        self.artifact("chess1.10.0", "chess", "1.10.0", shown(o / "one", "chess", "1.10.0"))
         self.artifact("liar", "chess", "1.1.0", shown(o / "liar", "chess", "1.1.0", says="9.0.0"))
         self.artifact("notits", "chess", "1.1.0", shown(o / "beside", "chess", "1.1.0", says=False))
         self.artifact("cars", "core", "1.1.0", self.rpm["core2"])
@@ -608,20 +613,23 @@ class Shop:
                                            ("listtwo", "release", name, "ivx-marketplace", listing | {"else": "x"}), ("listother", "release", name, "ivx-marketplace", {"else": "x"})):
             self.write(f, key, title, kind, files)
 
-    def write(self, file, key, title, kind, files):
+    def write(self, file, key, title, kind, files, meta=None):
         d = self.out / "single" / file
         d.mkdir(parents=True)
         for f, text in files.items():
             (d / f).write_bytes(text if isinstance(text, bytes) else text.encode())
-        subprocess.run([ARTIFACT, "write", "module-image", "-T", kind, "-n", title, "-t", "ivx-emu", "-o", f"{d}.mender", *(["-k", self.out / f"{key}.key"] if key else []),
+        if meta:
+            pathlib.Path(f"{d}.meta").write_text(json.dumps(meta))
+        subprocess.run([ARTIFACT, "write", "module-image", "-T", kind, "-n", title, "-t", "ivx-emu", "-o", f"{d}.mender", *(["-m", f"{d}.meta"] if meta else []), *(["-k", self.out / f"{key}.key"] if key else []),
                         *(x for f in files for x in ("-f", d / f))], check=True, capture_output=True)
 
-    def artifact(self, file, name, version, *rpms, key="release", title=None, kind="ivx-plugin", edit=str, more={}):
+    def artifact(self, file, name, version, *rpms, key="release", title=None, kind="ivx-plugin", edit=str, more={}, qt="6.12.0"):
         text = f"plugin {name} {version}\n"
         for f in rpms:
             is_ = subprocess.run(["rpm", "-qp", "--qf", "%{NAME} %{VERSION}-%{RELEASE}", f], check=True, capture_output=True, text=True).stdout
             text += f"package {is_} {hashlib.sha256(f.read_bytes()).hexdigest()} {f.name}\n"
-        self.write(file, key, title or f"ivx-plugin-{name}-{version}", kind, {"bundle": edit(text), **{f.name: f.read_bytes() for f in rpms}, **more})
+        self.write(file, key, title or f"ivx-plugin-{name}-{version}", kind, {"bundle": edit(text), **{f.name: f.read_bytes() for f in rpms}, **more},
+                   {"machine": "any"} if name.startswith("persona-") else {"machine": "x86_64", **({"qt": qt} if qt else {})})
 
     def bundle(self, name, *parts, theia="0.3.3", qt="6.12.0", start=None, gone=()):
         """start: a partial one, from that bundle; what it is as a whole is kept beside it, for a car to have and for the next to start from."""
@@ -1449,6 +1457,58 @@ def person_newer(car):
     assert car.mender("libs") and "chess" not in car.has() and car.one("mine")[1] == "" and "chess 1.2.0 is not kept: this car has no signed file of it" in car.said, car.said
 
 
+def older_refused(car):
+    """an older version of a plugin than the car ever ran is refused, also when it was taken out, or came by a bundle; the same one is not, and what never ran does not count"""
+    at = car.at / "var/lib/ivx/bundles/highest"
+    old = "chess 1.1.0 is older than 1.2.0, which this car had"
+    assert car.one("plugin @chess1.1.0")[0] == 0 and "chess 1.1.0\n" in at.read_text() == car.one("highest")[1], car.said
+    assert car.one("plugin @chessbad")[0] == 1 and "chess 1.1.0\n" in at.read_text(), "1.3.0 did not run: it was never had"
+    assert car.one("plugin @chess1.2.0")[0] == 0 and "chess 1.2.0\n" in at.read_text()
+    was = car.state(), car.has()
+    assert car.one("plugin @chess1.1.0")[2].endswith(old) and (car.state(), car.has()) == was, car.said
+    assert car.one("remove chess")[0] == 0 and car.one("plugin @chess1.1.0")[2].endswith(old) and "chess" not in car.has(), car.said
+    assert car.one("plugin @chess1.2.0")[0] == 0 and car.one("plugin @chess1.2.0")[0] == 0, "the same one again: " + car.said
+    assert car.one("plugin @chess1.10.0")[0] == 0 and "chess 1.10.0\n" in at.read_text(), "10 is more than 2: " + car.said
+    assert car.one("plugin @chess1.2.0")[0] == 1 and len([x for x in at.read_text().splitlines() if x.startswith("chess ")]) == 1, at.read_text()
+
+
+def older_by_bundle(car):
+    """what a bundle brought counts too, once it is committed; a bundle itself may bring an older one; and a car from before this was written down knows what it has"""
+    at = car.at / "var/lib/ivx/bundles/highest"
+    assert car.mender("chess1.2.0", commit=False) and not at.exists() and car.module("ArtifactRollback") == 0, car.said
+    car.module("Cleanup")
+    assert car.one("plugin @chess1.1.0")[0] == 0, "it was taken back before it was good: " + car.said
+    assert car.mender("chess1.2.0") and "chess 1.2.0\n" in at.read_text(), car.said
+    at.unlink()
+    assert car.one("plugin @chess1.1.0")[2].endswith("chess 1.1.0 is older than 1.2.0, which this car had") and "chess 1.2.0\n" in at.read_text(), car.said
+    assert car.mender("chess1.1.0") and car.has()["chess"] == "1.1.0" and "chess 1.2.0\n" in at.read_text(), "a bundle is one whole: " + car.said
+    at.write_text("chess 1.0.0\n$(touch /var/play/x) 9.9.9\nchess ../..\n")                                    # what is there counts, whatever is written
+    assert car.one("plugin @chess1.1.0")[0] == 0 and at.read_text() == "chess 1.1.0\n", at.read_text()
+
+
+def other_make(car):
+    """a plugin that was built with another Qt, does not say with which, or is for another machine is refused by what it says itself; with the bundle that brings another Qt a person's is left, and said"""
+    was = car.state(), car.has()
+    for one, why in (("qtother", "it was built with Qt 6.13.0, and this car has 6.12.0"), ("qtunsaid", "it does not say with which Qt it was built"), ("machine", "the packages do not go together")):
+        assert car.one("plugin @" + one)[2] == "refused: " + why and (car.state(), car.has()) == was, car.said
+
+
+def asked_for(car):
+    """with the name and version that were asked for, only that one is taken; half of it is none"""
+    was = car.state(), car.has()
+    for more in ("chess 1.2.0", "radio 1.1.0", "chess", "chess 1.1.0 x", "* *"):
+        code, _, why = car.one("plugin @chess1.1.0 " + more.replace("*", "'*'"))
+        assert code == 1 and (car.state(), car.has()) == was and (len(more.split()) != 2 or why == "refused: it is chess 1.1.0, and another was asked for"), (more, car.said)
+    assert car.one("plugin @chess1.1.0 chess 1.1.0")[0] == 0 and car.has()["chess"] == "1.1.0", car.said
+
+
+def person_other_qt(car):
+    """a bundle with another Qt: a person's plugin of the former one is left out and said, and the bundle goes in"""
+    on(car, "qt12")
+    assert car.one("plugin @chess1.1.0")[0] == 0, car.said
+    assert car.mender("qt13") and "chess" not in car.has() and "chess 1.1.0 is not kept: it was built with Qt 6.12.0, and this car has 6.13.0" in car.said, car.said
+
+
 def heard(car):
     """Where all that the module tells of an update is written from now on."""
     step = car.at / "libexec/ivx-update/step"
@@ -2059,7 +2119,7 @@ def plugin_with_unit(car):
     assert car.one("mine")[1] == "changed own 1.2.0\n" and "start ivx-plugin-own.path" in (car.at / "var/play/begun").read_text()
     code, _, said = car.one("plugin @own1.3.0")
     assert code == 1 and "does not run: the car is as it was" in said and car.has()["own"] == "1.2.0" and not stopped.exists(), said
-    assert car.one("plugin @own1.1.0")[0] == 0 and not stopped.exists(), car.said
+    assert car.one("plugin @own1.2.0")[0] == 0 and not stopped.exists(), car.said
     on(car, "own")
     assert car.mender("ownless") and "own" not in car.has() and "ivx-own-unit" not in car.has(), car.said
     assert sorted(set(stopped.read_text().split())) == ["ivx-plugin-own.path", "ivx-plugin-own.service"]
@@ -2190,7 +2250,7 @@ def switched_off_update(car):
     told()
     assert car.one("remove chess")[0] == 0 and "chess" not in car.has() and (car.at / SWITCHED).read_text() == "radio\n" and groups_of(car)[1] == {"ivx-plugin-radio"}, car.said
     (car.at / SWITCHED).write_text("chess\nradio\n")       # as when a bundle took it out
-    assert car.one("plugin @chess1.1.0")[0] == 0 and "ivx-chess" in groups_of(car)[0] and "ivx-plugin-radio" not in groups_of(car)[0] and (car.at / SWITCHED).read_text() == "radio\n", car.said
+    assert car.one("plugin @chess1.2.0")[0] == 0 and "ivx-chess" in groups_of(car)[0] and "ivx-plugin-radio" not in groups_of(car)[0] and (car.at / SWITCHED).read_text() == "radio\n", car.said
     assert car.mender("2") and car.has()["radio"] == "2" and groups_of(car)[1] == {"ivx-plugin-radio"} and "ivx-plugin-radio" not in groups_of(car)[0], car.said
     asked = (car.at / "var/play/tree").read_text()
     assert "ivx-plugin-radio" not in asked and "--check ivx-plugin-news" in asked, car.said
@@ -2538,7 +2598,7 @@ def theia_cut(place):
 
 
 
-CASES = {f.__name__: f for f in (log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, switched_off, switch_refused, switched_off_update, switched_off_back, switched_off_log, switched_off_start, switched_off_person, switched_off_unit, switched_off_no_door, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, helper, helper_token, set_package, system_part, person_kept, person_partial, person_partial_lays, person_gone, person_lets_go, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (older_refused, older_by_bundle, other_make, asked_for, person_other_qt, log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, switched_off, switch_refused, switched_off_update, switched_off_back, switched_off_log, switched_off_start, switched_off_person, switched_off_unit, switched_off_no_door, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, helper, helper_token, set_package, system_part, person_kept, person_partial, person_partial_lays, person_gone, person_lets_go, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -2550,6 +2610,15 @@ CASES |= {"module_cut_old": module_cut("before-module", "same"), "module_cut_new
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
+    ('[ -z "$ever" ] || ! newer "$ever" "$version" ||', "true ||", "older_refused"),
+    ('    had                                     # what is there now', "    :                                     # what is there now", "older_by_bundle"),
+    ('    rm -f "$AT/mark"\n    had\n    clean', '    rm -f "$AT/mark"\n    clean', "older_refused"),
+    ('    rm -f "$AT/mark" "$AT/.moved"\n    had\n', '    rm -f "$AT/mark" "$AT/.moved"\n', "older_by_bundle"),
+    ("sort -k1,1 -k2,2V", "sort -k1,1 -k2,2", "older_refused"),
+    ('[ -n "$built" ] || no', "true || no", "other_make"),
+    ('[ $# -le 2 ] || [ "$#:$3 ${4:-}" = "4:$plugin $version" ] || no', "true || no", "asked_for"),
+    ('[ "$built" = "$has" ] || no', "true || no", "other_make"),
+    ('has=$(qt_with "$to")', 'has=$(qt_with "")', "person_other_qt"),
     ('mv "$OFF.new" "$OFF"', 'rm "$OFF.new"', "switched_off"),
     ('its_files "$plugin" | sed -n "s,^$PLUGINS/', 'echo "$PLUGINS/$plugin" | sed -n "s,^$PLUGINS/', "switch_refused"),
     ('! stays_on "$plugin" || no "refused: $plugin belongs to the car"', ":", "switch_refused"),

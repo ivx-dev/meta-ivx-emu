@@ -1,0 +1,98 @@
+#!/bin/sh
+# /usr/libexec/ivx-update/station: one request to the car's ground station with the car's own token, for root's programs (ivx-update/ask,
+# ivx-hmi's ivx-plugind). They never see the token: it is in no file, no program's arguments, no answer and no message.
+#   stdin    `METHOD PATH`, a line; behind it the body, JSON, if there is one. What is asked for is on the list below, and nothing else.
+#   stdout   the answer's HTTP status, a line; then its body (16 MB at most). Of a redirection (302) not the body but the link, a line, which
+#            is given only when it is https and at the address of mender.conf's ServerURL; and `ca FILE`, a line, where mender.conf names the
+#            one certificate for it. Who loads the link sends no token there.
+#   ends     0 there is an answer, whatever its status is; 3 the car is not signed in; 4 no way to the station, or not in 60 s;
+#            5 it shows no certificate that this car trusts, or leads elsewhere; 6 that is not asked for here
+# It says nothing, on stderr either: what is asked for can say where the car is driven.
+set -eu
+umask 077
+OWN=/run/ivx-update-own                 # root's alone
+CONF="/etc/mender/mender.conf /var/lib/mender/mender.conf"
+IN=60                                   # seconds for all of it
+
+now() { read -r up _ < /proc/uptime; echo "${up%.*}"; }        # not the clock, which may be set meanwhile
+end=$(($(now) + IN))
+# Asked for as `time=$(left) || exit 4` and by itself: within another $( ), or as a word of a command, its end would be lost.
+left() { l=$((end - $(now))); [ "$l" -gt 0 ] || exit 4; echo "$l"; }
+
+IFS=' ' read -r method path || [ -n "${path:-}" ] || exit 6
+# The length by the shell: {1,2000} in a pattern took grep 180 MB, more than all the rest of this.
+[ ${#path} -le 2000 ] && printf '%s\n' "$path" | grep -q -x -E '/[A-Za-z0-9._~/?=&%+,:-]+' || exit 6
+case "$path" in *..* | *//* | *%2[eEfF]*) exit 6 ;; esac
+case "$method ${path%%\?*}" in
+    "GET /depot/v1/"* | "POST /api/devices/v2/deployments/device/deployments/next" | "GET /api/devices/v1/deployments/device/deployments/next" | \
+        "PUT /api/devices/v1/inventory/device/attributes") ;;
+    *) exit 6 ;;
+esac
+body=$(jq -c . 2>/dev/null) || exit 6     # by itself: of a pipe only the last program's word counts
+body=$(printf %s "$body" | jq -r '"data-raw = " + (tojson | tojson)')
+
+# $2: the seconds for it
+auth() { timeout "$2" busctl --system --json=short call io.mender.AuthenticationManager /io/mender/AuthenticationManager io.mender.Authentication1 "$1" 2>/dev/null; }
+# Sets token and server; not 0: the client has none. The server is mender-auth's own proxy on this car, http://127.0.0.1:PORT, another port with
+# each token: it goes on to the update server by TLS (client 5.2.1, mender-auth/ipc/server.cpp). Only if that cannot start, the server itself.
+OF_THE_CAR='http://(127[.]0[.]0[.]1|localhost|\[::1\]):[1-9][0-9]{0,4}/?'
+known() {
+    time=$(left) || exit 4
+    is=$(auth GetJwtToken "$time") || return 1
+    token=$(printf %s "$is" | jq -r '.data[0] // ""' 2>/dev/null) && server=$(printf %s "$is" | jq -r '.data[1] // ""' 2>/dev/null) || return 1
+    printf %s "$token" | grep -q -x -E '[A-Za-z0-9._=-]+' && printf %s "$server" | grep -q -x -E "https://[]A-Za-z0-9.:/_[-]+|$OF_THE_CAR"
+}
+# A token other than $1 (empty: any): one that somebody else had made meanwhile, or a new one. Nobody else asks for one while the client's
+# daemon does not go to its server; of these programs one at a time, by the lock.
+other() {
+    time=$(left) || exit 4
+    exec 8> "$OWN/station.lock" && flock -w "$time" 8 || exit 4
+    if ! known || [ "$token" = "$1" ]; then
+        time=$(left) || exit 4
+        auth FetchJwtToken "$time" >/dev/null || return 1
+        n=0
+        until known && [ "$token" != "$1" ]; do
+            n=$((n + 1)); [ $n -le 15 ] || return 1
+            time=$(left) || exit 4
+            sleep 1
+        done
+    fi
+    exec 8>&-
+}
+
+# No token: that the car is not signed in is only said when there was time enough to know it.
+without() { time=$(left) || exit 4; exit 3; }
+
+known || other "" || without
+for try in first second; do
+    rc=0
+    time=$(left) || exit 4
+    # All goes to curl on its stdin: arguments can be seen.
+    is=$(printf 'url = "%s%s"\nrequest = "%s"\nheader = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n%s\nwrite-out = "\\n%%{http_code} %%{redirect_url}"\n' \
+        "${server%/}" "$path" "$method" "$token" "$body" | curl -q -s --proto "=${server%%:*}" --noproxy 127.0.0.1,localhost,::1 --connect-timeout 10 --max-time "$time" --max-filesize 16000000 -K - 2>/dev/null) || rc=$?
+    case $rc in
+        0) ;;
+        35 | 51 | 58 | 59 | 60 | 77) exit 5 ;;
+        *) exit 4 ;;
+    esac
+    end_line=$(printf '%s\n' "$is" | tail -n 1)
+    code=${end_line%% *}
+    [ "$code" = 401 ] && [ $try = first ] || break
+    other "$token" || without
+done
+
+if [ "$code" != 302 ]; then
+    echo "$code"
+    printf '%s\n' "$is" | sed '$d'
+    exit 0
+fi
+link=${end_line#* }
+of() { for f in $CONF; do [ ! -f "$f" ] || jq -r "$1 // empty" "$f" 2>/dev/null; done | head -n 1; }
+# https://HOST[:PORT] of an address, in small letters; nothing: it has another form, a name before an @ too.
+at() { printf '%s\n' "$1" | sed -n -E 's#^https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?([/?].*)?$#\1\2#p' | tr 'A-Z' 'a-z' | sed 's/:443$//'; }
+home=$(at "$(of '(.ServerURL // .Servers[0].ServerURL)')")
+[ -n "$home" ] && [ "$(at "$link")" = "$home" ] && [ ${#link} -le 4000 ] && printf '%s\n' "$link" | grep -q -x -E '[!-~]+' || exit 5
+echo 302
+printf '%s\n' "$link"
+ca=$(of .ServerCertificate)
+[ -z "$ca" ] || echo "ca $ca"

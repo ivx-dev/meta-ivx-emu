@@ -2,7 +2,7 @@ SUMMARY = "Mender's update module for IVX: a bundle of the application with its 
 LICENSE = "Apache-2.0"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
 SRC_URI = "file://ivx-bundle file://ivx-bundle-resume.service file://Sync_Enter_10_parked file://mender-inventory-ivx file://vehicle-domains \
-           file://ivx-update-ask file://ivx-update-step file://ivx-update.conf file://ivx-update-ask.path file://ivx-update-ask.service \
+           file://ivx-update-ask file://ivx-update-station file://ivx-update-step file://ivx-update.conf file://ivx-update-ask.path file://ivx-update-ask.service \
            file://ivx-update-inventory.service file://ivx-update-inventory.timer file://ivx-update-first.service file://ivx-update-first.timer \
            file://Sync_Enter_05_ivx_consent file://Download_Leave_50_ivx_same file://Download_Error_50_ivx_failed file://Idle_Enter_50_ivx_over"
 S = "${UNPACKDIR}"
@@ -23,6 +23,7 @@ do_install() {
     # The update that a person starts (ivx-docs, IVX-PLT-UPD): UCM asks, this answers.
     install -D -m 0755 ${S}/ivx-update-ask ${D}${libexecdir}/ivx-update/ask
     install -m 0755 ${S}/ivx-update-step ${D}${libexecdir}/ivx-update/step
+    install -m 0755 ${S}/ivx-update-station ${D}${libexecdir}/ivx-update/station
     install -D -m 0644 ${S}/ivx-update.conf ${D}${nonarch_libdir}/tmpfiles.d/ivx-update.conf
     for one in ivx-update-ask.path ivx-update-ask.service ivx-update-inventory.service ivx-update-inventory.timer ivx-update-first.service ivx-update-first.timer; do
         install -m 0644 ${S}/$one ${D}${systemd_system_unitdir}/
@@ -44,7 +45,7 @@ FILES:${PN} = "${sysconfdir}/ivx/plugin-logs ${datadir}/mender/modules/v3 ${data
 # rpm2cpio | cpio reads a package's scope file, openssl signs its token; theia-state says whether the car is parked
 # mender-artifact checks and opens one plugin's artifact and the marketplace's listing; flock: one change at a time
 RDEPENDS:${PN} = "rpm mender-update mender-artifact util-linux-flock findutils cpio openssl-bin theia-services"
-# ivx-update/ask: the server by curl, its answers by jq, the token by busctl (systemd); the group of who may ask. ivx-bundle: oFono's
+# ivx-update/station: the server by curl, its answers by jq, the token by busctl (systemd). ivx-update/ask: the group of who may ask. ivx-bundle: oFono's
 # calls by busctl and jq, each question within coreutils' timeout
 RDEPENDS:${PN} += "curl jq mender-auth coreutils ivx-service-users"
 # an image with nothing of the application gets it with its first bundle

@@ -15,6 +15,7 @@ umask 022
 AT=/run/ivx-update
 OWN=/run/ivx-update-own                 # root's alone. begun: Mender's client went to its server by the agreement, for the release in it
 STEP=/usr/libexec/ivx-update/step
+STATION=/usr/libexec/ivx-update/station
 LAYS=/var/lib/ivx/bundles/.lock         # ivx-bundle holds it while it lays something
 LEFT=10800                              # seconds; UCM believes an update for as long
 VALID=1800                              # seconds that an agreement is good for
@@ -24,45 +25,18 @@ say() { echo "ivx-update: $*"; }
 roots() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %u "$1")" = 0 ]; }
 put() { cat > "$OWN/$1" && mv -T -f "$OWN/$1" "$AT/$1"; }
 
-auth() { busctl --system --json=short call io.mender.AuthenticationManager /io/mender/AuthenticationManager io.mender.Authentication1 "$1" 2>/dev/null; }
-# Sets token and server; not 0: the client has none. The server is mender-auth's own proxy on this car, http://127.0.0.1:PORT, another port with
-# each token: it goes on to the update server by TLS (client 5.2.1, mender-auth/ipc/server.cpp). Only if that cannot start, the server itself.
-OF_THE_CAR='http://(127[.]0[.]0[.]1|localhost|\[::1\]):[1-9][0-9]{0,4}/?'
-known() {
-    is=$(auth GetJwtToken) || return 1
-    token=$(printf %s "$is" | jq -r '.data[0] // ""' 2>/dev/null) && server=$(printf %s "$is" | jq -r '.data[1] // ""' 2>/dev/null) || return 1
-    printf %s "$token" | grep -q -x -E '[A-Za-z0-9._=-]+' && printf %s "$server" | grep -q -x -E "https://[]A-Za-z0-9.:/_[-]+|$OF_THE_CAR"
-}
-# A new token: nobody else asks for one while the client's daemon does not go to its server.
-anew() {
-    old=${token:-}
-    auth FetchJwtToken >/dev/null || return 1
-    n=0
-    while [ $n -lt 15 ]; do
-        ! known || [ "$token" = "$old" ] || return 0
-        n=$((n + 1)); sleep 1
-    done
-    return 1
-}
-# METHOD PATH, the body (JSON, or nothing) on stdin. Sets code and answer; not 0: why is in reason. All goes to curl on its stdin: arguments can be seen.
+# METHOD PATH, the body (JSON, or nothing) on stdin. Sets code and answer; not 0: why is in reason. The token is ivx-update/station's matter.
 request() {
-    body=$(jq -c . | jq -r '"data-raw = " + (tojson | tojson)')
-    code="" answer=""
-    known || anew || { reason="the car is not signed in to it"; return 1; }
-    for try in first second; do
-        rc=0
-        is=$(printf 'url = "%s%s"\nrequest = "%s"\nheader = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n%s\nwrite-out = "\\n%%{http_code}"\n' \
-            "${server%/}" "$2" "$1" "$token" "$body" | curl -q -s --proto "=${server%%:*}" --noproxy 127.0.0.1,localhost,::1 --connect-timeout 10 --max-time 30 --max-filesize 1000000 -K - 2>/dev/null) || rc=$?
-        case $rc in
-            0) ;;
-            35 | 51 | 58 | 59 | 60 | 77) reason="it does not show a certificate that this car trusts"; return 1 ;;
-            *) reason="no way to it"; return 1 ;;
-        esac
-        code=$(printf '%s\n' "$is" | tail -n 1)
-        answer=$(printf '%s\n' "$is" | sed '$d')
-        [ "$code" = 401 ] && [ $try = first ] || break
-        anew || { reason="the car is not signed in to it"; return 1; }
-    done
+    rc=0 code="" answer=""
+    is=$({ echo "$1 $2"; cat; } | "$STATION") || rc=$?
+    case $rc in
+        0) ;;
+        3) reason="the car is not signed in to it"; return 1 ;;
+        5) reason="it does not show a certificate that this car trusts"; return 1 ;;
+        *) reason="no way to it"; return 1 ;;
+    esac
+    code=$(printf '%s\n' "$is" | head -n 1)
+    answer=$(printf '%s\n' "$is" | sed 1d)
 }
 
 # `begun` is older than three hours, and nothing is being laid: the client ended before it could say so. While ivx-bundle holds its lock it is no
