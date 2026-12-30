@@ -43,7 +43,7 @@ SUMMARY:ivx-vehicle-domains = "Whose each domain of the vehicle's signals is"
 FILES:ivx-vehicle-domains = "${datadir}/ivx/vehicle-domains"
 FILES:${PN} = "${sysconfdir}/ivx/plugin-logs ${datadir}/mender/modules/v3 ${datadir}/mender/inventory ${sysconfdir}/mender/scripts ${systemd_system_unitdir} ${libexecdir}/ivx-update ${nonarch_libdir}/tmpfiles.d"
 # rpm2cpio | cpio reads a package's scope file, openssl signs its token; theia-state says whether the car is parked
-# mender-artifact checks and opens one plugin's artifact and the marketplace's listing; flock: one change at a time
+# mender-artifact checks and opens one plugin's artifact; flock: one change at a time
 RDEPENDS:${PN} = "rpm mender-update mender-artifact util-linux-flock findutils cpio openssl-bin theia-services"
 # ivx-update/station: the server by curl, its answers by jq, the token by busctl (systemd). ivx-update/ask: the group of who may ask. ivx-bundle: oFono's
 # calls by busctl and jq, each question within coreutils' timeout

@@ -15,7 +15,7 @@ ivx-audiod ivx-audiod.service tree | not moved yet | IVX-PLT-SUP §8 step 4
 ivx-dials-standin ivx-dials-standin.service tree | not moved yet | IVX-PLT-SUP §8 step 4
 ivx-system-ui ivx-system-ui.service tree | needs the compositor and the session's user first | IVX-PLT-SUP §8 step 6
 ivx-system-ui ivx-plugind@.service request | lays plugins as root, which the supervisor is not | stays
-ivx-system-ui ivx-plugind-look@.service oneshot | a look at the listing, by its timer | stays
+ivx-system-ui ivx-plugind-look@.service oneshot | a look at what the station offers, by its timer | stays
 ivx-navigation-system ivx-navigation-maps@.service request | asks the station with the car's token, which only root has | stays
 ivx-audiod ivx-target.service oneshot | sets what this kind of board needs | stays
 

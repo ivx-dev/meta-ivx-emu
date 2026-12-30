@@ -523,7 +523,7 @@ class Shop:
         self.single()
 
     def single(self):
-        """Artifacts of one plugin, and of the listing."""
+        """Artifacts of one plugin."""
         o = self.out
         for d in ("one", "trust", "liar", "lone"):
             (o / d / "rpms/noarch").mkdir(parents=True)
@@ -595,6 +595,7 @@ class Shop:
         self.artifact("cars", "core", "1.1.0", self.rpm["core2"])
         good = chess["1.1.0"]
         self.artifact("stranger", "chess", "1.1.0", good, key="stranger")
+        self.artifact("sparekey", "chess", "1.1.0", good, key="spare")
         self.artifact("unsigned", "chess", "1.1.0", good, key=None)
         self.artifact("kind", "chess", "1.1.0", good, kind="ivx-bundle")
         self.artifact("title", "chess", "1.1.0", good, title="ivx-plugin-chess-1.2.0")
@@ -606,12 +607,6 @@ class Shop:
         spoiled = bytearray((o / "single/chess1.1.0.mender").read_bytes())
         spoiled[len(spoiled) // 2] ^= 1
         (o / "single/spoiled.mender").write_bytes(spoiled)
-        name, listing = "marketplace-20261226", {"marketplace.json": '{"schema": 2, "number": 7}\n'}
-        for f, key, title, kind, files in (("list", "release", name, "ivx-marketplace", listing), ("listspare", "spare", name, "ivx-marketplace", listing),
-                                           ("liststranger", "stranger", name, "ivx-marketplace", listing), ("listunsigned", None, name, "ivx-marketplace", listing),
-                                           ("listcalled", "release", "bundle-20261226", "ivx-marketplace", listing), ("listkind", "release", name, "ivx-bundle", listing),
-                                           ("listtwo", "release", name, "ivx-marketplace", listing | {"else": "x"}), ("listother", "release", name, "ivx-marketplace", {"else": "x"})):
-            self.write(f, key, title, kind, files)
 
     def write(self, file, key, title, kind, files, meta=None):
         d = self.out / "single" / file
@@ -1850,13 +1845,6 @@ def config_other_target(car):
 
 # ---- one plugin alone
 
-def listing(car):
-    """the marketplace's listing: by either key, and nothing is kept"""
-    for f in ("list", "listspare"):
-        assert car.one("listing @" + f)[:2] == (0, '{"schema": 2, "number": 7}\n'), car.said
-    untouched(car)
-
-
 def list_after_gone(car):
     """a bundle's list on top of a partial one: what that one let go is not asked for again, and what it has and the new one lacks still is"""
     def made(name, start, *parts, gone=()):
@@ -1879,18 +1867,6 @@ def list_after_gone(car):
     assert code == 1 and "older than in the start: ivx-system-ui 1-r0, which had 2-r0" in said, said
     back, code, said = made("l4-back", third, "ui1", "core1", "news1")
     assert code == 0 and "from l3 " in (back / "bundle").read_text(), said
-
-
-def listing_refused(car):
-    """a listing of a stranger, unsigned, of another name or kind, or of more than itself: not a byte of it is told"""
-    for f, why in {"liststranger": "not signed", "listunsigned": "not signed", "listcalled": "is called bundle", "listkind": "another kind", "listtwo": "no listing", "listother": "no listing",
-                   "chess1.1.0": "another kind", "nofile": "no such file"}.items():
-        code, out, said = car.one("listing @" + f)
-        assert code == 1 and out == "" and why in said, (f, code, out, said)
-    for k in ("release", "spare"):
-        (car.at / f"trust/{k}.pem").write_text("")
-    assert car.one("listing @list")[::2] == (1, "refused: it is not signed by this fleet's release key"), car.said
-    untouched(car)
 
 
 def plugin_alone(car):
@@ -2055,11 +2031,22 @@ def plugin_refused(car):
     """what is not signed, not what it is called, not whole, not a plugin's alone, or not for this car: refused before anything is laid"""
     for f, why in {"stranger": "not signed", "unsigned": "not signed", "spoiled": "not signed", "kind": "another kind", "called": "is called bundle-9", "title": "and has chess 1.1.0",
                    "sum": "the plugin's packages are not whole", "line": "none of a plugin", "two": "none of a plugin", "more": "not those of its list", "liar": "another version of itself", "notits": "ivx-plugin-chess is not of the plugin",
-                   "cars": "may not have: the package nina-car-core", "wide": "may not have: /etc/ivx/vehicle/news.scope", "elsewhere": "do not go together", "list": "another kind", "nofile": "no such file"}.items():
+                   "cars": "may not have: the package nina-car-core", "wide": "may not have: /etc/ivx/vehicle/news.scope", "elsewhere": "do not go together", "nofile": "no such file"}.items():
         code, _, said = car.one("plugin @" + f)
         assert code == 1 and why in said, (f, code, said)
+        assert f != "called" or "and has" not in said, "a name that is no plugin's is refused before its payload is opened: " + said
         untouched(car)
     assert not (car.at / "var/lib/ivx/bundles/.work").exists()
+    for k in ("release", "spare"):
+        (car.at / f"trust/{k}.pem").write_text("")
+    code, _, said = car.one("plugin @chess1.1.0")
+    assert code == 1 and "not signed" in said, "a car without a key takes nothing: " + said
+    untouched(car)
+
+
+def plugin_spare_key(car):
+    """the fleet's second key counts as the first does: a plugin that it signed is laid"""
+    assert car.one("plugin @sparekey")[0] == 0 and car.has() == all_of("1") | {"chess": "1.1.0"}, car.said
 
 
 def plugin_own_only(car):
@@ -2598,7 +2585,7 @@ def theia_cut(place):
 
 
 
-CASES = {f.__name__: f for f in (older_refused, older_by_bundle, other_make, asked_for, person_other_qt, log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, listing, list_after_gone, listing_refused, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, switched_off, switch_refused, switched_off_update, switched_off_back, switched_off_log, switched_off_start, switched_off_person, switched_off_unit, switched_off_no_door, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, helper, helper_token, set_package, system_part, person_kept, person_partial, person_partial_lays, person_gone, person_lets_go, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (older_refused, older_by_bundle, other_make, asked_for, person_other_qt, log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, list_after_gone, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_spare_key, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, switched_off, switch_refused, switched_off_update, switched_off_back, switched_off_log, switched_off_start, switched_off_person, switched_off_unit, switched_off_no_door, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, helper, helper_token, set_package, system_part, person_kept, person_partial, person_partial_lays, person_gone, person_lets_go, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -2750,11 +2737,9 @@ CONTROLS = [
     ("grep -q -x -E 'kind: *persona *(#.*)?'", "true", "plugin_persona"),
     ("\\1 in its manifest/p", "/;d", "plugin_persona"),
     ('[ -n "$ours" ] ||', "true ||", "plugin_refused"),
-    ('[ -n "$ours" ] ||', "true ||", "listing_refused"),
-    ("for one in release.pem spare.pem; do", "for one in release.pem; do", "listing"),
-    ('[ "$(printf \'%s\\n\' "$is" | sed -n \'s/^  - Type: //p\')" = "$2" ] ||', "true ||", "listing_refused"),
-    ('grep -q -x -E -e "$3" ||', "true ||", "listing_refused"),
-    ('[ "$(ls -A "$WORK/files")" = marketplace.json ] ||', "true ||", "listing_refused"),
+    ("for one in release.pem spare.pem; do", "for one in release.pem; do", "plugin_spare_key"),
+    ('[ "$(printf \'%s\\n\' "$is" | sed -n \'s/^  - Type: //p\')" = "$2" ] ||', "true ||", "plugin_refused"),
+    ('grep -q -x -E -e "$3" ||', "true ||", "plugin_refused"),
     ('[ "$title" = "ivx-plugin-$plugin-$version" ] ||', "true ||", "plugin_refused"),
     ("[ \"$(grep -c '^plugin ' \"$NEW/bundle\")\" = 1 ] ||", "true ||", "plugin_refused"),
     ('|| no "refused: its files are not those of its list"', "|| true", "plugin_refused"),

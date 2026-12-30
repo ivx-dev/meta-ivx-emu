@@ -63,7 +63,6 @@
 #                on what it knows of a car, before anything is sent: one rule for both. IVX_CHECK_* say where that lies.
 #
 # One plugin alone, for the car's marketplace (ivx-hmi, market/README.md: ivx-plugind calls these, and Mender knows nothing of them):
-#   listing FILE   the marketplace's listing out of its artifact, on stdout; nothing is kept
 #   plugin FILE    lays the plugin in this artifact, new or in place of the one that is there; an older version than the car ever ran is refused.
 #                  With `NAME VERSION` behind it: only if it is that one, for who read in an unsigned catalogue what FILE should be
 #   remove NAME    takes a plugin out
@@ -1518,14 +1517,6 @@ resume)                                         # at the car's start, before any
         back "$former" "$name" || no "back failed: a person is needed"
     fi
     ;;
-listing)
-    FILE=$(readlink -f "$2") && [ -f "$FILE" ] || no "refused: there is no such file"
-    WORK=$(mktemp -d) && trap 'rm -rf "$WORK"' EXIT
-    opened "$FILE" ivx-marketplace 'marketplace-20[0-9]{6,12}'
-    [ "$(ls -A "$WORK/files")" = marketplace.json ] || no "refused: it is no listing"
-    cat "$WORK/files/marketplace.json"
-    ;;
-
 plugin | remove)
     alone -n || no "an update is being laid"
     [ ! -f "$AT/mark" ] || no "an update is being laid"
