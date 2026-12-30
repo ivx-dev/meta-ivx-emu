@@ -11,7 +11,7 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda
 SRC_URI = "file://src file://ivx-flexgw-sim.service file://ivx-flexgw-sim.default \
            file://ivx-flexgw-sim.scope file://ivxemu.scope file://flexgw-start.json"
 S = "${UNPACKDIR}/src"
-PR = "r1"
+PR = "r2"
 # jsoncpp is linked statically; gRPC, protobuf and libcrypto are in the image already.
 # kuksa-databroker brings the interface files.
 DEPENDS = "grpc grpc-native protobuf protobuf-native openssl jsoncpp kuksa-databroker"

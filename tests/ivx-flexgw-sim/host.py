@@ -192,7 +192,8 @@ def rests(link, broker_port):
     speed, moving = "Vehicle.Speed", "Vehicle.IsMoving"
     other = {"Vehicle.ADAS.ABS.IsEngaged": (False, True), "Vehicle.ADAS.EBA.IsEngaged": (False, True), "Vehicle.ADAS.ESC.IsEngaged": (False, True),
              "Vehicle.Body.Raindetection.Intensity": (0, 60), "Vehicle.Body.Windshield.Front.Wiping.Mode": ("OFF", "FAST"),
-             "Vehicle.Exterior.AirTemperature": (12, 31), "Vehicle.Exterior.Humidity": (55, 90), moving: (False, True)}
+             "Vehicle.Exterior.AirTemperature": (12, 31), "Vehicle.Exterior.Humidity": (55, 90), moving: (False, True),
+             "Vehicle.Cabin.Door.Row2.DriverSide.IsChildLockActive": (False, True), "Vehicle.Cabin.Door.Row2.PassengerSide.IsChildLockActive": (False, True)}
     stub = val_pb2_grpc.VALStub(grpc.insecure_channel(f"127.0.0.1:{broker_port}"))
 
     def said(*paths):
