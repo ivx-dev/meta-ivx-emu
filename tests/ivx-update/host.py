@@ -554,6 +554,8 @@ def asks_for_else(car):
                  "GET /depot/v1//x", "GET /depot/v1/a%2Fb", 'GET /depot/v1/"\nurl = "http://x', "GET /depot/v1/a b", "GET https://example.org/depot/v1/x", "GET @example.org/depot/v1/x", "PUT /api/devices/v1/inventory/device/attributes/x",
                  "GET /depot/v1/" + "x" * 3000, "GET /depot/v1/catalog\n{not json"):
         assert station(car, says) == (6, "") and not car.requests() and not car.told("bus"), says
+    greedy = re.search(r"^(?! *#).*\{\d*,\d{3,}\}", car.texts["ivx-update-station"], re.M)
+    assert not greedy, f"grep takes some 100 MB for such a pattern, and the maps' service has 256 MB in all: {greedy[0]}"
 
 
 def station_away(car):
@@ -693,6 +695,7 @@ CONTROLS = [
     (STATION, "*..* | *//* | *%2[eEfF]*", "*..* | *%2[eEfF]*", "asks_for_else"),
     (STATION, "*..* | *//* | *%2[eEfF]*", "*..* | *//*", "asks_for_else"),
     (STATION, "[ ${#path} -le 2000 ] && ", "", "asks_for_else"),
+    (STATION, "-E '[!-~]+'", "-E '[!-~]{1,4000}'", "asks_for_else"),
     (STATION, 'without() { time=$(left) || exit 4; ', 'without() { ', "station_away"),
     (STATION, '--max-time "$time"', "--max-time 30", "station_away"),
     (STATION, '|| [ "$token" = "$1" ]; then', "|| true; then", "one_at_a_time"),
