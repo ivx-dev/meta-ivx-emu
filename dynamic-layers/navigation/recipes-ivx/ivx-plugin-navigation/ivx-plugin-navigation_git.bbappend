@@ -9,8 +9,8 @@ pkg_postinst:ivx-navigation-system() {
     fi
 }
 
-# Which server this machine loads its maps from (the plugin's README.md, "Maps by region"). Said by the machine's configuration: without
-# it there is no file, and the panel says that this car has no server for maps.
+# The maps come from the ground station's depot. A machine whose fleet has none can name a server of its own (the plugin's README.md, "Maps by
+# region"); without it there is no such file.
 IVX_MAPS_SERVER ??= ""
 do_install:append() {
     if [ -n "${IVX_MAPS_SERVER}" ]; then
