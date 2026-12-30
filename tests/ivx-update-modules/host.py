@@ -536,6 +536,14 @@ class Shop:
                           ("/usr/share/ivx/plugins/chess/view/Card.qml", "x")) for v in ("1.1.0", "1.2.0")}
         for v, f in chess.items():
             self.artifact("chess" + v, "chess", v, f)
+        # Its rights on the vehicle come by a bundle alone, and each side has them as one word (meta-ivx, ivx-plugin-interface.bbclass)
+        for v, more in (("1", ""), ("2", "\nread:Vehicle.Width")):
+            self.rpm["chessrights" + v] = package(o, "ivx-chess-system", v, files=[(scope % "chess", "group:ivx-chess\nread:Vehicle.Speed" + more)], gives=f"ivx-plugin-rights(chess.{v * 16})")
+            self.bundle("rights" + v, "ui1", "core1", "radio1", "news1", "chessrights" + v)
+        self.bundle("rightskept", "ui1", "core1", "radio1", "news1", "chessrights1", "lib1", "lib2")
+        for file, v, word in (("same", "1.1.0", "chess." + "1" * 16), ("more", "1.2.0", "chess." + "2" * 16), ("others", "1.3.0", "news." + "1" * 16)):
+            (o / "rights" / file / "rpms/noarch").mkdir(parents=True)
+            self.artifact("rights-" + file, "chess", v, shown(o / "rights" / file, "chess", v, head=f"Requires: ivx-plugin-rights({word})"))
         for name in ("zone", "update", "a" * 28):       # names that are another's in the car, and one that is too long for a user
             self.artifact(name, name, "1.0.0", shown(o / "one", name, "1.0.0"))
         for v in ("1.0.0", "1.1.0"):                    # one that names no log, as the marketplace has them
@@ -1502,6 +1510,31 @@ def person_other_qt(car):
     on(car, "qt12")
     assert car.one("plugin @chess1.1.0")[0] == 0, car.said
     assert car.mender("qt13") and "chess" not in car.has() and "chess 1.1.0 is not kept: it was built with Qt 6.12.0, and this car has 6.13.0" in car.said, car.said
+
+
+def plugin_rights(car):
+    """a plugin that was built with other rights than the car has for it is refused, in words that say what helps, and nothing is changed; after the bundle with those rights it is taken"""
+    why = "this version needs a system update first"
+    code, _, said = car.one("plugin @rights-same")               # a car that has none for it
+    assert code == 1 and why in said, said
+    untouched(car)
+    on(car, "rights1")
+    before = car.has(), laid(car), car.state()
+    for other in ("more", "others"):
+        code, _, said = car.one("plugin @rights-" + other)
+        assert code == 1 and why in said and (car.has(), laid(car), car.state()) == before, (other, said)
+    assert car.one("plugin @rights-same")[0] == 0 and car.has() == before[0] | {"chess": "1.1.0"}, car.said
+    assert car.one("plugin @rights-more")[0] == 1 and why in car.said and car.has()["chess"] == "1.1.0", car.said
+    # The bundle has other rights than the person's plugin was built with: it is left out and said, and the bundle goes in
+    assert car.mender("rights2") and "chess" not in car.has() and "chess 1.1.0 is not kept: " + why in car.said, car.said
+    assert car.one("plugin @rights-more")[0] == 0 and car.has()["chess"] == "1.2.0", car.said
+
+
+def plugin_rights_kept(car):
+    """a person's plugin goes along with a bundle that has the rights it was built with"""
+    on(car, "rights1")
+    assert car.one("plugin @rights-same")[0] == 0, car.said
+    assert car.mender("rightskept") and car.has()["chess"] == "1.1.0", car.said
 
 
 def heard(car):
@@ -2585,7 +2618,7 @@ def theia_cut(place):
 
 
 
-CASES = {f.__name__: f for f in (older_refused, older_by_bundle, other_make, asked_for, person_other_qt, log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, list_after_gone, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_spare_key, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, switched_off, switch_refused, switched_off_update, switched_off_back, switched_off_log, switched_off_start, switched_off_person, switched_off_unit, switched_off_no_door, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, helper, helper_token, set_package, system_part, person_kept, person_partial, person_partial_lays, person_gone, person_lets_go, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (plugin_rights, plugin_rights_kept, older_refused, older_by_bundle, other_make, asked_for, person_other_qt, log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, list_after_gone, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_spare_key, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, switched_off, switch_refused, switched_off_update, switched_off_back, switched_off_log, switched_off_start, switched_off_person, switched_off_unit, switched_off_no_door, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, helper, helper_token, set_package, system_part, person_kept, person_partial, person_partial_lays, person_gone, person_lets_go, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -2597,6 +2630,8 @@ CASES |= {"module_cut_old": module_cut("before-module", "same"), "module_cut_new
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
+    ('printf '"'%s\\n'"' "$has" | grep -q -x -F -e "$asks" || no', "true || no", "plugin_rights"),
+    ('has=$(rights_with "$plugin" "$to")', 'has=$(rights_with "$plugin" "")', "plugin_rights"),
     ('[ -z "$ever" ] || ! newer "$ever" "$version" ||', "true ||", "older_refused"),
     ('    had                                     # what is there now', "    :                                     # what is there now", "older_by_bundle"),
     ('    rm -f "$AT/mark"\n    had\n    clean', '    rm -f "$AT/mark"\n    clean', "older_refused"),
@@ -2707,7 +2742,7 @@ CONTROLS = [
     ("--triggers --filetriggers \"$f\"", "--triggers \"$f\"", "plugin_own_only"),
     ("--obsoletes --conflicts", "--obsoletes", "plugin_own_only"),
     ("--obsoletes --conflicts", "--conflicts", "plugin_own_only"),
-    ("rpm -qp --provides", "true --provides", "plugin_own_only"),
+    ('rpm -qp --provides "$f"', 'true --provides "$f"', "plugin_own_only"),
     ('|| { echo "the word $word"; continue; }', "", "plugin_own_only"),
     ('echo "$word, which is of" $of', "true", "plugin_own_only"),
     ('|| { echo "$path, which cannot be read"; continue; }', "", "plugin_own_only"),

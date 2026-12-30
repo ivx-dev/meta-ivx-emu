@@ -1112,6 +1112,17 @@ a_plugin() {
     has=$(qt_with "$to")
     [ -n "$built" ] || no "refused: it does not say with which Qt it was built"
     [ "$built" = "$has" ] || no "refused: it was built with Qt $built, and this car has ${has:-none}"
+    has=$(rights_with "$plugin" "$to")
+    for asks in $(for f in "$NEW"/*.rpm; do rpm -qp --requires "$f" 2>/dev/null; done | grep '^ivx-plugin-rights('); do
+        printf '%s\n' "$has" | grep -q -x -F -e "$asks" || no "refused: this version needs a system update first: it was built with other rights on the vehicle than this car has for it"
+    done
+}
+
+# With which rights on the vehicle the plugin $1 is served here: words of its ivx-NAME-system, of the bundle in $2 when that brings it, else of
+# the car. The lists are a bundle's alone to bring, and a plugin built with others than the car's would ask in vain, and nobody would know why.
+rights_with() {
+    its=$([ ! -f "$2/bundle" ] || sed -n "s/^package ivx-$1-system [^ ]* [^ ]* //p" "$2/bundle")
+    if [ -n "$its" ]; then rpm -qp --provides "$2/$its" 2>/dev/null; else rpm -q --provides "ivx-$1-system" 2>/dev/null; fi | grep '^ivx-plugin-rights(' || true
 }
 
 # The packages of plugin $2 in the bundle in $1: those that are of it and of no other.
