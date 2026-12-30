@@ -27,7 +27,8 @@
 //     {"op":"hello"}                                       -> who, protocol, broker, catalog size
 //     {"op":"catalog","kind":"vss"}                        -> every VSS leaf the Databroker serves
 //     {"op":"vss","values":{"Vehicle.Speed":50}}           -> ack: accepted, unknown, rejected, clamped
-//                                                             a null is a lost signal: "no value"
+//                                                             a null is a lost signal: "no value". Vehicle.IsMoving
+//                                                             follows Vehicle.Speed (follows.h): ack: follows
 //     {"op":"vss","values":{...},"term_ms":2000}           -> the same, and released by itself when it is not set
 //                                                             again within that time: whoever sends it may die
 //     The values of one message reach the Databroker, and its readers, in one.
@@ -63,6 +64,7 @@
 
 #include "broker.h"
 #include "can_route.h"
+#include "follows.h"
 #include "moving.h"
 
 using Clock = std::chrono::steady_clock;
@@ -185,16 +187,28 @@ Json::Value Gateway::vss(const Json::Value& values, int term_ms) {
             rejected[p] = e.what();
         }
     }
-    if (feed_ && !accepted.empty()) {
-        Json::Value bad = publish(accepted);
+    std::string stands;
+    Json::Value follow = follows(accepted, active_, stands);
+    if (!stands.empty()) rejected[MOVING] = stands;
+    if (connected && !c->leaves.count(MOVING)) follow.clear();
+    if (feed_ && !(accepted.empty() && follow.empty())) {
+        Json::Value said = accepted;
+        merge(said, follow);
+        Json::Value bad = publish(said);
         for (const auto& p : bad.getMemberNames()) {
+            if (follow.isMember(p)) {
+                follow.removeMember(p);
+                continue;
+            }
             rejected[p] = bad[p];
             accepted.removeMember(p);
             clamped.removeMember(p);
         }
     }
-    merge(active_, accepted);
-    for (const auto& p : accepted.getMemberNames()) {
+    Json::Value kept = accepted;
+    merge(kept, follow);
+    merge(active_, kept);
+    for (const auto& p : kept.getMemberNames()) {
         moving_.said(p);
         if (term_ms > 0) terms_[p] = Clock::now() + std::chrono::milliseconds(term_ms);
         else terms_.erase(p);
@@ -204,6 +218,7 @@ Json::Value Gateway::vss(const Json::Value& values, int term_ms) {
     out["unknown"] = unknown;
     out["rejected"] = rejected;
     out["clamped"] = clamped;
+    out["follows"] = follow;
     return out;
 }
 
@@ -393,7 +408,11 @@ Json::Value Gateway::handle(const Json::Value& req) {
             for (const auto& p : broker.heard(*c, paths, std::clamp(req["ms"].asInt(), 100, 3000))) out["heard"].append(p);
         } else if (op == "release") {
             if (req["all"].asBool()) active_ = Json::Value(Json::objectValue), terms_.clear(), moving_.stop();
-            else for (const auto& p : req["paths"]) active_.removeMember(p.asString()), terms_.erase(p.asString()), moving_.said(p.asString());
+            else for (const auto& path : req["paths"]) {
+                // Without its speed nobody says whether it moves.
+                for (const std::string& p : {path.asString(), std::string(path.asString() == SPEED ? MOVING : "")})
+                    active_.removeMember(p), terms_.erase(p), moving_.said(p);
+            }
             if (req["can"].asBool() && can) can->clear();  // the CAN route's frames stop too
         } else if (op == "actuators") {
             if (req.isMember("echo")) echo_ = req["echo"].asBool();

@@ -187,6 +187,67 @@ def moves(link, broker_port):
     print("PASS what does not move is so at once")
 
 
+def rests(link, broker_port):
+    """A parked car in calm weather, each of it to be set by a test; and it never says that it stands while its speed says otherwise."""
+    speed, moving = "Vehicle.Speed", "Vehicle.IsMoving"
+    other = {"Vehicle.ADAS.ABS.IsEngaged": (False, True), "Vehicle.ADAS.EBA.IsEngaged": (False, True), "Vehicle.ADAS.ESC.IsEngaged": (False, True),
+             "Vehicle.Body.Raindetection.Intensity": (0, 60), "Vehicle.Body.Windshield.Front.Wiping.Mode": ("OFF", "FAST"),
+             "Vehicle.Exterior.AirTemperature": (12, 31), "Vehicle.Exterior.Humidity": (55, 90), moving: (False, True)}
+    stub = val_pb2_grpc.VALStub(grpc.insecure_channel(f"127.0.0.1:{broker_port}"))
+
+    def said(*paths):
+        points = stub.GetValues(val_pb2.GetValuesRequest(signal_ids=[types_pb2.SignalID(path=p) for p in paths])).data_points
+        return [getattr(d.value, d.value.WhichOneof("typed_value")) if d.HasField("value") else None for d in points]
+
+    def put(**more):
+        return link.ask(op="vss", **more)
+
+    assert wait(lambda: said(*other) == [v[0] for v in other.values()]), said(*other)
+    assert said(speed) == [None], "nobody has set a speed"
+    print(f"PASS at rest the Databroker has all {len(other)}, and no speed")
+    for p, (rest, set_to) in other.items():
+        r = put(values={p: set_to})
+        assert list(r["accepted"]) == [p] and said(p) == [set_to], (p, r["rejected"], said(p))
+        put(values={p: rest})
+    assert said(*other) == [v[0] for v in other.values()], said(*other)
+    print("PASS each of them can be set, and set back")
+
+    heard = []
+
+    def listen():
+        try:
+            for r in stub.Subscribe(val_pb2.SubscribeRequest(signal_paths=[speed, moving])):
+                heard.append({p: getattr(d.value, d.value.WhichOneof("typed_value") or "bool", None) for p, d in r.entries.items() if d.HasField("value")})
+        except grpc.RpcError:
+            pass
+
+    threading.Thread(target=listen, daemon=True).start()
+    assert wait(lambda: heard), "nothing heard"
+    heard.clear()
+    r = put(values={speed: 50})
+    assert list(r["accepted"]) == [speed] and r["follows"] == {moving: True} and said(speed, moving) == [50, True], r
+    r = put(values={moving: False})
+    assert moving in r["rejected"] and said(moving) == [True], r
+    r = put(values={speed: 40, moving: False})
+    assert list(r["accepted"]) == [speed] and moving in r["rejected"] and said(speed, moving) == [40, True], r
+    time.sleep(REPEAT + 0.5)
+    put(values={speed: 0})
+    assert said(speed, moving) == [0, False]
+    time.sleep(0.3)
+    now = {}
+    for h in heard:
+        now.update(h)
+        assert speed not in now or not now[speed] or now.get(moving), ("it stands at a speed", heard)
+    print(f"PASS it moves and stands as its speed says, in the same message: {len(heard)} heard, none with a speed and standing")
+    put(values={speed: 30}, term_ms=300)
+    assert wait(lambda: not {speed, moving} & set(link.ask(op="get")["vss"]), 2), "one of the two outlives its term"
+    put(values={moving: False})
+    put(values={speed: 30})
+    link.ask(op="release", paths=[speed])
+    assert not {speed, moving} & set(link.ask(op="get")["vss"])
+    print("PASS where nobody says the speed any more, nobody says that it moves")
+
+
 def quiet(link, broker_port, broker):
     """A car that stands still: nothing between the repeats; what changes, at once; and all of it for who comes late."""
     start = json.loads(START.read_text())
@@ -271,6 +332,7 @@ def between(what, guard, token, *more):
 
 between(run, ["--disable-authorization"], "/dev/null")
 between(moves, ["--disable-authorization"], "/dev/null", "--start", str(START))
+between(rests, ["--disable-authorization"], "/dev/null", "--start", str(START))
 between(quiet, ["--disable-authorization"], "/dev/null", "--start", str(START), "--no-actuators")
 with tempfile.TemporaryDirectory() as folder:
     token(folder)

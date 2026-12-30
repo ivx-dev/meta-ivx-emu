@@ -4,6 +4,7 @@
 #include <cstdlib>
 
 #include "can_route.h"
+#include "follows.h"
 #include "moving.h"
 #include "values.h"
 
@@ -79,8 +80,41 @@ static void moving() {
     is("a seat that nobody has placed", m.asked(car, now, s, 5) ? "moves" : "echo", "echo");
 }
 
+// Whether the car moves, by its speed. In both, "-" is nobody's word and "null" a lost signal.
+static std::string moves(const char* speed, const char* set, const char* was_speed = "-", const char* was = "-") {
+    const auto put = [](Json::Value& v, const char* path, const std::string& word) {
+        if (word == "-") return;
+        v[path] = word == "null" ? Json::Value() : word == "true" || word == "false" ? Json::Value(word == "true") : Json::Value(std::stod(word));
+    };
+    Json::Value values(Json::objectValue), now(Json::objectValue);
+    put(values, SPEED, speed), put(values, MOVING, set), put(now, SPEED, was_speed), put(now, MOVING, was);
+    std::string refused;
+    const Json::Value more = follows(values, now, refused);
+    for (const auto& p : more.getMemberNames()) values[p] = more[p];
+    return (values.isMember(MOVING) ? dump(values[MOVING]) : "-") + (refused.empty() ? "" : " refused");
+}
+
+static void following() {
+    is("drives", moves("50", "-", "-", "false"), "true");
+    is("backwards", moves("-3", "-"), "true");
+    is("stops", moves("0", "-", "50", "true"), "false");
+    is("stands, says the speed", moves("0", "false", "50", "true"), "false");
+    is("standing at 50", moves("50", "false"), "true refused");
+    is("standing, and it was at 50", moves("-", "false", "50", "true"), "- refused");
+    is("standing, and it was at 50 with the signal lost", moves("-", "false", "50", "null"), "true refused");
+    is("a drive begins at 0", moves("0", "true"), "true");
+    is("no speed: as it is set", moves("-", "false") + moves("-", "true"), "falsetrue");
+    is("another signal", moves("-", "-", "50", "true"), "-");
+    is("the speed is lost", moves("null", "-", "50", "true"), "null");
+    is("and is back", moves("30", "-", "null", "null"), "true");
+    is("lost by hand while it drives", moves("-", "null", "50", "true"), "null");
+    is("and stays lost", moves("60", "-", "50", "null"), "-");
+    is("lost by hand before there is a speed", moves("60", "-", "-", "null"), "-");
+}
+
 int main() {
     moving();
+    following();
     Json::Value fuels(Json::arrayValue);
     fuels.append("E85");
     fuels.append("GASOLINE");
