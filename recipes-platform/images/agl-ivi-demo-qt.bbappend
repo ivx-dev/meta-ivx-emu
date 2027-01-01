@@ -189,21 +189,23 @@ ivx_mender_name() {
     chmod 0400 ${IMAGE_ROOTFS}${localstatedir}/lib/mender/bootstrap.mender
 }
 
-# The image's own files of the six packages that a bundle may bring (ivx-bundle, OF_IMAGE): the way back from the first bundle that has one.
+# The image's own files of the packages that a bundle may bring (ivx-bundle, OF_IMAGE): the way back from the first bundle that has one.
 # They are the very files this image was made of.
 ROOTFS_POSTPROCESS_COMMAND:append = " ivx_image_packages;"
 ivx_image_packages() {
     ask="rpm --root ${IMAGE_ROOTFS} --dbpath ${localstatedir}/lib/rpm -q --qf"
     to=${IMAGE_ROOTFS}${datadir}/ivx/image-packages
     install -d $to
-    for p in $(sed -n 's/^OF_IMAGE="\(.*\)"$/\1/p' ${IMAGE_ROOTFS}${datadir}/mender/modules/v3/ivx-bundle); do
+    of=$(sed -n 's/^OF_IMAGE="\(.*\)"$/\1/p' ${IMAGE_ROOTFS}${datadir}/mender/modules/v3/ivx-bundle)
+    [ -n "$of" ] || bbfatal "ivx-bundle names no package of the image (OF_IMAGE)"
+    for p in $of; do
         name=$($ask '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm' $p) || bbfatal "the image has no $p"
         file=$(find ${WORKDIR}/oe-rootfs-repo/ -name "$name" | head -n 1)
         [ -n "$file" ] || bbfatal "the image has $name and the build no file of it"
         [ "$(rpm -qp --qf '%{SHA256HEADER}' $file)" = "$($ask '%{SHA256HEADER}' $p)" ] || bbfatal "$name is not the one that the image has"
         install -m 0644 $file $to/$p.rpm
     done
-    [ "$(ls $to | wc -l)" = 6 ] || bbfatal "not six packages of the image: $(ls $to)"
+    [ "$(ls $to | wc -l)" = "$(echo $of | wc -w)" ] || bbfatal "not the packages that ivx-bundle names ($of): $(ls $to)"
     chown -R root:root $to
 }
 
