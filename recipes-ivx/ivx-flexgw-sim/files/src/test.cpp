@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: MIT
 // The parts that need no Databroker: value checks and the CAN frames.
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <limits>
+#include <sstream>
 
 #include "can_route.h"
 #include "follows.h"
 #include "moving.h"
+#include "probe.h"
 #include "values.h"
 
 static int failures = 0;
@@ -112,9 +119,100 @@ static void following() {
     is("lost by hand before there is a speed", moves("60", "-", "-", "null"), "-");
 }
 
+// ---- the probe: what a laptop may set, the route's line, the made-up car
+
+static std::string may(const std::string& path, const Json::Value& v) {
+    Json::Value values(Json::objectValue), refused(Json::objectValue);
+    values[path] = v;
+    const Json::Value out = probe::allowed(values, refused);
+    if (out.isMember(path) == refused.isMember(path)) return "both or neither";
+    return out.isMember(path) ? "yes" : "no";
+}
+
+static std::string said(const std::string& file) {
+    std::ostringstream text;
+    text << std::ifstream(file).rdbuf();
+    return text.str();
+}
+
+template <class F> static std::string thrown(F f) {
+    try { f(); } catch (const std::exception& e) { return e.what(); }
+    return "";
+}
+
+static void a_probe() {
+    for (const auto& path : probe::reads()) {
+        is(path + " is no place", probe::is_place(path) ? "a place" : "", "");
+        is(path + ", lost", may(path, Json::Value()), "yes");
+    }
+    is("reads", std::to_string(probe::reads().size()), "23");
+    is("fix is read", probe::is_place("Vehicle.CurrentLocation.GNSSReceiver.FixType") ? "a place" : "", "");
+    is("latitude is a place", probe::is_place("Vehicle.CurrentLocation.Latitude") ? "a place" : "", "a place");
+    for (const char* path : {"Vehicle.Driver.Identifier.Subject", "Vehicle.Cabin.Door.Row1.DriverSide.IsLocked", "Vehicle", "", "Vehicle.Speed ",
+                             "Vehicle.Cabin.HVAC.Station.Row1.Driver.Temperature"})
+        is(std::string("not its: ") + path, may(path, 1), "no");
+    is("speed", may("Vehicle.Speed", 130.5) + may("Vehicle.Speed", 0) + may("Vehicle.Speed", 250), "yesyesyes");
+    is("no speed", may("Vehicle.Speed", 250.1) + may("Vehicle.Speed", -1) + may("Vehicle.Speed", "50") + may("Vehicle.Speed", true) +
+                       may("Vehicle.Speed", std::numeric_limits<double>::quiet_NaN()) + may("Vehicle.Speed", Json::Value(Json::arrayValue)), "nononononono");
+    is("a door", may("Vehicle.Body.Hood.IsOpen", true) + may("Vehicle.Body.Hood.IsOpen", 1) + may("Vehicle.Body.Hood.IsOpen", "true"), "yesnono");
+    is("the wiper", may("Vehicle.Body.Windshield.Front.Wiping.Mode", "FAST") + may("Vehicle.Body.Windshield.Front.Wiping.Mode", "fast"), "yesno");
+    is("the time", may("Vehicle.CurrentLocation.Timestamp", "2027-01-01T12:00:00.000Z") + may("Vehicle.CurrentLocation.Timestamp", "now") +
+                       may("Vehicle.CurrentLocation.Timestamp", std::string(99, '1')), "yesnono");
+
+    int points = 0;
+    // Of three made-up points, encoded by the dashboard's own code: the whole line, and the same in two parts that share the middle one.
+    const std::string whole = "gejAnwiFohCzm@o~C|vI", first = "gejAnwiFohCzm@", second = "wnnAjfkFo~C|vI";
+    auto joined = [&](const std::vector<std::string>& parts) { const std::string line = probe::join(parts, points); return line + " " + std::to_string(points); };
+    is("a line of one part", joined({whole}), whole + " 3");
+    is("a line of two parts", joined({first, second}), whole + " 3");
+    is("no part", joined({}), " 0");
+    is("no line", thrown([&] { probe::join({"_izl"}, points); }), "the route's line is not understood");
+    is("no such letter", thrown([&] { probe::join({"\x01\x02"}, points); }), "the route's line is not understood");
+
+    char folder[] = "/tmp/probe-XXXXXX";
+    if (!mkdtemp(folder)) return is("a folder", "", "one");
+    const std::string at = folder, file = at + "/car";
+    const probe::Car car(file, at);
+    const std::string none = "no vehicle's stand-in runs here: the car's state is its own";
+    std::ofstream(file) << "area 1 2\ncar parked\n";
+    is("no stand-in runs", thrown([&] { car.set("driving"); }), none);
+    is("and nothing is written", said(file), "area 1 2\ncar parked\n");
+    mkdir((at + "/17").c_str(), 0700);
+    std::ofstream(at + "/17/comm") << "vehicle-standin\n";
+    is("parked", car.now(), "parked");
+    car.set("driving");
+    is("longer", said(file), "area 1 2\ncar driving\n");
+    car.set("ready");
+    is("shorter, and no rest", said(file), "area 1 2\ncar ready\n");
+    is("another word", thrown([&] { car.set("driving; reboot"); }), "car is parked, ready or driving");
+    remove(file.c_str());
+    is("a real car has no such file", thrown([&] { car.set("driving"); }), none);
+    is("another program", probe::runs("ivx-flexgw-sim", at) ? "runs" : "no", "no");
+    remove((at + "/17/comm").c_str()), rmdir((at + "/17").c_str()), rmdir(folder);
+}
+
+// A window's place says whether it is open.
+void a_window() {
+    const std::string one = "Vehicle.Cabin.Door.Row2.DriverSide.Window.", at = one + "Position", open = one + "IsOpen";
+    auto json = [](const char* text) { Json::Value v; std::istringstream(text) >> v; return v; };
+    auto says = [&](const char* set, const char* now) { return dump(windows(json(set), json(now))).substr(0, 200); };
+    const std::string P = "\"" + at + "\":", O = "\"" + open + "\":";
+    auto with = [&](const std::string& set, const std::string& now) { return says(("{" + set + "}").c_str(), ("{" + now + "}").c_str()); };
+    is("a window half down is open", with(P + "50", P + "0," + O + "false"), "{" + O + "true}");
+    is("shut, it is shut", with(P + "0", P + "50," + O + "true"), "{" + O + "false}");
+    is("its place lost, nobody knows", with(P + "null", P + "50," + O + "true"), "{" + O + "null}");
+    is("who says it, says it", with(P + "50," + O + "false", ""), "{}");
+    is("lost by hand it stays lost", with(P + "50", P + "0," + O + "null"), "{}");
+    is("found again with its place", with(P + "50", P + "null," + O + "null"), "{" + O + "true}");
+    is("the roof is no window", with("\"Vehicle.Cabin.Sunroof.Position\":50", ""), "{}");
+    is("it follows its own place", followed(open), at);
+    is("a place follows nothing", followed(at), "");
+}
+
 int main() {
     moving();
     following();
+    a_window();
     Json::Value fuels(Json::arrayValue);
     fuels.append("E85");
     fuels.append("GASOLINE");
@@ -156,6 +254,7 @@ int main() {
     is("range", m[0].signals[1].max ? "yes" : "no", "no");
     is("frame", bytes(m[0], {{"Intel", 1000.0 / 16}, {"Motorola", -11}}), "d007ffff00000000");
     is("frame, too much", bytes(m[0], {{"Intel", 1e9}, {"Motorola", -10}}), "f0ff000000000000");
+    a_probe();
     if (!failures) puts("ok");
     return failures != 0;
 }

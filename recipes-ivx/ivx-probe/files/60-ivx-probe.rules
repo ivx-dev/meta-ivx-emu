@@ -1,0 +1,2 @@
+# In the emulator: its control service's own way to the vehicle's signals stays.
+SUBSYSTEM=="virtio-ports", ATTR{name}=="org.ivx.flexgw.0", GROUP="ivx-probed", MODE="0660"

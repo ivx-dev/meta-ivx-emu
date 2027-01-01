@@ -39,7 +39,15 @@ target_compile_options(ivx-flexgw-sim PRIVATE -Wall -Wextra)
 target_link_libraries(ivx-flexgw-sim PRIVATE parts kuksa PkgConfig::CRYPTO Threads::Threads)
 install(TARGETS ivx-flexgw-sim RUNTIME DESTINATION bin)
 
-add_executable(parts-test test.cpp)
+# The same program with a laptop's door in it, for a test unit alone (recipe ivx-probe).
+option(IVX_PROBE "Build ivx-probe in ivx-flexgw-sim's stead" OFF)
+if(IVX_PROBE)
+    set_target_properties(ivx-flexgw-sim PROPERTIES OUTPUT_NAME ivx-probe)
+    target_sources(ivx-flexgw-sim PRIVATE probe.cpp)
+    target_compile_definitions(ivx-flexgw-sim PRIVATE IVX_PROBE)
+endif()
+
+add_executable(parts-test test.cpp probe.cpp)
 target_link_libraries(parts-test PRIVATE parts)
 enable_testing()
 add_test(NAME parts COMMAND parts-test)

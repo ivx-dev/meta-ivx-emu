@@ -43,6 +43,8 @@ public:
     grpc::Status publish(const Connection& c, const Json::Value& values, std::map<std::string, std::string>& bad) const;
     // Those of the paths that are published while it listens so long; whoever asks says nothing himself meanwhile.
     std::set<std::string> heard(const Connection& c, const std::vector<std::string>& paths, int ms) const;
+    // What it holds of these paths, null where it has no value. Thrown: why it does not say.
+    Json::Value read(const Connection& c, const std::vector<std::string>& paths) const;
     const std::string addr;
 
 private:

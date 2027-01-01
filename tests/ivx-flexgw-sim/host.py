@@ -179,8 +179,19 @@ def moves(link, broker_port):
     link.ask(op="vss", values={paths[0]: None})
     ask(paths[1], string="ONE_SHOT_CLOSE")
     time.sleep(1)
-    assert now()[1:] == ("INACTIVE", True), now()
+    lost = stub.GetValues(val_pb2.GetValuesRequest(signal_ids=[types_pb2.SignalID(path=p) for p in paths])).data_points
+    assert [p.HasField("value") for p in lost] == [False, True, False] and now()[1] == "INACTIVE", lost   # nor does it know whether it is open
     print("PASS a window moves in its time, stops midway, and does not move when its place is lost")
+    for at, opened in ((50, True), (0, False)):
+        r = link.ask(op="vss", values={paths[0]: at})
+        assert r["follows"] == {paths[2]: opened} and now() == (at, "INACTIVE", opened), (r, now())
+    link.ask(op="vss", values={paths[0]: 30}, term_ms=300)
+    assert wait(lambda: not {paths[0], paths[2]} & set(link.ask(op="get")["vss"]), 2), "one of the two outlives its term"
+    link.ask(op="vss", values={paths[0]: 30, paths[2]: False})
+    assert now() == (30, "INACTIVE", False), now()                       # who says both is believed
+    link.ask(op="release", paths=[paths[0]])
+    assert not {paths[0], paths[2]} & set(link.ask(op="get")["vss"])
+    print("PASS a window is open or shut as its place says, goes with it, and who says both is believed")
     fan = "Vehicle.Cabin.HVAC.Station.Row1.Driver.FanSpeed"
     ask(fan, uint32=60)
     assert wait(lambda: link.ask(op="get")["vss"][fan] == 60)

@@ -249,6 +249,27 @@ std::set<std::string> Broker::heard(const Connection& c, const std::vector<std::
     return out;
 }
 
+Json::Value Broker::read(const Connection& c, const std::vector<std::string>& paths) const {
+    grpc::ClientContext context;
+    authorize(context);
+    deadline(context, 1);
+    v2::GetValuesRequest ask;
+    std::vector<std::string> asked;
+    Json::Value out(Json::objectValue);
+    for (const auto& path : paths) {
+        out[path] = Json::Value();
+        if (!c.leaves.count(path)) continue;
+        ask.add_signal_ids()->set_path(path);
+        asked.push_back(path);
+    }
+    v2::GetValuesResponse r;
+    const auto s = c.stub->GetValues(&context, ask, &r);
+    if (!s.ok()) throw std::runtime_error("Databroker: " + why(s));
+    for (int i = 0; i < r.data_points_size() && i < int(asked.size()); i++)
+        if (r.data_points(i).has_value()) out[asked[i]] = from_value(r.data_points(i).value());
+    return out;
+}
+
 // ---- Events
 
 void Events::put(Json::Value values) { std::lock_guard l(mutex_); queue_.push_back(std::move(values)); }

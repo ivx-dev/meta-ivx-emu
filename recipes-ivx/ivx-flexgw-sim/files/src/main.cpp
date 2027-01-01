@@ -48,6 +48,11 @@
 #include <netdb.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#ifdef IVX_PROBE
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#endif
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -66,6 +71,9 @@
 #include "can_route.h"
 #include "follows.h"
 #include "moving.h"
+#ifdef IVX_PROBE
+#include "probe.h"
+#endif
 
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
@@ -102,6 +110,10 @@ public:
     void move();
     void cycle();
     Json::Value state() const;
+#ifdef IVX_PROBE
+    Json::Value laptop(const Json::Value& req, const probe::Car& car);
+    void silent(const probe::Car& car);  // nothing of the laptop's stays
+#endif
 
     Broker& broker;
     Events events;
@@ -123,6 +135,10 @@ private:
     Json::Value start_{Json::objectValue};
     Json::Value active_{Json::objectValue};   // path -> value: published when it changes, and all of them every `repeat` until released
     std::map<std::string, Clock::time_point> terms_;  // of those that are released by themselves
+#ifdef IVX_PROBE
+    Json::Value before_{Json::objectValue};   // what the car said of those before the laptop did: said again after it
+    std::string car_before_;                  // and how it was, parked or not; empty: the laptop has not changed it
+#endif
     Json::Value targets_{Json::objectValue};  // actuator -> the last requested value
     Json::UInt64 published_ = 0, errors_ = 0;
     std::string last_error_;
@@ -190,7 +206,10 @@ Json::Value Gateway::vss(const Json::Value& values, int term_ms) {
     std::string stands;
     Json::Value follow = follows(accepted, active_, stands);
     if (!stands.empty()) rejected[MOVING] = stands;
-    if (connected && !c->leaves.count(MOVING)) follow.clear();
+    merge(follow, windows(accepted, active_));
+    if (connected)
+        for (const auto& p : follow.getMemberNames())
+            if (!c->leaves.count(p)) follow.removeMember(p);
     if (feed_ && !(accepted.empty() && follow.empty())) {
         Json::Value said = accepted;
         merge(said, follow);
@@ -207,6 +226,11 @@ Json::Value Gateway::vss(const Json::Value& values, int term_ms) {
     }
     Json::Value kept = accepted;
     merge(kept, follow);
+#ifdef IVX_PROBE
+    for (const auto& p : kept.getMemberNames())
+        if (term_ms <= 0) before_.removeMember(p);
+        else if (!terms_.count(p) && active_.isMember(p)) before_[p] = active_[p];
+#endif
     merge(active_, kept);
     for (const auto& p : kept.getMemberNames()) {
         moving_.said(p);
@@ -233,6 +257,7 @@ Json::Value Gateway::on_actuate(const Json::Value& values) {
             if (!moving_.asked(broker.last()->leaves, active_, p, values[p])) echoed[p] = values[p];
         }
         move();
+        merge(echoed, windows(echoed, active_));
         Json::Value bad = publish(echoed);
         for (const auto& p : bad.getMemberNames()) echoed.removeMember(p);
         follow(echoed);
@@ -242,7 +267,12 @@ Json::Value Gateway::on_actuate(const Json::Value& values) {
 
 void Gateway::follow(const Json::Value& moved) {
     merge(active_, moved);
-    for (const auto& p : moved.getMemberNames()) terms_.erase(p);
+    for (const auto& p : moved.getMemberNames()) {
+        terms_.erase(p);
+#ifdef IVX_PROBE
+        before_.removeMember(p);  // the car itself has moved it since
+#endif
+    }
 }
 
 void Gateway::move() {
@@ -258,16 +288,31 @@ void Gateway::move() {
 
 void Gateway::expire() {
     size_t over = 0;
+#ifdef IVX_PROBE
+    Json::Value back(Json::objectValue);
+#endif
     for (auto at = terms_.begin(); at != terms_.end();) {
         if (at->second > Clock::now()) {
             ++at;
             continue;
         }
         active_.removeMember(at->first);
+#ifdef IVX_PROBE
+        // What the car said before, or no value where it had none. A place stays: a car that stops driving stands where it is.
+        if (!probe::is_place(at->first)) back[at->first] = before_[at->first];
+        before_.removeMember(at->first);
+#endif
         at = terms_.erase(at);
         ++over;
     }
     if (over) log("nobody set " + std::to_string(over) + " values again within their term: released");  // no value here: it may be a place
+#ifdef IVX_PROBE
+    // The Databroker takes "no value" for no signal of words: such a one is given back only when the start values have it (probe-start.json).
+    if (const Json::Value kept = back.empty() ? Json::Value() : publish(back); !kept.empty())
+        log(std::to_string(kept.size()) + " signals could not be given back, " + kept.getMemberNames()[0] + " the first");
+    for (const auto& p : back.getMemberNames())
+        if (!back[p].isNull()) active_[p] = back[p];
+#endif
 }
 
 // Whoever sets or moves a value publishes it at once. All of them again only now and then: every update wakes every reader. A
@@ -292,7 +337,7 @@ void Gateway::cycle() {
         for (const auto& p : active_.getMemberNames()) start_.removeMember(p);  // what somebody has set meanwhile stays
         Json::Value done = vss(start_);
         if (broker.now()) {  // and else again when it is back
-            log("start values: " + dump(done["accepted"]) + (done["unknown"].empty() && done["rejected"].empty() ? "" :
+            log("start values: " + std::to_string(done["accepted"].size()) + (done["unknown"].empty() && done["rejected"].empty() ? "" :
                 "; NOT taken: " + dump(done["unknown"]) + " " + dump(done["rejected"])));
             start_ = Json::Value(Json::objectValue);
         }
@@ -409,9 +454,11 @@ Json::Value Gateway::handle(const Json::Value& req) {
         } else if (op == "release") {
             if (req["all"].asBool()) active_ = Json::Value(Json::objectValue), terms_.clear(), moving_.stop();
             else for (const auto& path : req["paths"]) {
-                // Without its speed nobody says whether it moves.
-                for (const std::string& p : {path.asString(), std::string(path.asString() == SPEED ? MOVING : "")})
-                    active_.removeMember(p), terms_.erase(p), moving_.said(p);
+                // Without its speed nobody says whether it moves, and without a window's place not whether it is open.
+                std::vector<std::string> gone{path.asString()};
+                for (const auto& p : active_.getMemberNames())
+                    if (followed(p) == gone[0]) gone.push_back(p);
+                for (const auto& p : gone) active_.removeMember(p), terms_.erase(p), moving_.said(p);
             }
             if (req["can"].asBool() && can) can->clear();  // the CAN route's frames stop too
         } else if (op == "actuators") {
@@ -438,18 +485,93 @@ Json::Value Gateway::handle(const Json::Value& req) {
     return out;
 }
 
+#ifdef IVX_PROBE
+// ---- the laptop: of all that this program can do, six questions (waiting/probe/protocol.md)
+
+const int TERM_MS = 3000;
+const auto LEFT = 10s;  // a laptop that says nothing for so long has lost its way here (Wi-Fi), and the next may come
+
+Json::Value Gateway::laptop(const Json::Value& req, const probe::Car& car) {
+    Json::Value out;
+    const std::string op = req.isObject() && req["op"].isString() ? req["op"].asString() : "";
+    out["seq"] = req.isObject() && req["seq"].isIntegral() ? req["seq"] : Json::Value(0);
+    out["op"] = op;
+    try {
+        if (op == "hello") {
+            broker.connect();
+            out["gateway"] = "ivx-probe";
+            out["protocol"] = PROTOCOL;
+            out["term_ms"] = TERM_MS;
+            out["broker"]["connected"] = broker.now() != nullptr;
+        } else if (op == "read") {
+            if (!broker.connect()) throw std::runtime_error("Databroker: " + broker.error());
+            out["values"] = broker.read(*broker.now(), probe::reads());
+        } else if (op == "vss") {
+            if (!req["values"].isObject()) throw std::runtime_error("no values");
+            Json::Value refused(Json::objectValue);
+            const Json::Value values = probe::allowed(req["values"], refused);
+            const int asked = req["term_ms"].isInt() ? req["term_ms"].asInt() : TERM_MS;
+            out = vss(values, asked > 0 ? std::min(asked, TERM_MS) : TERM_MS);  // never for good
+            merge(out["rejected"], refused);
+            out["seq"] = req["seq"];
+            out["op"] = "ack";
+        } else if (op == "release") {
+            for (auto& [path, until] : terms_)
+                if (req["all"] == true || std::any_of(req["paths"].begin(), req["paths"].end(), [&, &its = path](const auto& p) {
+                        return p == its || p == followed(its); }))
+                    until = Clock::now();
+            expire();
+            out["op"] = "ack";
+        } else if (op == "route") {
+            merge(out, probe::route());
+        } else if (op == "car") {
+            const std::string was = car.now();
+            if (req.isMember("state")) {
+                car.set(req["state"].isString() ? req["state"].asString() : "");
+                if (car_before_.empty()) car_before_ = was;
+            }
+            out["state"] = car.now();
+        } else {
+            throw std::runtime_error("unknown op: the probe does not do that");  // these first two words are what the other end forgives
+        }
+    } catch (const std::exception& e) {
+        out = Json::Value();
+        out["op"] = "error";
+        out["seq"] = req.isObject() && req["seq"].isIntegral() ? req["seq"] : Json::Value(0);
+        out["error"] = e.what();
+    }
+    return out;
+}
+
+void Gateway::silent(const probe::Car& car) {
+    for (auto& [path, until] : terms_) until = Clock::now();
+    expire();
+    if (car_before_.empty()) return;
+    try {
+        car.set(car_before_);
+        log("the laptop is silent: the car is " + car_before_ + " again");
+        car_before_.clear();
+    } catch (const std::exception& e) {
+        log(std::string("the car's state: ") + e.what());
+    }
+}
+#endif
+
 // ---- the links: one JSON-lines peer each, the virtio-serial port or a TCP client
 
 struct Link {
-    std::string path, name, buffer;
+    std::string path, name, buffer, said;
     int fd = -1;
     bool tcp = false, greeted = false, cut = false;
+    bool laptop = false;  // it came by the probe's own door
     Clock::time_point idle_until{};  // virtio: the host is not connected; look again then
 
     void open() {
         if (fd >= 0 || tcp || access(path.c_str(), F_OK) != 0) return;
         fd = ::open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
-        log(fd >= 0 ? "link open " + path : "link " + path + ": " + strerror(errno));
+        const std::string how = fd >= 0 ? "link open " + path : "link " + path + ": " + strerror(errno);
+        if (fd >= 0 || how != said) log(how);  // asked again at each round: said once
+        said = how;
     }
     void close() {
         if (fd >= 0) ::close(fd);
@@ -513,9 +635,75 @@ int listen_on(const std::string& where) {
     return fd;
 }
 
+#ifdef IVX_PROBE
+// ---- the probe's own door, and the way to it over ssh
+
+sockaddr_un door_at(const std::string& path) {
+    sockaddr_un at{};
+    at.sun_family = AF_UNIX;
+    if (path.empty() || path.size() >= sizeof at.sun_path) throw std::runtime_error("no path for a socket: " + path);
+    memcpy(at.sun_path, path.c_str(), path.size());
+    return at;
+}
+
+// Open to the group of its folder's (setgid), which is the relay's: who else is on the unit does not come in.
+int listen_at(const std::string& path) {
+    const auto at = door_at(path);
+    unlink(path.c_str());
+    const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    const mode_t was = umask(0117);
+    const bool ok = fd >= 0 && bind(fd, reinterpret_cast<const sockaddr*>(&at), sizeof at) == 0 && listen(fd, 4) == 0;
+    const int error = errno;
+    umask(was);
+    if (!ok) throw std::runtime_error(path + ": " + strerror(error));
+    return fd;
+}
+
+// What the probe's key may do, and all of it: this end's input to the door, the door's answers to this end's output. No word of the caller's
+// is looked at, not as an argument and not in SSH_ORIGINAL_COMMAND.
+int relay(const std::string& path) {
+    const auto at = door_at(path);
+    const int door = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (door < 0 || connect(door, reinterpret_cast<const sockaddr*>(&at), sizeof at)) {
+        puts("{\"op\":\"error\",\"seq\":0,\"error\":\"the probe is not running on this unit\"}");
+        fflush(stdout);
+        return 1;
+    }
+    pollfd both[2] = {{0, POLLIN, 0}, {door, POLLIN, 0}};
+    char chunk[65536];
+    for (;;) {
+        if (poll(both, 2, -1) < 0 && errno != EINTR) return 1;
+        for (int i = 0; i < 2; i++) {
+            if (!both[i].revents) continue;
+            const ssize_t n = read(both[i].fd, chunk, sizeof chunk);
+            if (n <= 0) return 0;  // either end is gone: so is this, and the probe sees it
+            for (ssize_t at = 0, m; at < n; at += m)
+                if ((m = write(i ? 1 : door, chunk + at, n - at)) <= 0) return 0;
+        }
+    }
+}
+
+// The ONE writer of these signals: the image's own stand-in must not run, nor a second probe. Waits, and says so once.
+void alone(const std::string& lock) {
+    const int fd = open(lock.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);  // held as long as this runs
+    if (fd < 0) throw std::runtime_error(lock + ": " + strerror(errno));
+    for (bool said = false;; said = true) {
+        const bool other = probe::runs("ivx-flexgw-sim");
+        if (!other && flock(fd, LOCK_EX | LOCK_NB) == 0) return;
+        if (!said) log(other ? "the image's own stand-in runs: this one waits until it is gone (the unit's next start)" : "another probe runs: this one waits");
+        std::this_thread::sleep_for(2s);
+    }
+}
+#endif
+
 struct Options {
     std::string port = PORT, listen, broker = "127.0.0.1:55555", ca = "/etc/kuksa-val/CA.pem", server_name = "localhost",
-                token = "/etc/ivx/vehicle/ivx-flexgw-sim.token", dbc = "/usr/share/dbc/agl-vcar.dbc", can = "can0", start;
+#ifdef IVX_PROBE
+                token = "/etc/ivx/vehicle/ivx-probe.token", door, car = "/etc/ivx/vehicle-standin", lock, relay,
+#else
+                token = "/etc/ivx/vehicle/ivx-flexgw-sim.token",
+#endif
+                dbc = "/usr/share/dbc/agl-vcar.dbc", can = "can0", start;
     int period_ms = 100, repeat_ms = 3000;
     bool no_actuators = false, request = false, watch = false;
 };
@@ -535,7 +723,14 @@ void usage(FILE* to) {
           "  --period-ms N       the beat of what moves and of the CAN frames (100)\n"
           "  --repeat-ms N       how often all values are published again; what changes, at once (3000)\n"
           "  --start FILE        values to publish from the start, {\"PATH\": VALUE}, until others are set or released\n"
-          "  --no-actuators      do not provide the free actuators\n", to);
+          "  --no-actuators      do not provide the free actuators\n"
+#ifdef IVX_PROBE
+          "  --door SOCKET       the laptop's door: one at a time, six questions\n"
+          "  --car FILE          the vehicle's stand-in's file (/etc/ivx/vehicle-standin)\n"
+          "  --lock FILE         begin only when no other writer runs, and hold this\n"
+          "  --relay SOCKET      nothing but this end's input and output joined to that door\n"
+#endif
+          , to);
 }
 
 Options options(int argc, char** argv) {
@@ -543,7 +738,11 @@ Options options(int argc, char** argv) {
     const option names[] = {{"port", 1, nullptr, 'p'}, {"listen", 1, nullptr, 'l'}, {"broker", 1, nullptr, 'b'},
                             {"ca", 1, nullptr, 'c'}, {"server-name", 1, nullptr, 's'}, {"token", 1, nullptr, 't'},
                             {"dbc", 1, nullptr, 'd'}, {"can", 1, nullptr, 'n'}, {"period-ms", 1, nullptr, 'm'}, {"repeat-ms", 1, nullptr, 'e'},
-                            {"start", 1, nullptr, 'v'}, {"no-actuators", 0, nullptr, 'x'}, {"request", 0, nullptr, 'r'}, {"watch", 0, nullptr, 'w'}, {"help", 0, nullptr, 'h'}, {}};
+                            {"start", 1, nullptr, 'v'}, {"no-actuators", 0, nullptr, 'x'}, {"request", 0, nullptr, 'r'}, {"watch", 0, nullptr, 'w'}, {"help", 0, nullptr, 'h'},
+#ifdef IVX_PROBE
+                            {"door", 1, nullptr, 'D'}, {"car", 1, nullptr, 'C'}, {"lock", 1, nullptr, 'L'}, {"relay", 1, nullptr, 'R'},
+#endif
+                            {}};
     for (int c; (c = getopt_long(argc, argv, "h", names, nullptr)) != -1;) {
         switch (c) {
             case 'p': o.port = optarg; break;
@@ -560,6 +759,12 @@ Options options(int argc, char** argv) {
             case 'x': o.no_actuators = true; break;
             case 'r': o.request = true; break;
             case 'w': o.watch = true; break;
+#ifdef IVX_PROBE
+            case 'D': o.door = optarg; break;
+            case 'C': o.car = optarg; break;
+            case 'L': o.lock = optarg; break;
+            case 'R': o.relay = optarg; break;
+#endif
             case 'h': usage(stdout); exit(0);
             default: usage(stderr); exit(2);
         }
@@ -569,6 +774,18 @@ Options options(int argc, char** argv) {
 }
 
 int run(const Options& o) {
+#ifdef IVX_PROBE
+    if (!o.lock.empty()) alone(o.lock);
+    const probe::Car car(o.car);
+    const int door = o.door.empty() ? -1 : listen_at(o.door);
+    auto heard = Clock::now();  // the laptop, last
+    bool quiet = true;          // and nothing of it stands any more
+    try {
+        if (door >= 0 && car.now() != "parked") car.set("parked"), log("the car stood as a laptop had left it: parked");
+    } catch (const std::exception& e) {
+        log(std::string("the car's state: ") + e.what());
+    }
+#endif
     Broker broker(o.broker, o.ca, o.server_name, o.token);
     std::unique_ptr<CanRoute> can;
     std::string dbc;
@@ -602,7 +819,7 @@ int run(const Options& o) {
     log("Databroker " + o.broker + " (" + std::to_string(broker.last()->leaves.size()) + " VSS leaves); CAN route " +
         (gw.can ? o.dbc + " on " + o.can : "off") + "; links " + (o.port.empty() ? "-" : o.port) + " " + o.listen);
     auto broadcast = [&](const Json::Value& m) {
-        for (auto& l : links) if (l.fd >= 0 && l.greeted) l.write(m);
+        for (auto& l : links) if (l.fd >= 0 && l.greeted && !l.laptop) l.write(m);
     };
 
     Json::Value hello;
@@ -616,6 +833,9 @@ int run(const Options& o) {
         std::vector<pollfd> fds;
         auto now = Clock::now();
         for (auto& l : links) fds.push_back({l.idle_until <= now ? l.fd : -1, POLLIN, 0});
+#ifdef IVX_PROBE
+        fds.push_back({door, POLLIN, 0});
+#endif
         fds.push_back({server, POLLIN, 0});
         auto wait = std::chrono::ceil<std::chrono::milliseconds>(std::min(next, report) - now).count();
         poll(fds.data(), fds.size(), gw.events.empty() ? std::clamp<long>(wait, 0, 100) : 0);
@@ -636,6 +856,13 @@ int run(const Options& o) {
             }
             for (const auto& line : lines) {
                 Json::Value req, bad;
+#ifdef IVX_PROBE
+                if (at->laptop) {
+                    heard = Clock::now(), quiet = false;
+                    at->write(gw.laptop(parse(line, req) ? req : Json::Value(), car));
+                    continue;
+                }
+#endif
                 if (parse(line, req)) {
                     at->write(gw.handle(req));
                     continue;
@@ -646,6 +873,32 @@ int run(const Options& o) {
                 at->write(bad);
             }
         }
+#ifdef IVX_PROBE
+        for (auto l = links.begin(); l != links.end();) {  // a line without an end is no question
+            auto at = l++;
+            const bool left = at->laptop && Clock::now() - heard > LEFT;
+            if (left) log("the laptop has said nothing for 10 s: its place is free");
+            if (left || (at->laptop && at->buffer.size() > 65536)) at->close(), links.erase(at);
+        }
+        if (fds[fds.size() - 2].revents) {
+            const int fd = accept4(door, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+            if (fd >= 0) {
+                const bool taken = std::any_of(links.begin(), links.end(), [](const Link& l) { return l.laptop; });
+                links.emplace_back();
+                links.back().tcp = links.back().laptop = links.back().greeted = true;
+                links.back().fd = fd;
+                links.back().name = "the laptop";
+                Json::Value first;
+                first["op"] = taken ? "error" : "hello";
+                if (taken) first["seq"] = 0, first["error"] = "another laptop leads this car";
+                links.back().write(taken ? first : gw.laptop(first, car));
+                if (!taken) heard = Clock::now();
+                if (taken) links.back().close(), links.pop_back();
+                log(taken ? "a second laptop: refused" : "a laptop is there");
+            }
+        }
+        if (!quiet && Clock::now() - heard > std::chrono::milliseconds(TERM_MS)) gw.silent(car), quiet = true;
+#endif
         if (fds.back().revents) {
             sockaddr_storage peer{};
             socklen_t size = sizeof peer;
@@ -668,7 +921,11 @@ int run(const Options& o) {
             m["seq"] = 0;
             m["echoed"] = gw.on_actuate(values);
             m["values"] = values;
+#ifdef IVX_PROBE
+            log("actuate: " + std::to_string(values.size()) + (m["echoed"].empty() ? "" : " echoed"));  // no value in a unit's log
+#else
             log("actuate " + dump(values) + (m["echoed"].empty() ? "" : " echoed"));
+#endif
             broadcast(m);
         }
         if (Clock::now() >= report) {
@@ -688,12 +945,28 @@ int run(const Options& o) {
 }
 }  // namespace
 
-void log(const std::string& text) { std::cerr << "ivx-flexgw-sim: " + text + "\n" << std::flush; }
+#ifdef IVX_PROBE
+#define ME "ivx-probe: "
+#else
+#define ME "ivx-flexgw-sim: "
+#endif
+void log(const std::string& text) { std::cerr << ME + text + "\n" << std::flush; }
 
 int main(int argc, char** argv) {
+#ifdef IVX_PROBE
+    // By this name it is a key's command or a login's shell: then what stands behind it is the caller's, and nobody looks at it.
+    const std::string name = argc ? argv[0] : "";
+    if (name.find("ivx-probe-relay") != std::string::npos) {
+        signal(SIGPIPE, SIG_IGN);
+        return relay("/run/ivx-probe/probe.sock");
+    }
+#endif
     Options o = options(argc, argv);
     signal(SIGPIPE, SIG_IGN);
     try {
+#ifdef IVX_PROBE
+        if (!o.relay.empty()) return relay(o.relay);
+#endif
         if (!o.request && !o.watch) return run(o);
         if (o.watch) {
             Broker broker(o.broker, o.ca, o.server_name, o.token);

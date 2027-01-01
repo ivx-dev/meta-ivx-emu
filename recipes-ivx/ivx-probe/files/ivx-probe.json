@@ -1,0 +1,22 @@
+{
+  "name": "ivx-probe",
+  "version": "@VERSION@",
+  "strategy": "one_for_one",
+  "max_restarts": 3,
+  "max_seconds": 10,
+  "on_limit": "stop_group",
+  "retry_after_s": 5,
+  "children": [
+    {
+      "name": "ivx_probe",
+      "type": "worker",
+      "restart": "permanent",
+      "shutdown": 2000,
+      "user": "ivx-probed",
+      "core": false,
+      "memory_max_bytes": 134217728,
+      "start_cmd": ["/usr/bin/ivx-probe", "--dbc", "", "--start", "/usr/share/ivx/probe-start.json",
+                    "--door", "/run/ivx-probe/probe.sock", "--lock", "/run/ivx-probe/writer.lock"]
+    }
+  ]
+}
