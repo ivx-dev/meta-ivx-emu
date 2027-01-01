@@ -1,5 +1,5 @@
 {
-  "name": "ivx-probe",
+  "name": "ivx-probed",
   "version": "@VERSION@",
   "strategy": "one_for_one",
   "max_restarts": 3,

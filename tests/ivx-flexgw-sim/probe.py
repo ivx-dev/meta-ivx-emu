@@ -6,12 +6,14 @@ IVX-PROBE: ivx-flexgw-sim built with -DIVX_PROBE=ON. Each may be a command of se
 """
 import json
 import os
+import re
 import shlex
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -40,8 +42,8 @@ def wait(what, seconds=10):
 
 class Laptop:
     """One that comes by the relay, as ssh starts it: its output and input are all it has."""
-    def __init__(self, *extra, env=None):
-        self.p = subprocess.Popen([*PROBE, "--relay", door, *extra], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+    def __init__(self, env=None):
+        self.p = subprocess.Popen([*PROBE, "--relay", door], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
         self.first, self.seq = json.loads(self.p.stdout.readline()), 0
 
     def say(self, line):
@@ -63,9 +65,44 @@ class Laptop:
         self.p.wait(5)
 
 
+class Spy:
+    """Between the probe and its Databroker: which calls go by. gRPC's own are plain words on an open line."""
+    def __init__(self, to):
+        self.to, self.calls, self.srv = to, set(), socket.create_server(("127.0.0.1", 0))
+        self.port = self.srv.getsockname()[1]
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            one = self.srv.accept()[0]
+            try:
+                other = socket.create_connection(("127.0.0.1", self.to))
+            except OSError:
+                one.close()
+                continue
+            for a, b, heard in ((one, other, True), (other, one, False)):
+                threading.Thread(target=self.carry, args=(a, b, heard), daemon=True).start()
+
+    def carry(self, a, b, heard):
+        last = b""
+        try:
+            while chunk := a.recv(65536):
+                if heard:
+                    self.calls |= {m.decode() for m in re.findall(rb"kuksa\.val\.v[12]\.VAL/[A-Za-z]+", last + chunk)}
+                    last = chunk[-64:]
+                b.sendall(chunk)
+        except OSError:
+            pass
+        for s in (a, b):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
 def start(*more):
     log = open(here / "probe.log", "a")
-    return subprocess.Popen([*PROBE, "--port", "", "--dbc", "", "--ca", "", "--token", "", "--broker", f"127.0.0.1:{port}", "--start", str(here / "start.json"),
+    return subprocess.Popen([*PROBE, "--port", "", "--dbc", "", "--ca", "", "--token", "", "--broker", f"127.0.0.1:{spy.port}", "--start", str(here / "start.json"),
                              "--door", door, "--car", str(car), "--lock", str(here / "lock"), *more], stderr=log)
 
 
@@ -73,6 +110,7 @@ with tempfile.TemporaryDirectory() as folder:
     here, door, car = Path(folder), f"{folder}/door", Path(folder, "car")
     with socket.create_server(("127.0.0.1", 0)) as s:
         port = s.getsockname()[1]
+    spy = Spy(port)
     log = lambda: (here / "probe.log").read_text()
     car.write_text("area 1 2\ncar driving\n")
     (here / "start.json").write_text(json.dumps({SPEED: 0, MOVING: False, DOOR: False, AIR: 12.0, LAT: 1.5, LON: 2.5}))
@@ -87,6 +125,16 @@ with tempfile.TemporaryDirectory() as folder:
         ok("and begins when that is gone", wait(lambda: os.path.exists(door) and "start values: 6" in log()), log())
         ok("a car left driving is parked at the start", car.read_text() == "area 1 2\ncar parked\n", car.read_text())
         ok("the door is for its owner and group alone", os.stat(door).st_mode & 0o777 == 0o660, oct(os.stat(door).st_mode))
+
+        poor = subprocess.Popen([*PROBE, "--port", "", "--ca", "", "--token", str(here / "token"), "--door", f"{folder}/poor", "--lock", str(here / "poor")],
+                                stderr=subprocess.PIPE, text=True)
+        going.append(poor)
+        said = poor.stderr.readline()
+        time.sleep(2.5)
+        ok("without its token it says so and waits, and opens no door", "no right" in said and poor.poll() is None and not os.path.exists(f"{folder}/poor"), said)
+        (here / "token").write_text("x")
+        ok("and begins when it has it", wait(lambda: os.path.exists(f"{folder}/poor")))
+        poor.kill()
 
         a = Laptop()
         ok("it greets, unasked", a.first["op"] == "hello" and a.first["gateway"] == "ivx-probe" and "vss" not in a.first, a.first)
@@ -127,6 +175,16 @@ with tempfile.TemporaryDirectory() as folder:
         ok("3 s after the last word, the line still open, the car is parked", wait(lambda: "car parked" in car.read_text(), 6) and time.monotonic() - t > 2.5, time.monotonic() - t)
         ok("with its door shut, and standing", a.values()[DOOR] is False and a.values()[SPEED] == 0, a.values())
 
+        sees = open(here / "sees", "w")
+        eye = subprocess.Popen([*PROBE, "--ca", "", "--token", "", "--broker", f"127.0.0.1:{port}", "--watch", LAT, LON], stdout=sees, stderr=subprocess.DEVNULL)
+        going.append(eye)
+        time.sleep(7.5)
+        eye.kill(), sees.close()
+        said = (here / "sees").read_text()
+        ok("where it stands it goes on saying, with no laptop: a place of long ago is none", said.count("3.5") >= 3 and said.count("4.5") >= 3 and "null" not in said, said)
+        a.leave()
+        a = Laptop()
+
         W = "Vehicle.Cabin.Door.Row2.DriverSide.Window."
         r = a.ask("vss", values={W + "Position": 50})
         ok("a window half down: the car says that it is open", r["follows"] == {W + "IsOpen": True}, r)
@@ -144,13 +202,18 @@ with tempfile.TemporaryDirectory() as folder:
         a.ask("car", state="ready"), a.ask("vss", values={DOOR: True})
         a.p.kill(), a.p.wait()
         ok("the same when ssh ends", wait(lambda: "car parked" in car.read_text(), 6))
-        c = Laptop("--request", "v1", DOOR, "true", env={**os.environ, "SSH_ORIGINAL_COMMAND": "sh -i"})
-        ok("the next laptop comes in; arguments and the ssh client's words change nothing", c.first["op"] == "hello" and c.values()[DOOR] is False, c.first)
+        c = Laptop(env={**os.environ, "SSH_ORIGINAL_COMMAND": "sh -i"})
+        ok("the next laptop comes in; the ssh client's words change nothing", c.first["op"] == "hello" and c.values()[DOOR] is False, c.first)
         c.p.stdin.write("x" * 200000), c.p.stdin.flush()
         ok("a line without end closes the door behind it", c.p.wait(10) == 0)
         d = Laptop()
         ok("and the probe serves on", d.first["op"] == "hello" and probe.poll() is None, d.first)
         d.leave()
+        V = "kuksa.val.v"
+        ok("it says and reads, and asks the vehicle for nothing: no Actuate", spy.calls == {V + c for c in (
+            "1.VAL/Set", "1.VAL/Subscribe", "2.VAL/GetServerInfo", "2.VAL/GetValues", "2.VAL/ListMetadata", "2.VAL/OpenProviderStream")}, spy.calls)
+        r = subprocess.run([*PROBE, "--request", "v2", DOOR, "true"], capture_output=True, text=True, timeout=10)
+        ok("nor has it a word for that", r.returncode == 2 and "--request" not in r.stderr.split("\n", 1)[1], r)
         two = start()
         going.append(two)
         ok("a second probe waits for the first", wait(lambda: "another probe runs" in log()) and two.poll() is None)

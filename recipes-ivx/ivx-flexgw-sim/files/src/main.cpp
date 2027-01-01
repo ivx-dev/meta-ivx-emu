@@ -296,11 +296,13 @@ void Gateway::expire() {
             ++at;
             continue;
         }
-        active_.removeMember(at->first);
 #ifdef IVX_PROBE
-        // What the car said before, or no value where it had none. A place stays: a car that stops driving stands where it is.
-        if (!probe::is_place(at->first)) back[at->first] = before_[at->first];
+        // What the car said before, or no value where it had none. A place stays: a car that stops driving stands where it is, and goes on
+        // saying so, for a place that nobody says again is soon none (Navigation then waits for the car's position).
+        if (!probe::stays(at->first)) active_.removeMember(at->first), back[at->first] = before_[at->first];
         before_.removeMember(at->first);
+#else
+        active_.removeMember(at->first);
 #endif
         at = terms_.erase(at);
         ++over;
@@ -683,6 +685,15 @@ int relay(const std::string& path) {
     }
 }
 
+// Its right is the token of the image's own stand-in, whose place it takes, and no other: where that is not there, or not for it to read, it
+// says so once and waits.
+void its_right(const std::string& token) {
+    for (bool said = false; access(token.c_str(), R_OK); said = true) {
+        if (!said) log("no right to say the vehicle's signals: " + token + ": " + strerror(errno) + "; this one waits");
+        std::this_thread::sleep_for(2s);
+    }
+}
+
 // The ONE writer of these signals: the image's own stand-in must not run, nor a second probe. Waits, and says so once.
 void alone(const std::string& lock) {
     const int fd = open(lock.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);  // held as long as this runs
@@ -698,19 +709,20 @@ void alone(const std::string& lock) {
 
 struct Options {
     std::string port = PORT, listen, broker = "127.0.0.1:55555", ca = "/etc/kuksa-val/CA.pem", server_name = "localhost",
+                token = "/etc/ivx/vehicle/ivx-flexgw-sim.token", dbc = "/usr/share/dbc/agl-vcar.dbc", can = "can0",
 #ifdef IVX_PROBE
-                token = "/etc/ivx/vehicle/ivx-probe.token", door, car = "/etc/ivx/vehicle-standin", lock, relay,
-#else
-                token = "/etc/ivx/vehicle/ivx-flexgw-sim.token",
+                door, car = "/etc/ivx/vehicle-standin", lock, relay,
 #endif
-                dbc = "/usr/share/dbc/agl-vcar.dbc", can = "can0", start;
+                start;
     int period_ms = 100, repeat_ms = 3000;
     bool no_actuators = false, request = false, watch = false;
 };
 
 void usage(FILE* to) {
     fputs("ivx-flexgw-sim [options]            the FlexRay gateway's stand-in, feeding the KUKSA ingestion\n"
+#ifndef IVX_PROBE
           "ivx-flexgw-sim [options] --request v1|v2 PATH JSON   one request as an HMI makes it, for tests\n"
+#endif
           "ivx-flexgw-sim [options] --watch PATH...   a line of JSON for every update that a reader gets, for tests\n"
           "  --port PATH         virtio-serial port to the emulator ('' for none)\n"
           "  --listen HOST:PORT  also accept JSON-lines clients (tests on a target)\n"
@@ -738,8 +750,10 @@ Options options(int argc, char** argv) {
     const option names[] = {{"port", 1, nullptr, 'p'}, {"listen", 1, nullptr, 'l'}, {"broker", 1, nullptr, 'b'},
                             {"ca", 1, nullptr, 'c'}, {"server-name", 1, nullptr, 's'}, {"token", 1, nullptr, 't'},
                             {"dbc", 1, nullptr, 'd'}, {"can", 1, nullptr, 'n'}, {"period-ms", 1, nullptr, 'm'}, {"repeat-ms", 1, nullptr, 'e'},
-                            {"start", 1, nullptr, 'v'}, {"no-actuators", 0, nullptr, 'x'}, {"request", 0, nullptr, 'r'}, {"watch", 0, nullptr, 'w'}, {"help", 0, nullptr, 'h'},
-#ifdef IVX_PROBE
+                            {"start", 1, nullptr, 'v'}, {"no-actuators", 0, nullptr, 'x'}, {"watch", 0, nullptr, 'w'}, {"help", 0, nullptr, 'h'},
+#ifndef IVX_PROBE
+                            {"request", 0, nullptr, 'r'},
+#else
                             {"door", 1, nullptr, 'D'}, {"car", 1, nullptr, 'C'}, {"lock", 1, nullptr, 'L'}, {"relay", 1, nullptr, 'R'},
 #endif
                             {}};
@@ -775,6 +789,7 @@ Options options(int argc, char** argv) {
 
 int run(const Options& o) {
 #ifdef IVX_PROBE
+    if (!o.token.empty()) its_right(o.token);
     if (!o.lock.empty()) alone(o.lock);
     const probe::Car car(o.car);
     const int door = o.door.empty() ? -1 : listen_at(o.door);
@@ -973,6 +988,7 @@ int main(int argc, char** argv) {
             auto s = watch(broker, {argv + optind, argv + argc});
             throw std::runtime_error("the Databroker ended it: " + s.error_message());
         }
+#ifndef IVX_PROBE
         Json::Value value;
         if (!parse(argv[optind + 2], value)) throw std::runtime_error("the value is not JSON");
         std::string api = argv[optind];
@@ -981,6 +997,7 @@ int main(int argc, char** argv) {
         auto s = request(broker, api, argv[optind + 1], value);
         if (!s.ok()) throw std::runtime_error(s.error_message());
         puts("ok");
+#endif
         return 0;
     } catch (const std::exception& e) {
         log(e.what());

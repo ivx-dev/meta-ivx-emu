@@ -147,6 +147,7 @@ static void a_probe() {
     }
     is("reads", std::to_string(probe::reads().size()), "23");
     is("fix is read", probe::is_place("Vehicle.CurrentLocation.GNSSReceiver.FixType") ? "a place" : "", "");
+    is("where it stands stays, and when it was measured does not", probe::stays("Vehicle.CurrentLocation.Latitude") && !probe::stays("Vehicle.CurrentLocation.Timestamp") && !probe::stays("Vehicle.Speed") ? "" : "no", "");
     is("latitude is a place", probe::is_place("Vehicle.CurrentLocation.Latitude") ? "a place" : "", "a place");
     for (const char* path : {"Vehicle.Driver.Identifier.Subject", "Vehicle.Cabin.Door.Row1.DriverSide.IsLocked", "Vehicle", "", "Vehicle.Speed ",
                              "Vehicle.Cabin.HVAC.Station.Row1.Driver.Temperature"})

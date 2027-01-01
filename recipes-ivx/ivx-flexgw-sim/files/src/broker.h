@@ -107,5 +107,7 @@ private:
 // What the Databroker tells a reader, for tests: a line of JSON {PATH: VALUE or null} for every update, until it ends.
 grpc::Status watch(Broker& broker, const std::vector<std::string>& paths);
 
+#ifndef IVX_PROBE
 // An HMI's request, for tests: api v1 sets an actuator's target, v2 actuates it at its provider.
 grpc::Status request(Broker& broker, const std::string& api, const std::string& path, const Json::Value& value);
+#endif

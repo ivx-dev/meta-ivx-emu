@@ -456,6 +456,7 @@ grpc::Status watch(Broker& broker, const std::vector<std::string>& paths) {
     return stream->Finish();
 }
 
+#ifndef IVX_PROBE  // the probe says what the vehicle does, and never asks it for anything
 grpc::Status request(Broker& broker, const std::string& api, const std::string& path, const Json::Value& given) {
     using grpc::Status;
     using grpc::StatusCode;
@@ -491,3 +492,4 @@ grpc::Status request(Broker& broker, const std::string& api, const std::string& 
     if (s.ok() && r.has_error() && r.error().code()) return Status(StatusCode::INVALID_ARGUMENT, r.error().message());
     return s;
 }
+#endif

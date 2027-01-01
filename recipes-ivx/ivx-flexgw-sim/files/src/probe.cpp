@@ -206,6 +206,8 @@ void put(std::string& line, int64_t d) {
 }
 }  // namespace
 
+bool stays(const std::string& path) { return is_place(path) && path != HERE + "Timestamp"; }
+
 bool is_place(const std::string& path) { return path.compare(0, HERE.size(), HERE) == 0 && path != FIX; }
 
 const std::vector<std::string>& reads() {
@@ -259,6 +261,10 @@ Json::Value route() {
         Fields part = ask("NavRouteAsk", "\x08" + varint(number) + "\x10" + varint(at), until);
         all = part.numbers[2];
         const uint64_t count = part.numbers[3];
+        if (!at && !count) {  // a destination is chosen, and its route not there yet: Navigation still works, or waits for the car's position
+            out["planned"] = false;
+            return out;
+        }
         if (part.numbers[1] > 1 || !count || all > POINTS || (size += part.texts[4].size()) > LINE)
             throw std::runtime_error("the route changed while it was read: ask again");
         at += count;

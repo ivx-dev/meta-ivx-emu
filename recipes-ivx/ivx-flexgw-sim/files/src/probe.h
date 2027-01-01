@@ -16,6 +16,9 @@ Json::Value allowed(const Json::Value& values, Json::Value& refused);
 // Of a place: it is set for a drive, and read back never.
 bool is_place(const std::string& path);
 
+// Whether the car keeps it when the laptop is gone: a place, but not the time at which a receiver had it.
+bool stays(const std::string& path);
+
 // The planned route, asked of Navigation over TIPC as the System UI asks it: {"planned":false}, or {"planned":true,"number","points",
 // "digits":6,"polyline"}. Thrown: why it cannot be had. Never logged and never kept.
 Json::Value route();

@@ -7,3 +7,4 @@ ivx-android-auto.engine::917:917:IVX plugin android-auto:/nonexistent:/sbin/nolo
 ivx-android-auto.bridge::918:918:IVX plugin android-auto:/nonexistent:/sbin/nologin
 nina.view::919:919:Nina view:/nonexistent:/sbin/nologin
 nina-daynight::920:920:Nina, day and night:/nonexistent:/sbin/nologin
+ivx-probe::921:921:IVX probe, a laptop by ssh:/:/usr/bin/ivx-probe-relay
