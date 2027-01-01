@@ -106,7 +106,7 @@ def fits(artifact, device):
         (at / "state").write_text(f"current {now}\nformer -\n")
         domains = b""
         if had:
-            rpm(t, "-U", "--justdb", "--nodeps", "--noscripts", "--notriggers", "--ignorearch", "--ignoreos", "--replacefiles", *map(str, sorted(had.glob("*.rpm"))))
+            rpm(t, "-U", "--justdb", "--nodeps", "--noscripts", "--notriggers", "--ignorearch", "--ignoreos", "--oldpackage", "--replacepkgs", "--replacefiles", *map(str, sorted(had.glob("*.rpm"))))
             (at / now).mkdir()                      # beside the packages the station may keep the file for Mender there
             for f in [had / "bundle", *had.glob("*.rpm")]:
                 (at / now / f.name).symlink_to(f.resolve())
