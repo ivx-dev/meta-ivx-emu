@@ -62,7 +62,7 @@ is-enabled) case " $* " in *" -q "*) exit 0 ;; esac; if [ "$u" = ivx-asked.servi
 start | try-restart) echo "$*" >> $P/begun ;;
 stop) echo "$u" >> $P/stopped ;;
 mask | unmask) echo "$1 $2 $u" >> $P/masks ;;
-restart) shift; for u in "$@"; do echo $(($(cat $P/$u 2>/dev/null || echo 0) + 1)) > $P/$u; done ;;
+restart) shift; for u in "$@"; do [ "$u" != connman.service ] || how $u > $P/way; echo $(($(cat $P/$u 2>/dev/null || echo 0) + 1)) > $P/$u; done ;;
 is-active) case "$(how $u)" in *bad*|*dies*|*failed*|gone) exit 3 ;; *late*) echo x >> $P/$u.looks; [ $(wc -l < $P/$u.looks) -gt 3 ] ;; esac ;;
 is-failed) case "$(how $u)" in *failed*) ;; *) exit 1 ;; esac ;;
 show) case "$(how $u)" in *flaps*|*dies*) echo $(($(cat $P/$u) + 1)) > $P/$u ;; esac; echo "MainPID=$(cat $P/$u)"; echo "NRestarts=$(cat $P/$u)" ;;
@@ -144,6 +144,15 @@ if [ "$g" = nina-daynight ]; then
 fi
 echo "root:$g $(/usr/bin/stat -c %a "$3")"
 """
+# The way out as the connman that runs leaves it (way: what it is, written when it starts; none: the image's). offline: the car had none before.
+WAY = """#!/bin/sh
+P=/var/play; w=$(cat $P/way 2>/dev/null)
+[ ! -e $P/offline ] || exit 4
+case "$w" in *%s*) exit 4 ;; *later*) echo x >> $P/looked; [ $(wc -l < $P/looked) -gt 6 ] || exit 4 ;; *falls*) echo x >> $P/looked; [ $(wc -l < $P/looked) -lt 3 ] || exit 4 ;; esac
+"""
+PLAYED["ip"] = ("#!/bin/sh\n[ ! -e /var/play/last-route ] || echo 'default dev eth0 metric 4294965247'\n" + WAY % "noroute" +
+                "m=; case \"$w\" in *cable*) echo 'default dev eth0 scope link'; m='metric 4294962175' ;; esac; echo \"default via 192.0.2.1 dev wlan0 $m\"\n")      # cable: one that leads nowhere comes first
+STATION = WAY % "silent" + "read -r asked; echo \"$asked\" >> $P/station\ncase \"$w\" in *unheard*) echo 502 ;; *) echo 400 ;; esac\n"      # 502: the word of the client's own proxy
 PLAYED["udevadm"] = '#!/bin/sh\necho "udev $1" >> /var/play/begun\n'
 PLAYED["df"] = '#!/bin/sh\n[ ! -e /var/play/free ] || { printf "x\\nx x x %s\\n" $(cat /var/play/free); exit; }\nexec /usr/bin/df "$@"\n'
 # IVI Core's door, as ivi-core/Registry.cpp has it: what it has it does not add, what it has not it neither exchanges nor lets go. A refused
@@ -195,8 +204,8 @@ OPEN = {
     "nowait": (rig(needs=[]), "com does not wait for its KEY"), "otherkey": (rig(env={"THEIA_COM_TLS_KEY": "/etc/key"}, needs=["/etc/key", "/security-zone/certs/crt"]), "THEIA_COM_TLS_KEY is not the zone's"),
     "otherca": (rig(env={"THEIA_COM_TLS_CA": "/security-zone/../etc/ca"}), "THEIA_COM_TLS_CA is not the zone's"),
 }
-OF_IMAGE = ("theia-runtime", "theia-services", "theia-rig", "ivx-update-modules", "tailscale", "ivx-zone")
-AS_IMAGE = {"theia-runtime": "0.3.3", "theia-services": "0.3.3", "theia-rig": "1", "ivx-update-modules": "1", "tailscale": "1", "ivx-zone": "1"}
+OF_IMAGE = ("theia-runtime", "theia-services", "theia-rig", "ivx-update-modules", "tailscale", "ivx-zone", "connman", "connman-conf")
+AS_IMAGE = {"theia-runtime": "0.3.3", "theia-services": "0.3.3", "theia-rig": "1", "ivx-update-modules": "1", "tailscale": "1", "ivx-zone": "1", "connman": "1", "connman-conf": "1"}
 ZONE = "/usr/libexec/ivx/ivx-zone"     # the security zone's program, which says of the certificate that is there whether it takes it
 LAID = "/usr/share/mender/modules/v3/ivx-bundle"
 # The packages are small, and a compressor of its own on every CPU for each of them stops the machine for everybody.
@@ -417,7 +426,7 @@ class Shop:
                 jobs[k] = pool.submit(package, out / k, name, "1", "good", "", [unit(name), (f"/etc/ivx/vehicle/{file}.scope", f"group:nina-daynight\n{scope}")], "", pre)
             jobs["corescope"] = pool.submit(package, out / "core", "nina-car-core", "2", "good", "", [unit("nina-car-core"), ("/etc/ivx/vehicle/core.scope", "actuate:Vehicle.Cabin.News.A")])
             for p, v in AS_IMAGE.items():
-                more = [unit("tailscaled")] if p == "tailscale" else [(LAID, MODULE)] if p == "ivx-update-modules" else rig() if p == "theia-rig" else ()
+                more = [unit("tailscaled")] if p == "tailscale" else [unit("connman")] if p == "connman" else [(LAID, MODULE)] if p == "ivx-update-modules" else rig() if p == "theia-rig" else ()
                 jobs["image-" + p] = pool.submit(package, out, p, v, "good", "", more)
             for p in ("theia-runtime", "theia-services"):
                 jobs[p + "-new"] = pool.submit(package, out, p, "0.4.0")
@@ -427,6 +436,10 @@ class Shop:
             for v, how in (("2", "good"), ("3", "bad")):
                 jobs["tailscale" + v] = pool.submit(package, out, "tailscale", v, how, "", [unit("tailscaled")])
                 jobs["zone" + v] = pool.submit(package, out, "ivx-zone", v, how, "", [(ZONE, f"{v} {how}\n[ $1 = theia-look ] && echo {v} looks && {'true' if how == 'good' else 'false'}")])
+            # connman: what it leaves of the way out. lost: nothing at all; noroute: no default route; unheard: the station does not answer; later: both after a while
+            for v, how in (("2", "good"), ("3", "bad"), ("4", "noroute"), ("5", "unheard"), ("6", "later"), ("7", "silent"), ("8", "falls"), ("9", "cable")):
+                jobs["connman" + v] = pool.submit(package, out, "connman", v, how, "", [unit("connman")])
+            jobs["connmanconf2"] = pool.submit(package, out, "connman-conf", "2", "good", "", [])
             for k, files in {"new": rig(run="# new"), **{k: f for k, (f, _) in OPEN.items()}}.items():
                 (out / ("rig" + k) / "rpms/noarch").mkdir(parents=True)
                 jobs["rig" + k] = pool.submit(package, out / ("rig" + k), "theia-rig", "2", "good", "", files)
@@ -512,6 +525,9 @@ class Shop:
             self.bundle("net" + v, *two, "tailscale" + v)
             self.bundle("safe" + v, *two, "zone" + v)
         self.bundle("safe1", *two, "image-ivx-zone")
+        for v in "23456789":
+            self.bundle("way" + v, *two, "connman" + v)
+        self.bundle("wayset", *two, "connmanconf2")
         for v in "2345":
             self.bundle("module" + v, *two, "module" + v)
         self.bundle("moduleback", *(p + "7" for p in ("ui", "core", "radio", "news")), "image-ivx-update-modules")
@@ -674,6 +690,9 @@ class Car:
         (at / "var/lib/mender/device_type").write_text("device_type=ivx-emu\n")
         (at / "libexec/ivx/ivx-target-apply").write_text(APPLY)
         (at / "libexec/ivx/ivx-target-apply").chmod(0o755)
+        (at / "libexec/ivx-update").mkdir()
+        (at / "libexec/ivx-update/station").write_text(STATION)
+        (at / "libexec/ivx-update/station").chmod(0o755)
         (at / "opt/theia/releases/runtime-0.3.3").symlink_to("/opt/theia")
         (at / "opt/theia/current").symlink_to("releases/runtime-0.3.3")
         for p in OF_IMAGE:
@@ -1540,7 +1559,7 @@ def plugin_rights_kept(car):
 def heard(car):
     """Where all that the module tells of an update is written from now on."""
     step = car.at / "libexec/ivx-update/step"
-    step.parent.mkdir()
+    step.parent.mkdir(exist_ok=True)
     step.write_text('#!/bin/sh\nprintf "%s|" "$@" >> /var/play/steps; echo >> /var/play/steps\n')
     step.chmod(0o755)
     return car.at / "var/play/steps"
@@ -2533,6 +2552,65 @@ def net(car):
     assert car.mender("net2") and car.has() == all_of("2") and car.image == {**AS_IMAGE, "tailscale": "2"} and theia_starts(car) == was
 
 
+def connman_starts(car):
+    f = car.at / "var/play/connman.service"
+    return int(f.read_text()) if f.exists() else 0
+
+
+def way_out(car):
+    """another connman starts anew, and the car's way out has to be there again: the default route and the station's answer; else the bundle goes back, with its connman"""
+    was = theia_starts(car)
+    for v, less in (("3", " connman"), ("4", " route"), ("5", " station"), ("7", " station"), ("9", " route")):
+        n = connman_starts(car)
+        assert not car.mender("way" + v) and f"not there again after 5 s:{less}\n" in car.said and "does not run: connman" in car.said, car.said
+        as_before(car)
+        assert connman_starts(car) == n + 2, "once with the new one, once with the former"
+        assert (car.at / "var/play/way").read_text().split() == ["1", "good"]
+    n = connman_starts(car)
+    assert car.mender("way2") and car.has() == all_of("2") and car.image == {**AS_IMAGE, "connman": "2"} and theia_starts(car) == was, car.said
+    assert connman_starts(car) == n + 1 and "until now: route station" in car.said
+
+
+def way_last(car):
+    """connman's own last default, on a cable that leads nowhere, is no way out: neither before nor after"""
+    (car.at / "var/play/last-route").touch()
+    assert not car.mender("way4") and "again after 5 s: route\n" in car.said and "until now: route station" in car.said, car.said
+    as_before(car)
+    (car.at / "var/play/offline").touch()
+    assert car.mender("way4") and "until now: none" in car.said, car.said
+
+
+def way_later(car):
+    """a way out that needs a while is waited for"""
+    assert car.mender("way6") and car.image["connman"] == "6", car.said
+
+
+def way_falls(car):
+    """a way out that is there at first, left from the connman before, and then goes: it is looked at once more when all runs"""
+    assert not car.mender("way8") and "there again after 5 s: route" in car.said and "its" not in car.said.split("does not run:")[1].split("\n")[0], car.said
+    as_before(car)
+
+
+def way_settings(car):
+    """connman's settings alone: it starts anew with them"""
+    n = connman_starts(car)
+    assert car.mender("wayset") and car.image["connman-conf"] == "2" and connman_starts(car) == n + 1, car.said
+
+
+def way_offline(car):
+    """a car that had no way out before is not asked for one; its connman has to run all the same"""
+    (car.at / "var/play/offline").touch()
+    assert not car.mender("way3") and "after 5 s: connman\n" in car.said, car.said
+    as_before(car)
+    assert car.mender("way4") and car.image["connman"] == "4" and "until now: none" in car.said, car.said
+
+
+def way_untouched(car):
+    """a bundle without another connman does not start it, and asks nothing of the way out"""
+    n = connman_starts(car)
+    assert car.mender("2") and connman_starts(car) == n and not (car.at / "var/play/station").exists(), car.said
+
+
 def safe_zone(car):
     """other programs of the security zone: they have to take the car's certificate, what waits for one waits anew, and nothing else of theirs starts"""
     was = theia_starts(car)
@@ -2618,7 +2696,7 @@ def theia_cut(place):
 
 
 
-CASES = {f.__name__: f for f in (plugin_rights, plugin_rights_kept, older_refused, older_by_bundle, other_make, asked_for, person_other_qt, log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, list_after_gone, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_spare_key, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, switched_off, switch_refused, switched_off_update, switched_off_back, switched_off_log, switched_off_start, switched_off_person, switched_off_unit, switched_off_no_door, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, helper, helper_token, set_package, system_part, person_kept, person_partial, person_partial_lays, person_gone, person_lets_go, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (plugin_rights, plugin_rights_kept, older_refused, older_by_bundle, other_make, asked_for, person_other_qt, log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, way_out, way_last, way_later, way_falls, way_settings, way_offline, way_untouched, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, list_after_gone, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_spare_key, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, switched_off, switch_refused, switched_off_update, switched_off_back, switched_off_log, switched_off_start, switched_off_person, switched_off_unit, switched_off_no_door, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, helper, helper_token, set_package, system_part, person_kept, person_partial, person_partial_lays, person_gone, person_lets_go, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -2691,6 +2769,16 @@ CONTROLS = [
     ("systemctl stop ivx-zone-theia-cert.service || true", ":", "safe_zone"),
     ('|| $1 == "image" { print', "{ print", "five_digest"),
     ('systemctl restart tailscaled.service || true\n    echo tailscaled.service', ":", "net"),
+    ("systemctl restart connman.service || true", ":", "way_out"),
+    ('[ "$way_was" != "$(way_is)" ] &&', "", "way_untouched"),
+    ("qf '%{SHA256HEADER}\\n' connman connman-conf", "qf '%{SHA256HEADER}\\n' connman", "way_settings"),
+    ("systemctl is-active -q connman.service || less=", "true || less=", "way_offline"),
+    ("END { exit !leads }' || echo route", "END { exit !leads }' || true", "way_out"),
+    ("leads = way || dev !~ /^eth/", "leads = 1", "way_last"),
+    ("if (n++ == 0 || m + 0 < low)", "if (way)", "way_out"),
+    ("in [234]??) echo station", "in ?*) echo station", "way_out"),
+    ('    [ -n "$bad" ] || way_holds || bad=" connman"\n', "", "way_falls"),
+    ('[ "$(since_start)" -lt "$way_end" ] ||', "false ||", "way_later"),
     ('tell installing "waiting', ': "waiting', "tells_waiting"),
     ("next=$(($(date +%s) + TELL))", "next=$end", "tells_waiting"),
     ('[ "$next" = 0 ] || tell installing', "true", "tells_waiting"),
