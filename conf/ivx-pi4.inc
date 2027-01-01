@@ -5,8 +5,6 @@ require conf/ivx-emu.inc
 IVX_LOG_FILES = ""
 # What is said to Nina and what her tools are given stands in the log of the emulator alone (revisor, 28 December 2026).
 NINA_LOG_VALUES = ""
-# Nor day and night, until the emulator has shown it.
-IVX_VEHICLE_BROKER = ""
 
 # The monitor's mode and the product's screen in it are the board's (meta-ivx-bsp, conf/layer.conf).
 
