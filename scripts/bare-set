@@ -21,8 +21,8 @@ def ask(root, form):
     return [line.split("\t") for line in out.splitlines()]
 
 
-def split(names, wants, application, also):
-    """names: all packages; wants: {package: those it asks for or recommends, and the ones that it needs}."""
+def split(names, wants, application, also, keep=()):
+    """names: all packages; keep: those that stay, also when they are asked for only by each other; wants: {package: those it asks for or recommends, and the ones that it needs}."""
     needs, likes = wants
     group = lambda n: n.startswith("packagegroup-")
     mine = {n for n in names if re.fullmatch(application, n)}
@@ -40,6 +40,7 @@ def split(names, wants, application, also):
 
     asked = set().union(*needs.values(), *likes.values())
     roots = {n for n in names if n not in asked or SYSTEM.match(n)}
+    roots |= set(keep) - out
     roots |= {m for g in out if group(g) for m in needs[g] | likes[g]}
     gone = set(names) - reach(roots, out)
     first = gone & (reach(mine) | set(also))
@@ -62,7 +63,7 @@ def main(argv):
         wants.append(one)
     if lacks := set(also + keep) - names:
         sys.exit("bare-set: not in the image: " + " ".join(sorted(lacks)))
-    first, drop = split(names, wants, application, also)
+    first, drop = split(names, wants, application, also, keep)
     if lost := set(keep) & (first | drop):
         sys.exit("bare-set: these must stay, and ask for what goes: " + "; ".join(
             f"{n} ({', '.join(sorted(wants[0][n] & (first | drop))) or 'nobody asks for it'})" for n in sorted(lost)))

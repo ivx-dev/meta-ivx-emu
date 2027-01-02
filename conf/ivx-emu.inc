@@ -9,6 +9,10 @@
 IVX_DISPLAY_OUTPUT = "Virtual-1"
 IVX_DISPLAY_MODE = "1280x400@60"
 
+# The unit's name in its own network (NAME.local). Two of one kind in one network: avahi gives the second a number.
+hostname:pn-base-files = "ivx-emu"
+hostname:pn-base-files:raspberrypi4-64 = "ivx-pi4"
+
 # A development image: it carries the plugin installer and loads what that installed.
 IVX_PLUGIN_INSTALL = "1"
 

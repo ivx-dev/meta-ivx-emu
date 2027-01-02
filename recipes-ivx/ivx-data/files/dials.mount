@@ -1,0 +1,13 @@
+# Which of the two dials is the left one: asked once in a car's life, not after each new base.
+[Unit]
+Description=IVX data: /var/lib/dials
+RequiresMountsFor=/data
+
+[Mount]
+What=/data/dials
+Where=/var/lib/dials
+Type=none
+Options=bind
+
+[Install]
+WantedBy=local-fs.target

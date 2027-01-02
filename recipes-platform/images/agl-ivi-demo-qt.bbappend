@@ -5,8 +5,15 @@ DESCRIPTION:append = " With ivx-flexgw-sim, which plays the car: for an emulator
 # The PipeWire tools (pw-dump, pw-cli; AGL builds PipeWire without pw-cat and so
 # without pw-record and pw-play) to see and measure the
 # audio graph AUD drives; the emulator's HDA card is the sink (vm.py audio).
-IMAGE_INSTALL:append = " qtgrpc qtgrpc-qmlplugins usbutils qtimageformats-plugins ivx-emu-guest ivx-flexgw-sim \
-    pipewire-tools"
+IMAGE_INSTALL:append = " qtgrpc qtgrpc-qmlplugins usbutils qtimageformats-plugins ${IVX_LAB_GUEST} ivx-flexgw-sim \
+    pipewire-tools ivx-panel-turn ${IVX_LTE}"
+# The emulator's guest has its Databroker on the machine's own port; a board has only the pictures of its screen.
+IVX_LAB_GUEST = "ivx-emu-capture"
+IVX_LAB_GUEST:qemux86-64 = "ivx-emu-guest"
+
+# An LTE stick: many come as a CD drive until they are told to be a modem (usb-modeswitch), oFono drives it, connman takes its way when there is neither
+# cable nor Wi-Fi. The access point's name is looked up by the card's operator. No ModemManager: one of the two can have a modem, and the phone needs oFono.
+IVX_LTE = "ofono usb-modeswitch usb-modeswitch-data mobile-broadband-provider-info"
 
 # Nina: her core with her rules, her view in the System UI, and a question typed on a shell. She
 # has no key: until one is put in she runs and does not talk.
@@ -68,7 +75,7 @@ ivx_theia_tree_check() {
 
 # What of the image is the application, and comes and goes with a bundle: the shell, the audio service and its settings, Nina, every
 # plugin, the installer, and what plays the car's part for them. ivx-flexgw-sim is not of it: it is the emulator's car itself.
-IVX_APPLICATION = "ivx-(audiod|config-[a-z0-9-]*|system-ui|nina-view|vehicle-domains|(vehicle|weather|dials)-standin|(manual|diagnostics)-stand-in|plugin-[a-z-]*|android-auto-(engine|bridge)|[a-z-]+-system(-set)?)|nina-(car|wake)[a-z-]*|wireplumber-config-ivx-aud"
+IVX_APPLICATION = "ivx-(audiod|config-[a-z0-9-]*|system-ui|nina-view|vehicle-domains|dials|(vehicle|weather|dials)-standin|(manual|diagnostics)-stand-in|plugin-[a-z-]*|android-auto-(engine|bridge)|[a-z-]+-system(-set)?)|nina-(car|wake)[a-z-]*|wireplumber-config-ivx-aud"
 
 # IVX_BARE = "1": a unit as it leaves the factory's first step, with nothing of the application: AGL with its compositor, KUKSA, Theia,
 # Mender's client. The application comes over the air as its first bundle, with Qt and every library that it alone asks for. The whole
@@ -77,7 +84,7 @@ IVX_APPLICATION = "ivx-(audiod|config-[a-z0-9-]*|system-ui|nina-view|vehicle-dom
 IVX_BARE ??= "0"
 IVX_BARE_ALSO = "qtgrpc qtgrpc-qmlplugins qtimageformats-plugins"
 IVX_BARE_KEEP = "agl-compositor kuksa-databroker theia-rig theia-services ivx-etcd mender-update mender-auth ivx-update-modules ivx-unit ivx-zone ivx-service-users \
-    ivx-flexgw-sim ivx-emu-guest tailscale ${@'ivx-data' if d.getVar('IVX_DATA_PARTITION') == '1' else ''}"
+    ivx-flexgw-sim ${IVX_LAB_GUEST} ${IVX_LTE} ivx-panel-turn tailscale ${@'ivx-data' if d.getVar('IVX_DATA_PARTITION') == '1' else ''}"
 IVX_BARE_SET := "${@os.path.normpath(d.getVar('THISDIR') + '/../../scripts/bare-set')}"
 do_rootfs[file-checksums] += "${IVX_BARE_SET}:True"
 ROOTFS_POSTPROCESS_COMMAND:append = "${@' ivx_bare;' if d.getVar('IVX_BARE') == '1' else ''}"
@@ -209,7 +216,7 @@ ivx_image_packages() {
     chown -R root:root $to
 }
 
-# What grows in a car goes to the data partition (ivx-data): the four folders move to /data, which wic makes a partition of its own. What is left
+# What grows in a car goes to the data partition (ivx-data): the five folders move to /data, which wic makes a partition of its own. What is left
 # of them is an empty place to mount on, closed to all (0000): without the partition a plugin fails in sight, and nothing lands on the system's.
 IVX_DATA_PARTITION ??= "0"
 IMAGE_INSTALL:append = "${@' ivx-data' if d.getVar('IVX_DATA_PARTITION') == '1' else ''}"
@@ -219,12 +226,13 @@ ivx_data_partition() {
     [ ! -e ${IMAGE_ROOTFS}/data/ivx ] || return 0
     install -d -m 0755 ${IMAGE_ROOTFS}/data
     [ -d $lib/etcd ] || install -d -m 0700 $lib/etcd
+    [ -d $lib/dials ] || install -d -m 0750 $lib/dials        # its user comes with the package, whose tmpfiles.d gives it the folder
     [ -d $lib/ivx-plugin-state ] || install -d -m 0755 $lib/ivx-plugin-state
     if [ ! -d $lib/nina ]; then
         install -d -m 0700 $lib/nina
         chown $(awk -F: '$1 == "nina" {print $3 ":" $4}' ${IMAGE_ROOTFS}${sysconfdir}/passwd) $lib/nina
     fi
-    for f in ivx nina ivx-plugin-state etcd; do
+    for f in ivx nina ivx-plugin-state etcd dials; do
         [ -d $lib/$f ] || bbfatal "no $f in the image: nothing for the data partition"
         mv $lib/$f ${IMAGE_ROOTFS}/data/$f
         install -d -m 0000 -o root -g root $lib/$f

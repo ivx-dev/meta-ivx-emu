@@ -15,3 +15,5 @@ MENDER_DEVICE_TYPES_COMPATIBLE = "ivx-pi4"
 # The card: boot, system, and the rest for data (meta-ivx-bsp, wic/ivx-pi4.wks). What grows in a car lies on the third partition; the tool
 # that writes the card widens it to the card's end, and the file system follows at the first start.
 WKS_FILE:raspberrypi4-64 = "ivx-pi4.wks"
+# The real dials on USB (meta-ivx-bsp switches them on in ivx-hmi), so their package and not the six keys.
+IVX_DIALS = "ivx-dials"

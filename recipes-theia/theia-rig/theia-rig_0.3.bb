@@ -8,7 +8,7 @@ The device's identity is not in the image: its key is made in the security zone 
 (ivx-zone), a station lays its certificate there, and com's entry in the executor tree \
 points com at them (com-zone-env.py)."
 LICENSE = "Apache-2.0"
-PR = "r7"
+PR = "r8"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
 
 THEIA_DIST ??= "${TOPDIR}/../theia-dist"
@@ -106,8 +106,10 @@ FILES:${PN} = "/opt/theia /usr/lib/theia/tree.d ${localstatedir}/lib/theia ${sys
 
 # The climate's package (ivx-hvac-plugin's; ivx-hmi's simple one is removed). Set in the build's local configuration.
 IVX_CLIMATE_PLUGIN ??= "ivx-plugin-hvac"
+# The car's two dials: six keys in their place, or the real ones where the board has them (ivx-hmi's PACKAGECONFIG dials).
+IVX_DIALS ??= "ivx-dials-standin"
 RDEPENDS:${PN} = "bash theia-runtime theia-services ivx-etcd etcd-cpp-apiv3 \
     kernel-module-tipc openssl-bin tar zstd"
 # In every image, and yet a bare one (IVX_BARE) can be without them.
-RRECOMMENDS:${PN} = "ivx-dials-standin ivx-vehicle-standin ivx-weather-standin ivx-plugin-web-radio ivx-plugin-weather ivx-plugin-feeds ${IVX_CLIMATE_PLUGIN} ivx-plugin-narration \
+RRECOMMENDS:${PN} = "${IVX_DIALS} ivx-vehicle-standin ivx-weather-standin ivx-plugin-web-radio ivx-plugin-weather ivx-plugin-feeds ${IVX_CLIMATE_PLUGIN} ivx-plugin-narration \
     ivx-plugin-timers ivx-plugin-routines ivx-plugin-settings ivx-plugin-videos ivx-plugin-agenda ivx-plugin-screen"
