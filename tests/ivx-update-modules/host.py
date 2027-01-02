@@ -401,6 +401,11 @@ class Shop:
                 jobs["radio" + v] = pool.submit(plugin, out, "radio", v, radio)
                 jobs["set" + v] = pool.submit(package, out, "ivx-plugin-radio-set", v, "good", "ivx-plugin-radio", [("/etc/ivx/vehicle/radio-set.scope", "group:ivx-radio\nactuate:Vehicle.Cabin.Radio.A")])
                 jobs["news" + v] = pool.submit(plugin, out, "news", v, "good", ("/etc/ivx/vehicle/news.scope", RIGHTS.replace(" ", "\n")))
+            # A program that Theia starts only when a path is there: it is not there; it is there; a second program beside it waits for none.
+            for v, *needs in (("2.1", "/dev/ivx-none"), ("2.2", ["/dev/null"]), ("2.3", "/dev/ivx-none", None), ("2.4", ["/dev/null", "/dev/ivx-none"])):
+                waiting = json.dumps({"name": "ivx-plugin-radio", "children": [{"name": f"c{i}", "type": "worker", **({"needs_path": n} if n else {})} for i, n in enumerate(needs)]})
+                jobs["radio" + v] = pool.submit(package, out, "ivx-plugin-radio", v, "bad", "ivx-system-ui = 2",
+                                                ["/usr/share/ivx/plugins/radio/plugin.yaml", ("/usr/lib/theia/tree.d/ivx-plugin-radio.json", waiting)])
             # A plugin whose process is no child of Theia's: its unit is a package beside it, which only a bundle brings.
             jobs["own"] = pool.submit(shown, out, "own", "1.0.0", tree=False)
             jobs["audiod"] = pool.submit(package, out, "ivx-audiod", "1", "good", "", [unit("ivx-audiod")])
@@ -468,6 +473,8 @@ class Shop:
         for v in "123456789":
             self.bundle(v, *(p + v for p in ("ui", "core", "radio", "news")))
         self.bundle("heard", "ui1", "core1", "radio1", "news1", "audiod", "cfgemu1")
+        for v in ("2.1", "2.2", "2.3", "2.4"):
+            self.bundle("waits" + v, "ui2", "core2", "radio" + v, "news2")
         self.bundle("falls", *(p + "10" for p in ("ui", "core", "radio", "news")))
         self.bundle("more", "ui2", "core2", "radio2", "news2", "maps2")
         self.bundle("morebad", "ui3", "core3", "radio3", "news3", "maps3")
@@ -1694,6 +1701,19 @@ def keeps_falling(car):
     assert not car.mender("3") and "ivx-plugin-radio" in car.said.split("does not run:")[1].split("\n")[0] and "keeps falling" not in car.said, car.said
 
 
+def waits_for_a_path(car):
+    """a program that waits for a device that is not plugged in is no broken one; with the device there, or beside one that waits for none, it is"""
+    for v in ("2.1", "2.4"):
+        car.said = ""
+        assert car.mender("waits" + v), (v, car.said)
+        assert "ivx-plugin-radio waits for what it needs" in car.said and car.has()["radio"] == v, (v, car.has(), car.said)
+    assert car.mender("1"), car.said
+    for v in ("2.2", "2.3"):
+        car.said = ""
+        assert not car.mender("waits" + v) and "ivx-plugin-radio" in car.said.split("does not run:")[1].split("\n")[0], (v, car.said)
+        assert "waits for what it needs" not in car.said and car.has() == all_of("1"), (v, car.has(), car.said)
+
+
 def slow(car):
     """a slow car: the groups alone take longer than all the time there is for the units, and the shell is up a while after: it is good"""
     assert car.mender("7") and car.has() == all_of("7") and "it took:" in car.said
@@ -2706,7 +2726,7 @@ def theia_cut(place):
 
 
 
-CASES = {f.__name__: f for f in (station_as_image, plugin_rights, plugin_rights_kept, older_refused, older_by_bundle, other_make, asked_for, person_other_qt, log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, way_out, way_last, way_later, way_falls, way_settings, way_offline, way_untouched, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, list_after_gone, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_spare_key, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, switched_off, switch_refused, switched_off_update, switched_off_back, switched_off_log, switched_off_start, switched_off_person, switched_off_unit, switched_off_no_door, plugin_no_way_back, keeps_falling, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, helper, helper_token, set_package, system_part, person_kept, person_partial, person_partial_lays, person_gone, person_lets_go, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (station_as_image, plugin_rights, plugin_rights_kept, older_refused, older_by_bundle, other_make, asked_for, person_other_qt, log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, way_out, way_last, way_later, way_falls, way_settings, way_offline, way_untouched, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, list_after_gone, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_spare_key, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, switched_off, switch_refused, switched_off_update, switched_off_back, switched_off_log, switched_off_start, switched_off_person, switched_off_unit, switched_off_no_door, plugin_no_way_back, keeps_falling, waits_for_a_path, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, helper, helper_token, set_package, system_part, person_kept, person_partial, person_partial_lays, person_gone, person_lets_go, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -2999,6 +3019,10 @@ CONTROLS = [
     ('[ -z "$not" ] || { echo', "true || { echo", "mixed"),
     ("sha256sum -c --quiet - >/dev/null 2>&1", "cat >/dev/null", "damaged"),
     ('[ -n "$now" ] && whole "$AT/$now"; }', '[ -n "$now" ]; }', "spoiled_way_back"),
+    ('! rests "$g" || {', 'true || {', "waits_for_a_path"),
+    ('[ -e "$path" ] || exit 0', 'exit 0', "waits_for_a_path"),
+    ('exit 1; } || return 1', 'exit 1; } || continue', "waits_for_a_path"),
+    ('.needs_path // "/"', '.needs_path // "/dev/ivx-none"', "waits_for_a_path"),
     ('theia-tree reload --check "$g" || : > "$AT/.fails.$g"', 'theia-tree reload --check "$g" || true', "does_not_run"),
     ('[ ! -e "$AT/.fails.$g" ] || {', 'true || {', "does_not_run"),
     ("waiting=$1\n    until=$(($(date +%s) + WAIT))", "waiting=$1\n    until=$((since + WAIT))", "slow"),

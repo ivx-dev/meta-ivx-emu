@@ -480,6 +480,16 @@ groups() {
     done
 }
 
+# Nothing of the group $1 can run now: each of its programs waits for a path (needs_path) that is not there, as what reads the car's dials does
+# until one is plugged in. Theia starts it when that comes, and has judged its file as it read the folder (tree_anew). theia-tree --check
+# knows a program only as one that runs.
+rests() {
+    each=$(jq -r '.children // [] | to_entries[] | .key as $n | ([.value.needs_path // "/"] | flatten)[] | "\($n) \(.)"' "$TREE/$1.json" 2>/dev/null) && [ -n "$each" ] || return 1
+    for n in $(printf '%s\n' "$each" | sed 's/ .*//' | sort -u); do
+        printf '%s\n' "$each" | sed -n "s/^$n //p" | { while read -r path; do [ -e "$path" ] || exit 0; done; exit 1; } || return 1
+    done
+}
+
 # ---- what a person switched off
 
 said_off() { [ ! -f "$OFF" ] || head -c 65536 "$OFF" | grep -a -x -E -e '[a-z][a-z0-9-]*' | sort -u; }
@@ -822,6 +832,7 @@ runs() {
     # Each is started anew and watched for ten seconds, one a little after the other. Asked for all at once, Theia's supervisor up to
     # 0.3.4 hears no heartbeat until the last has been stopped, a second each: it takes its services for dead, ends them and gives up.
     for g in $(groups "$1"); do
+        ! rests "$g" || { say "$g waits for what it needs, which is not there now"; continue; }
         { theia-tree reload --check "$g" || : > "$AT/.fails.$g"; } &
         sleep "$APART"
         theia-tree list >/dev/null 2>&1 || true      # answered when it is done with that one: a slow car gets the time it needs
