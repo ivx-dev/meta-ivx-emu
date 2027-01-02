@@ -34,7 +34,7 @@ IVX_CHILD_USERS ??= "nina"
 IVX_LOG_FILES ??= ""
 IVX_LOG_LIMIT ??= ""
 
-inherit allarch systemd
+inherit allarch systemd ivx-notices
 require recipes-theia/theia-user.inc
 
 SYSTEMD_SERVICE:${PN} = "theia-supervisor.service"

@@ -7,7 +7,7 @@ SRC_URI = "file://ivx-bundle file://ivx-bundle-resume.service file://Sync_Enter_
            file://ivx-update-inventory.service file://ivx-update-inventory.timer file://ivx-update-first.service file://ivx-update-first.timer \
            file://Sync_Enter_05_ivx_consent file://Download_Leave_50_ivx_same file://Download_Error_50_ivx_failed file://Idle_Enter_50_ivx_over"
 S = "${UNPACKDIR}"
-inherit allarch systemd
+inherit allarch systemd ivx-notices
 SYSTEMD_SERVICE:${PN} = "ivx-bundle-resume.service ivx-update-ask.path ivx-update-inventory.timer ivx-update-first.timer"
 # "1": a file for each program's log (theia-rig), and so for a plugin of the marketplace too, which names none itself (ivx-bundle's `logged`).
 IVX_LOG_FILES ??= ""
