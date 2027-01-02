@@ -618,6 +618,23 @@ readers() {
 # The settings that the sound server reads as it starts, as one number.
 sound() { find /etc/pipewire /etc/wireplumber /usr/share/pipewire /usr/share/wireplumber -type f -exec sha256sum {} + 2>/dev/null | sort | sha256sum; }
 
+# What each group of Theia's tree reads from files as it starts (its env_files): GROUP and one number of them.
+group_env() {
+    for t in "$TREE"/*.json; do
+        [ -f "$t" ] || continue
+        g=${t##*/}
+        echo "${g%.json} $(jq -r '.. | objects | .env_files? // empty | .[] | ltrimstr("-")' "$t" 2>/dev/null | while read -r f; do sha256sum "$f" 2>/dev/null || true; done | sha256sum | cut -d' ' -f1)"
+    done
+}
+# The groups whose files are others than before `lay`: a file laid or taken away alone changes no group's own file.
+env_changed() {
+    [ -n "${env_was+x}" ] || return 0
+    group_env | while read -r g now; do
+        was=$(printf '%s\n' "$env_was" | sed -n "s/^$g //p")
+        [ -z "$was" ] || [ "$was" = "$now" ] || echo "$g"
+    done
+}
+
 # Theia as it is laid, and Tailscale, each as one number.
 theia_is() { rpm -q --qf '%{SHA256HEADER}\n' theia-runtime theia-services theia-rig 2>/dev/null; readlink "$THEIA/current" 2>/dev/null || true; }
 zone_is() { rpm -q --qf '%{SHA256HEADER}\n' ivx-zone 2>/dev/null || true; }
@@ -650,6 +667,7 @@ of_images() {
 # The packages of $1 in one transaction, all or those that changed ($3, see `parts`); what only $2 has is taken out first, for it
 # asks for that build of the others.
 lay() {
+    env_was=$(group_env)
     sound_was=$(sound) theia_was=$(theia_is) net_was=$(net_is) zone_was=$(zone_is) way_was=$(way_is)
     rpm -qa >/dev/null 2>&1 || rpm --rebuilddb || return 1
     if [ -f "$2/bundle" ]; then
@@ -869,7 +887,9 @@ runs() {
     rm -f "$AT"/.fails.*
     # Each is started anew and watched for ten seconds, one a little after the other. Asked for all at once, Theia's supervisor up to
     # 0.3.4 hears no heartbeat until the last has been stopped, a second each: it takes its services for dead, ends them and gives up.
-    for g in $(groups "$1"); do
+    # Those the bundle brings, and those whose files changed under them.
+    anew_groups=$({ groups "$1"; env_changed; } | sort -u)
+    for g in $anew_groups; do
         ! rests "$g" || { say "$g waits for what it needs, which is not there now"; continue; }
         { theia-tree reload --check "$g" || : > "$AT/.fails.$g"; } &
         sleep "$APART"
@@ -877,7 +897,7 @@ runs() {
     done
     wait
     once_more=
-    for g in $(groups "$1"); do
+    for g in $anew_groups; do
         [ ! -e "$AT/.fails.$g" ] || { once_more="$once_more $g"; rm -f "$AT/.fails.$g"; }
     done
     # On a car with much to do that supervisor may give up all the same. systemd starts it again, with what the folder says now: so who

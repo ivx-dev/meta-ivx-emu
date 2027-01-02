@@ -1225,6 +1225,21 @@ def sound(car):
     assert car.mender("more") and anew() == 1 and not car.mender("lessbad") and "does not run:" in car.said and anew() == 2, "to others and, as they do not run, back at once"
 
 
+def env_file(car):
+    """a group of Theia's whose environment file a bundle changed, also on the way back, is started anew though its own file is the same; no other"""
+    for name, read in (("other", "-/usr/libexec/ivx/ivx-system-ui"), ("still", "-/usr/share/ivx/nothing.env")):
+        (car.at / f"theia/tree.d/{name}.json").write_text('{"name": "%s", "children": [{"env_files": ["%s"]}]}\n' % (name, read))
+    tree = car.at / "var/play/tree"
+
+    def anew():
+        said = tree.read_text() if tree.exists() else ""
+        tree.unlink(missing_ok=True)
+        return [said.count(f"reload --check {g}") for g in ("other", "still")]
+
+    assert car.mender("more") and anew() == [1, 0]
+    assert car.module("ArtifactRollback") == 0 and anew() == [1, 0], "back to the former file"
+
+
 def laid(car):
     """When each program was laid: another number when it was laid again, though it be the same."""
     return {f.name: (f.stat().st_ino, f.stat().st_ctime_ns) for f in (car.at / "libexec/ivx").iterdir()}
@@ -2825,7 +2840,7 @@ def theia_cut(place):
 
 
 
-CASES = {f.__name__: f for f in (station_as_image, plugin_rights, plugin_rights_kept, older_refused, older_by_bundle, other_make, asked_for, person_other_qt, log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, way_out, way_last, way_later, way_falls, way_settings, way_offline, way_untouched, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, list_after_gone, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_spare_key, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, switched_off, switch_refused, switched_off_update, switched_off_back, switched_off_log, switched_off_start, switched_off_person, switched_off_unit, switched_off_no_door, plugin_no_way_back, keeps_falling, waits_for_a_path, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, token_staging, vehicle_key_comes, vehicle_key_back, vehicle_key_stray, vehicle_key_interrupted, vehicle_key_absent, vehicle_key_diagnostic, vehicle_key_encoding, vehicle_key_fails, not_its_own, provided, helper, helper_token, set_package, system_part, person_kept, person_partial, person_partial_lays, person_gone, person_lets_go, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (station_as_image, plugin_rights, plugin_rights_kept, older_refused, older_by_bundle, other_make, asked_for, person_other_qt, log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, way_out, way_last, way_later, way_falls, way_settings, way_offline, way_untouched, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, list_after_gone, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_spare_key, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, switched_off, switch_refused, switched_off_update, switched_off_back, switched_off_log, switched_off_start, switched_off_person, switched_off_unit, switched_off_no_door, plugin_no_way_back, keeps_falling, waits_for_a_path, env_file, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, token_staging, vehicle_key_comes, vehicle_key_back, vehicle_key_stray, vehicle_key_interrupted, vehicle_key_absent, vehicle_key_diagnostic, vehicle_key_encoding, vehicle_key_fails, not_its_own, provided, helper, helper_token, set_package, system_part, person_kept, person_partial, person_partial_lays, person_gone, person_lets_go, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -3150,6 +3165,8 @@ CONTROLS = [
     ('[ $? = 2 ] && no "not now: a call did not end"; ', "", "call_not_over"),
     ('|| [ "$waits" != "${waited:-}" ]', "", "call_and_driving"),
     ('parked || { [ $? = 2 ] && no "not while a call is on"; ', "parked || { ", "call_market"),
+    ('{ groups "$1"; env_changed; }', '{ groups "$1"; }', "env_file"),
+    ('    env_was=$(group_env)\n', "", "env_file"),
     ("{ unheard \"the phones' service does not answer\"; return 1; }", "return 0", "call_no_ofono"),
     ('ask_bus() { timeout "$((ASK + 1))" busctl', "ask_bus() { busctl", "call_no_ofono"),
     ("        '' | *[!0-9]*) unheard \"a phone's calls cannot be read\" ;;\n", "", "call_no_ofono"),
