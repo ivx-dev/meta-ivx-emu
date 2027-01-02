@@ -433,7 +433,10 @@ logged() {
 }
 
 # A token for each list of rights of the bundle in $1; those that only $2 has go. Without the key all stay as they are.
-b64() { openssl base64 -A | tr '+/' '-_' | tr -d =; }
+b64() {
+    encoded=$(openssl base64 -A) && [ -n "$encoded" ] || return 1
+    printf %s "$encoded" | tr '+/' '-_' | tr -d =
+}
 # Serialize with vehicle-key, including during rollback. Take this lock only
 # after rpm and the service have finished, since both can call vehicle-key.
 token_lock() {
@@ -467,10 +470,12 @@ tokens() (
         list=$(words "$1" "$file" "$name")
         group=$(echo "$list" | sed -n 's/^group://p')
         scope=$(echo "$list" | grep -v '^group:' | tr '\n' ' ')
-        body=$(printf '{"alg":"RS256","typ":"JWT"}' | b64).$(printf '{"sub":"%s","iss":"ivx-bundle %s","aud":["kuksa.val"],"iat":%s,"exp":%s,"scope":"%s"}' \
-            "$name" "$(field "$1" name)" "$now" $((now + 15 * 31556952)) "${scope% }" | b64)
-        signed=$(printf %s "$body" | openssl dgst -sha256 -sign "$sign" 2>/dev/null | b64)
-        [ -n "$signed" ] || { say "no token for $name" >&2; exit 1; }
+        header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64) || exit 1
+        payload=$(printf '{"sub":"%s","iss":"ivx-bundle %s","aud":["kuksa.val"],"iat":%s,"exp":%s,"scope":"%s"}' \
+            "$name" "$(field "$1" name)" "$now" $((now + 15 * 31556952)) "${scope% }" | b64) || exit 1
+        body=$header.$payload
+        signed=$(printf %s "$body" | openssl dgst -sha256 -sign "$sign" 2>/dev/null | b64) &&
+            [ -n "$signed" ] || { say "no token for $name" >&2; exit 1; }
         new=/etc/ivx/vehicle/.new
         rm -f $new || exit 1
         (umask 077; : > $new && chmod 0600 $new && printf %s "$body.$signed" > $new) || exit 1
