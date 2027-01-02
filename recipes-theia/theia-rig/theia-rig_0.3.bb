@@ -110,4 +110,4 @@ RDEPENDS:${PN} = "bash theia-runtime theia-services ivx-etcd etcd-cpp-apiv3 \
     kernel-module-tipc openssl-bin tar zstd"
 # In every image, and yet a bare one (IVX_BARE) can be without them.
 RRECOMMENDS:${PN} = "ivx-dials-standin ivx-vehicle-standin ivx-weather-standin ivx-plugin-web-radio ivx-plugin-weather ivx-plugin-feeds ${IVX_CLIMATE_PLUGIN} ivx-plugin-narration \
-    ivx-plugin-timers ivx-plugin-settings ivx-plugin-videos ivx-plugin-agenda ivx-plugin-screen"
+    ivx-plugin-timers ivx-plugin-routines ivx-plugin-settings ivx-plugin-videos ivx-plugin-agenda ivx-plugin-screen"
