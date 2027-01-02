@@ -449,7 +449,10 @@ token_lock() {
 tokens() (
     token_lock || return 1
     sign=$KEY
-    [ ! -x "$VEHICLE_KEY" ] || [ ! -s "$UNIT_KEY" ] || sign=$UNIT_KEY
+    if [ -x "$VEHICLE_KEY" ]; then
+        [ -s "$UNIT_KEY" ] || return 1
+        sign=$UNIT_KEY
+    fi
     [ -s "$sign" ] || return 0
     now=$(date +%s)                             # a car may not know the time yet: never before the token that it has
     for one in /etc/ivx/vehicle/*.token; do
@@ -486,8 +489,9 @@ tokens() (
 # A bundle that brings ivx-vehicle-key for the first time: its key is made before a token is signed, by its own unit, which also
 # signs anew what the car has and starts the Databroker anew, once.
 vehicle_key() {
-    [ -x "$VEHICLE_KEY" ] && [ ! -s "$UNIT_KEY" ] || return 0
-    systemctl daemon-reload && systemctl restart ivx-vehicle-key.service || { say "the unit's key for the vehicle was not made" >&2; return 1; }
+    # A previous invocation may have stopped after writing the key.
+    [ -x "$VEHICLE_KEY" ] || return 0
+    systemctl daemon-reload && systemctl restart ivx-vehicle-key.service && [ -s "$UNIT_KEY" ] || { say "the unit's key for the vehicle was not made" >&2; return 1; }
 }
 
 # What starts of the bundle in $1: systemd's units, and the groups of Theia's tree.
