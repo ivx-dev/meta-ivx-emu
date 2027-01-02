@@ -62,7 +62,7 @@ is-enabled) case " $* " in *" -q "*) exit 0 ;; esac; if [ "$u" = ivx-asked.servi
 start | try-restart) echo "$*" >> $P/begun ;;
 stop) echo "$u" >> $P/stopped ;;
 mask | unmask) echo "$1 $2 $u" >> $P/masks ;;
-restart) shift; for u in "$@"; do [ "$u" != connman.service ] || how $u > $P/way; echo $(($(cat $P/$u 2>/dev/null || echo 0) + 1)) > $P/$u; done ;;
+restart) shift; for u in "$@"; do [ "$u" != ivx-vehicle-key.service ] || /usr/libexec/ivx/vehicle-key || exit 1; [ "$u" != connman.service ] || how $u > $P/way; echo $(($(cat $P/$u 2>/dev/null || echo 0) + 1)) > $P/$u; done ;;
 is-active) case "$(how $u)" in *bad*|*dies*|*failed*|gone) exit 3 ;; *late*) echo x >> $P/$u.looks; [ $(wc -l < $P/$u.looks) -gt 3 ] ;; esac ;;
 is-failed) case "$(how $u)" in *failed*) ;; *) exit 1 ;; esac ;;
 show) case "$(how $u)" in *flaps*|*dies*) echo $(($(cat $P/$u) + 1)) > $P/$u ;; esac; echo "MainPID=$(cat $P/$u)"; echo "NRestarts=$(cat $P/$u)" ;;
@@ -273,6 +273,14 @@ def config(out, name, version, kind="ivx-emu", zone="Europe/Somewhere", more=(),
     return out / "rpms/noarch" / f"{name}-{version}-r0.noarch.rpm"
 
 
+# ivx-vehicle-key played: its script, of which the module knows that it makes the unit's key once, and the removal that takes it away.
+VEHICLE_KEY = """#!/bin/sh
+[ ! -e /var/play/key-fails ] || exit 1
+[ ! -s /etc/ivx/vehicle-key/jwt.key ] || exit 0
+mkdir -p /etc/ivx/vehicle-key && cp /shop/unit-key /etc/ivx/vehicle-key/jwt.key && echo made >> /var/play/vkey
+"""
+
+
 def unit(name):
     return f"/usr/lib/systemd/system/{name}.service"
 
@@ -401,6 +409,8 @@ class Shop:
                 jobs["radio" + v] = pool.submit(plugin, out, "radio", v, radio)
                 jobs["set" + v] = pool.submit(package, out, "ivx-plugin-radio-set", v, "good", "ivx-plugin-radio", [("/etc/ivx/vehicle/radio-set.scope", "group:ivx-radio\nactuate:Vehicle.Cabin.Radio.A")])
                 jobs["news" + v] = pool.submit(plugin, out, "news", v, "good", ("/etc/ivx/vehicle/news.scope", RIGHTS.replace(" ", "\n")))
+            jobs["vkey"] = pool.submit(package, out, "ivx-vehicle-key", "1", "good", "", [("/usr/libexec/ivx/vehicle-key", VEHICLE_KEY), unit("ivx-vehicle-key")],
+                                       pre="true\n%preun\n[ $1 != 0 ] || rm -rf /etc/ivx/vehicle-key")
             # A program that Theia starts only when a path is there: it is not there; it is there; a second program beside it waits for none.
             for v, *needs in (("2.1", "/dev/ivx-none"), ("2.2", ["/dev/null"]), ("2.3", "/dev/ivx-none", None), ("2.4", ["/dev/null", "/dev/ivx-none"])):
                 waiting = json.dumps({"name": "ivx-plugin-radio", "children": [{"name": f"c{i}", "type": "worker", **({"needs_path": n} if n else {})} for i, n in enumerate(needs)]})
@@ -479,6 +489,8 @@ class Shop:
         self.bundle("more", "ui2", "core2", "radio2", "news2", "maps2")
         self.bundle("morebad", "ui3", "core3", "radio3", "news3", "maps3")
         self.bundle("less", "ui2", "core2", "news2")
+        self.bundle("vkey", "ui2", "core2", "radio2", "news2", "vkey")
+        self.bundle("vkeywider", "ui2", "core2", "radio2", "newswider", "vkey")
         self.bundle("lessbad", "ui4", "core4", "news4")
         self.bundle("alone", "ui2")
         self.bundle("bare", "ui1")
@@ -493,7 +505,7 @@ class Shop:
         self.bundle("corescope", "ui2", "corescope", "radio2", "news2")
         for k in ("day", "daywide", "dayelse", "dayabove", "dayother", "dn", "dnunmade", "dnfile", "dnother"):
             self.bundle(k, "ui2", "core2", "radio2", "news2", k)
-        for a in (["genrsa", "-out", "key", "2048"], ["rsa", "-in", "key", "-pubout", "-out", "public"]):
+        for a in (["genrsa", "-out", "key", "2048"], ["rsa", "-in", "key", "-pubout", "-out", "public"], ["genrsa", "-out", "unit-key", "2048"], ["rsa", "-in", "unit-key", "-pubout", "-out", "unit-public"]):
             subprocess.run(["openssl", *a], cwd=out, check=True, capture_output=True)
         one = ("ui1", "core1", "radio1")
         self.bundle("part", *one, "news1.1", start="1")
@@ -799,7 +811,7 @@ class Car:
         claims = base64.urlsafe_b64encode(json.dumps({"sub": name, "iat": iat, "scope": scopes, "?": "~~~"}, separators=(",", ":")).encode()).rstrip(b"=")
         (self.at / f"etc/vehicle/{name}.token").write_bytes(b"x." + claims + b".x")
 
-    def rights(self):
+    def rights(self, public="public"):
         """{name: scopes} of all tokens; each that is not the image's is held against the car's public key."""
         out = {}
         for f in (self.at / "etc/vehicle").iterdir():
@@ -810,7 +822,7 @@ class Car:
             if not head:
                 continue
             (self.at / "var/s").write_bytes(base64.urlsafe_b64decode(signature + b"=="))
-            assert subprocess.run(["openssl", "dgst", "-sha256", "-verify", self.shop.out / "public", "-signature", self.at / "var/s"], input=body, capture_output=True).returncode == 0
+            assert subprocess.run(["openssl", "dgst", "-sha256", "-verify", self.shop.out / public, "-signature", self.at / "var/s"], input=body, capture_output=True).returncode == 0
             assert head == {"alg": "RS256", "typ": "JWT"} and claims["sub"] == f.stem and claims["aud"] == ["kuksa.val"] and claims["exp"] - claims["iat"] == 15 * 31556952
             assert f.stat().st_mode & 0o777 == (0o600 if f.stem in ("core", "day") or "Newspaper" in claims["scope"] else 0o640), oct(f.stat().st_mode)    # these name no group
         return out
@@ -1337,6 +1349,35 @@ def rights_back(car):
 def rights_gone(car):
     """a plugin that is gone has no token; on the way back it has it again"""
     assert car.mender("nonews") and car.rights() == {} and car.module("ArtifactRollback") == 0 and car.rights() == MADE, car.rights()
+
+
+def vehicle_key_comes(car):
+    """a bundle brings the unit's own key for the first time: it is made before the tokens are signed, and they are the unit's"""
+    assert car.mender("vkey"), car.said
+    assert car.rights("unit-public") == MADE, car.said
+    assert (car.at / "var/play/vkey").read_text().split() == ["made"], car.said
+    assert car.mender("vkeywider") and "News.B" in car.rights("unit-public")["news"], car.said
+    assert (car.at / "var/play/vkey").read_text().split() == ["made"], "the key was made anew"
+
+
+def vehicle_key_back(car):
+    """the way back from it takes the package out: the former key signs again"""
+    assert car.mender("vkey") and car.module("ArtifactRollback") == 0, car.said
+    assert car.has() == all_of("1") and car.rights() == MADE and not (car.at / "etc/vehicle-key").exists(), car.said
+
+
+def vehicle_key_stray(car):
+    """a key folder without the package signs nothing"""
+    (car.at / "etc/vehicle-key").mkdir()
+    shutil.copy(car.shop.out / "unit-key", car.at / "etc/vehicle-key/jwt.key")
+    assert car.mender("2") and car.rights() == MADE, car.said
+
+
+def vehicle_key_fails(car):
+    """the key cannot be made: nothing is signed with another, and the car goes back"""
+    (car.at / "var/play/key-fails").write_text("")
+    assert not car.mender("vkey") and "was not made" in car.said, car.said
+    assert car.has() == all_of("1") and car.rights() == MADE and car.state() == ONE, car.said
 
 
 def not_its_own(car):
@@ -2726,7 +2767,7 @@ def theia_cut(place):
 
 
 
-CASES = {f.__name__: f for f in (station_as_image, plugin_rights, plugin_rights_kept, older_refused, older_by_bundle, other_make, asked_for, person_other_qt, log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, way_out, way_last, way_later, way_falls, way_settings, way_offline, way_untouched, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, list_after_gone, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_spare_key, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, switched_off, switch_refused, switched_off_update, switched_off_back, switched_off_log, switched_off_start, switched_off_person, switched_off_unit, switched_off_no_door, plugin_no_way_back, keeps_falling, waits_for_a_path, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, not_its_own, provided, helper, helper_token, set_package, system_part, person_kept, person_partial, person_partial_lays, person_gone, person_lets_go, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
+CASES = {f.__name__: f for f in (station_as_image, plugin_rights, plugin_rights_kept, older_refused, older_by_bundle, other_make, asked_for, person_other_qt, log_given, log_none, theia_forth, theia_first_back, theia_does_not_run, theia_idle, theia_release, theia_word, rig_forth, theia_nothing, five_digest, five_kept, five_station, net, way_out, way_last, way_later, way_falls, way_settings, way_offline, way_untouched, safe_zone, safe_zone_unkept, module_itself, module_bad, module_reads, tells, tells_waiting, list_after_gone, plugin_alone, plugin_leaves_the_rest, plugin_live, plugin_live_refused, plugin_live_keeps, own_user, own_users, little_room, little_room_back, spoiled_former, plugin_of_bundle, plugin_refused, plugin_spare_key, plugin_own_only, plugin_persona, plugin_bad, plugin_driving, plugin_busy, plugin_waited_for, plugin_cleanup, plugin_with_unit, server_writes_no_own, remove_refused, switched_off, switch_refused, switched_off_update, switched_off_back, switched_off_log, switched_off_start, switched_off_person, switched_off_unit, switched_off_no_door, plugin_no_way_back, keeps_falling, waits_for_a_path, config_good, config_only, config_kind, config_not_data, config_not_taken, config_no_applier, config_other_target, good, apart, gives_up, bare, nothing, nothing_after_commit, nothing_driving, nothing_but, nothing_rights, sync_script, station, station_config, station_not_known, older, lacks, lacks_back, not_parked, once, sound, partial, partial_bad, partial_elsewhere, partial_torn, partial_less, library_goes, library_needed, beside, parked_later, call_waited_for, call_not_over, call_and_driving, call_market, call_no_ofono, call_not_on_the_way_back, call_cut, alone, persons, persons_cut, stray, mixed, theia, qt, rights, rights_back, rights_gone, vehicle_key_comes, vehicle_key_back, vehicle_key_stray, vehicle_key_fails, not_its_own, provided, helper, helper_token, set_package, system_part, person_kept, person_partial, person_partial_lays, person_gone, person_lets_go, person_partial_elsewhere, person_partial_out, person_newer, person_not_kept, plus, person_clash, person_does_not_run, person_cut, new_domain, no_plugin, no_key, wrong_clock, damaged, no_way_back, spoiled_way_back, does_not_run, slow, when_asked, broken, life_before, new_plugin_back,
                                  kept, rolled_back_after_commit, back_fails, cut_twice, cut_in_commit)}
 CASES |= {"cut_" + p.replace("-", "_"): cut(p) for p in ("ivx-system-ui-2", "nina-car-core-2", "ivx-plugin-news-2", "ivx-plugin-maps-2", "start")}
 CASES |= {"plugin_cut_" + p.replace("-", "_").replace(".", "_"): plugin_cut(p) for p in ("folders", "start")}
@@ -2738,6 +2779,10 @@ CASES |= {"module_cut_old": module_cut("before-module", "same"), "module_cut_new
 
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
+    ("    vehicle_key || return 1\n", "", "vehicle_key_comes"),
+    ("vehicle_key || return 1", "vehicle_key || true", "vehicle_key_fails"),
+    ("|| sign=$UNIT_KEY", "|| true", "vehicle_key_comes"),
+    ('[ ! -x "$VEHICLE_KEY" ] || [ ! -s "$UNIT_KEY" ]', '[ ! -s "$UNIT_KEY" ]', "vehicle_key_stray"),
     ('printf '"'%s\\n'"' "$has" | grep -q -x -F -e "$asks" || no', "true || no", "plugin_rights"),
     ('has=$(rights_with "$plugin" "$to")', 'has=$(rights_with "$plugin" "")', "plugin_rights"),
     ('[ -z "$ever" ] || ! newer "$ever" "$version" ||', "true ||", "older_refused"),
@@ -2966,7 +3011,7 @@ CONTROLS = [
     ('[ "$(rpm -qf --qf \'%{NAME}\' "/etc/ivx/vehicle/$name.scope" 2>/dev/null)" != "$package" ] ||', "", "no_plugin"),
     ('tokens "$1" "${2:-}" || return 1', ":", "rights"),
     ('|| rm -f /etc/ivx/vehicle/"$one".token', "|| true", "rights_gone"),
-    ('[ -s "$KEY" ] || return 0', ":", "no_key"),
+    ('[ -s "$sign" ] || return 0', ":", "no_key"),
     ('[ "${one:-0}" -le "$now" ] || now=$one', ":", "wrong_clock"),
     ("    rm -rf /var/lib/ivx/plugins/.off\n", "", "persons"),
     ('[ -n "$(whose "$AT/$now" "$p")" ] || grep -q -x -F -e "gone $p" "$NEW/bundle" || lacks="$lacks $p"', ":", "alone"),

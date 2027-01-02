@@ -92,6 +92,9 @@ PLUGINS=/usr/share/ivx/plugins
 ADDED=/var/lib/ivx/plugins
 KEPT=/var/lib/ivx-plugin-state
 KEY="${IVX_CHECK_KEY:-/etc/kuksa-val/jwt.key}"
+# The unit's own key (ivx-vehicle-key): tokens are signed with it while that package is there and has made it.
+VEHICLE_KEY=/usr/libexec/ivx/vehicle-key
+UNIT_KEY=/etc/ivx/vehicle-key/jwt.key
 DOMAINS="${IVX_CHECK_DOMAINS:-/usr/share/ivx/vehicle-domains}"
 GROUP="${IVX_CHECK_GROUP:-/etc/group}"
 PASSWD="${IVX_CHECK_PASSWD:-/etc/passwd}"
@@ -432,7 +435,9 @@ logged() {
 # A token for each list of rights of the bundle in $1; those that only $2 has go. Without the key all stay as they are.
 b64() { openssl base64 -A | tr '+/' '-_' | tr -d =; }
 tokens() {
-    [ -s "$KEY" ] || return 0
+    sign=$KEY
+    [ ! -x "$VEHICLE_KEY" ] || [ ! -s "$UNIT_KEY" ] || sign=$UNIT_KEY
+    [ -s "$sign" ] || return 0
     now=$(date +%s)                             # a car may not know the time yet: never before the token that it has
     for one in /etc/ivx/vehicle/*.token; do
         one=$(claims "$(basename "$one" .token)" | sed -n 's/.*"iat": *\([0-9]*\).*/\1/p')
@@ -446,7 +451,7 @@ tokens() {
         scope=$(echo "$list" | grep -v '^group:' | tr '\n' ' ')
         body=$(printf '{"alg":"RS256","typ":"JWT"}' | b64).$(printf '{"sub":"%s","iss":"ivx-bundle %s","aud":["kuksa.val"],"iat":%s,"exp":%s,"scope":"%s"}' \
             "$name" "$(field "$1" name)" "$now" $((now + 15 * 31556952)) "${scope% }" | b64)
-        signed=$(printf %s "$body" | openssl dgst -sha256 -sign "$KEY" | b64)
+        signed=$(printf %s "$body" | openssl dgst -sha256 -sign "$sign" | b64)
         [ -n "$signed" ] || { say "no token for $name" >&2; exit 1; }
         new=/etc/ivx/vehicle/.new
         (umask 077; : > $new && chmod 0600 $new && printf %s "$body.$signed" > $new) || exit 1
@@ -462,6 +467,13 @@ tokens() {
     files_in "$1" | while read -r package path; do
         case "$path" in /etc/ivx/vehicle/*.scope) ! of_system "$package" || rm -f "$path" ;; esac
     done
+}
+
+# A bundle that brings ivx-vehicle-key for the first time: its key is made before a token is signed, by its own unit, which also
+# signs anew what the car has and starts the Databroker anew, once.
+vehicle_key() {
+    [ -x "$VEHICLE_KEY" ] && [ ! -s "$UNIT_KEY" ] || return 0
+    systemctl daemon-reload && systemctl restart ivx-vehicle-key.service || { say "the unit's key for the vehicle was not made" >&2; return 1; }
 }
 
 # What starts of the bundle in $1: systemd's units, and the groups of Theia's tree.
@@ -638,6 +650,7 @@ lay() {
     # the screen would go dark twice. Offline, systemctl enables what a script enables and starts nothing.
     [ -z "$some$images" ] || (cd "$1" && SYSTEMD_OFFLINE=1 rpm -U --oldpackage --replacepkgs --replacefiles $some $images) || return 1
     [ "$theia_was" = "$(theia_is)" ] || aim_at_own || return 1
+    vehicle_key || return 1
     tokens "$1" "${2:-}" || return 1
     # The folders that a plugin asks for: systemd makes them at the car's start, and a plugin that is new here starts before that.
     folders=$( (cd "$1" && rpm -qpl ./*.rpm 2>/dev/null) | sed -n 's,^/usr/lib/tmpfiles[.]d/\([^/]*[.]conf\)$,\1,p' | sort -u)
