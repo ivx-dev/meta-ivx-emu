@@ -434,7 +434,20 @@ logged() {
 
 # A token for each list of rights of the bundle in $1; those that only $2 has go. Without the key all stay as they are.
 b64() { openssl base64 -A | tr '+/' '-_' | tr -d =; }
-tokens() {
+# Serialize with vehicle-key, including during rollback. Take this lock only
+# after rpm and the service have finished, since both can call vehicle-key.
+token_lock() {
+    mkdir -p /run || return 1
+    umask 077
+    exec 8>/run/ivx-vehicle-key.lock
+    flock 8 || return 1
+    for d in /etc/ivx /etc/ivx/vehicle; do
+        [ ! -L "$d" ] && [ "$(stat -c %u "$d")" = 0 ] || return 1
+        mode=$(stat -c %a "$d") && [ $((0$mode & 022)) = 0 ] || return 1
+    done
+}
+tokens() (
+    token_lock || return 1
     sign=$KEY
     [ ! -x "$VEHICLE_KEY" ] || [ ! -s "$UNIT_KEY" ] || sign=$UNIT_KEY
     [ -s "$sign" ] || return 0
@@ -454,10 +467,11 @@ tokens() {
         signed=$(printf %s "$body" | openssl dgst -sha256 -sign "$sign" | b64)
         [ -n "$signed" ] || { say "no token for $name" >&2; exit 1; }
         new=/etc/ivx/vehicle/.new
+        rm -f $new || exit 1
         (umask 077; : > $new && chmod 0600 $new && printf %s "$body.$signed" > $new) || exit 1
         if [ -n "$group" ]; then chgrp "$group" $new && chmod 0640 $new || exit 1; else chgrp 0 $new || exit 1; fi
         [ "$(stat -c '%U:%G %a' $new)" = "root:${group:-root} $([ -n "$group" ] && echo 640 || echo 600)" ] || { say "the token of $name is not its group's alone" >&2; rm -f $new; exit 1; }
-        mv $new "/etc/ivx/vehicle/$name.token" || exit 1
+        mv -T $new "/etc/ivx/vehicle/$name.token" || exit 1
         rm -f /etc/ivx/vehicle/"$name".scope
     done || return 1
     [ -z "${2:-}" ] || [ ! -f "$2/bundle" ] || for one in $(lists "$2" | cut -d' ' -f3); do
@@ -467,7 +481,7 @@ tokens() {
     files_in "$1" | while read -r package path; do
         case "$path" in /etc/ivx/vehicle/*.scope) ! of_system "$package" || rm -f "$path" ;; esac
     done
-}
+)
 
 # A bundle that brings ivx-vehicle-key for the first time: its key is made before a token is signed, by its own unit, which also
 # signs anew what the car has and starts the Databroker anew, once.
@@ -1019,7 +1033,10 @@ take_out() {
     [ -z "$images" ] || SYSTEMD_OFFLINE=1 rpm -U --oldpackage --replacepkgs --replacefiles $images || return 1
     rights=$(lists "$1" | cut -d' ' -f3)
     [ -z "$laid" ] || rpm -e --nodeps $laid || return 1
-    for one in $rights; do rm -f /etc/ivx/vehicle/"$one".token /etc/ivx/vehicle/"$one".scope; done
+    (
+        token_lock || exit 1
+        for one in $rights; do rm -f /etc/ivx/vehicle/"$one".token /etc/ivx/vehicle/"$one".scope; done
+    ) || return 1
     sync
 }
 
