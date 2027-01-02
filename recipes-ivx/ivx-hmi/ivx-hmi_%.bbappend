@@ -5,7 +5,10 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 # of its own, made with the image. The climate is its own plugin (ivx-plugin-hvac), which brings its rights itself.
 SRC_URI += "file://vehicle-standin file://ivx-vehicle-standin.scope file://ivx-dials-standin.service file://70-ivx-fingers.rules file://heard-from-standin.conf file://page.yaml file://pages-address.conf file://projection.conf file://tree.d"
 DEPENDS += "grpc grpc-native protobuf protobuf-native"
-EXTRA_OECMAKE += "-DIVX_VEHICLE_STANDIN=ON -DIVX_VEHICLE_BROKER=ON -DIVX_DIALS_STANDIN=ON"
+EXTRA_OECMAKE += "-DIVX_VEHICLE_STANDIN=ON -DIVX_VEHICLE_BROKER=ON"
+IVX_DIALS_MADE_UP = "${@bb.utils.contains('PACKAGECONFIG', 'dials', '', 'ivx-dials-standin', d)}"
+# Six keys in place of the dials, but where the real ones are on USB (PACKAGECONFIG dials): the two have one address.
+EXTRA_OECMAKE += "-DIVX_DIALS_STANDIN=${@bb.utils.contains('PACKAGECONFIG', 'dials', 'OFF', 'ON', d)}"
 # The left pane under its rules, and Nina's word for the screen. In the emulator first; this line undoes them
 # (and ivx-plugin-screen in theia-rig).
 PACKAGECONFIG:append = " pane screen"
@@ -19,8 +22,8 @@ FILES:ivx-system-ui += "${sysconfdir}/ivx/services.d/page.yaml ${systemd_system_
 do_configure:append() {
     grep -q '^Qt6WebEngineQuick_DIR:PATH=/' ${B}/CMakeCache.txt || bbfatal "Qt WebEngine was not found: no plugin's page would be shown"
 }
-PACKAGES =+ "ivx-vehicle-standin ivx-dials-standin"
-SYSTEMD_PACKAGES += "ivx-dials-standin"
+PACKAGES =+ "ivx-vehicle-standin ${IVX_DIALS_MADE_UP}"
+SYSTEMD_PACKAGES += "${IVX_DIALS_MADE_UP}"
 SUMMARY:ivx-vehicle-standin = "The Vehicle Observer's stand-in, for the emulator"
 FILES:ivx-vehicle-standin = "${libexecdir}/ivx/vehicle-standin ${sysconfdir}/ivx/vehicle-standin ${sysconfdir}/ivx/vehicle/ivx-vehicle-standin.scope ${nonarch_libdir}/theia/tree.d/ivx-vehicle-standin.json"
 CONFFILES:ivx-vehicle-standin = "${sysconfdir}/ivx/vehicle-standin"
@@ -42,8 +45,10 @@ do_install:append() {
     # refuses the file; a group gives up alone.
     install -d ${D}${nonarch_libdir}/theia/tree.d
     install -m 0644 ${UNPACKDIR}/tree.d/*.json ${D}${nonarch_libdir}/theia/tree.d/
-    install -D -m 0644 ${UNPACKDIR}/ivx-dials-standin.service ${D}${systemd_system_unitdir}/ivx-dials-standin.service
-    install -D -m 0644 ${UNPACKDIR}/70-ivx-fingers.rules ${D}${nonarch_libdir}/udev/rules.d/70-ivx-fingers.rules
+    if [ -n "${IVX_DIALS_MADE_UP}" ]; then
+        install -D -m 0644 ${UNPACKDIR}/ivx-dials-standin.service ${D}${systemd_system_unitdir}/ivx-dials-standin.service
+        install -D -m 0644 ${UNPACKDIR}/70-ivx-fingers.rules ${D}${nonarch_libdir}/udev/rules.d/70-ivx-fingers.rules
+    fi
 }
 
 # The emulator is worked with a mouse: its arrow stays (ivx-hmi, system-ui/README.md). A car has none and shows none.
@@ -56,6 +61,7 @@ do_install:append() {
 IVX_DISPLAY_MODE ??= ""
 IVX_DISPLAY_SLICE ??= ""
 do_install:append() {
+    [ -n "${IVX_DIALS_MADE_UP}" ] || return 0
     sed -i '/^ExecStart=/i Environment="IVX_DIALS_STANDIN_SCREEN=${IVX_DISPLAY_MODE}" "IVX_DIALS_STANDIN_SLICE=${IVX_DISPLAY_SLICE}"' ${D}${systemd_system_unitdir}/ivx-dials-standin.service
     grep -q 'IVX_DIALS_STANDIN_SLICE=' ${D}${systemd_system_unitdir}/ivx-dials-standin.service || bbfatal "the dials' stand-in is not told of the screen"
 }
