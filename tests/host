@@ -1,0 +1,64 @@
+#!/bin/bash
+# The tests of this layer that need no image, no guest, no key and no network, each with its controls.
+#   tests/host [NAME...]      NAME: as below; all of them when none is named
+#   tests/host --left-out     the others, each with what it needs
+#   IVX                       a checkout of ivx: its emulator's library makes the units' packs, and its ledger says whose the car's signals are
+#   MENDER_ARTIFACT           that tool, if it is not on PATH
+#   KUKSA_PROTOS, DATABROKER, VSS    for the gateway: the Databroker's interface files, its program, and a catalogue of signals in JSON
+# A test that is neither run nor named in LEFT_OUT ends this with 1: nobody skips one unsaid.
+# Needs bwrap (and user namespaces), rpm, rpmbuild, rpm2cpio, cpio, curl, jq, openssl; for the gateway cmake, g++, libgrpc++-dev,
+# protobuf-compiler-grpc, libjsoncpp-dev, and a python3 with grpcio and kuksa-client.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit
+export PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN="update-modules update unit units-allowed gateway"
+LEFT_OUT='ivx-boot-order/host.py: the packages of a built image
+ivx-engine/host.py: the packages of a built image
+ivx-zone/host.py: the packages of a built image
+ivx-zone/server.py: the packages of a built image, and Docker
+mender-auth/host.py: the packages of a built image
+mender-verify/host.py: the packages of a built image
+theia-com-zone/host.py: the packages of a built image, and its compiler
+ivx-close/host.py: Docker, and the network for the unit it stands in for
+ivx-unit/guest.py: a guest of a built image, and an update server
+ivx-unit/two.py: two guests of a built image, and an update server
+ivx-unit/bare.py: two guests of a built image, and an update server
+ivx-update-modules/guest.py: a guest of a built image'
+HELPERS="ivx-unit/make_given.py ivx-unit/zone.py ivx-update-modules/repack.py ivx-zone/vault-issue.py"   # no tests: what tests use
+
+update-modules() { python3 tests/ivx-update-modules/host.py; }
+update() { python3 tests/ivx-update/host.py; }
+unit() { python3 tests/ivx-unit/host.py "${IVX:?a checkout of ivx}"; }
+units-allowed() { python3 tests/ivx-units-allowed/host.py; }
+# The stand-in of the FlexRay gateway and the probe of a lab unit, built here, with the Databroker itself.
+gateway() {
+    local at src=$PWD/recipes-ivx/ivx-flexgw-sim/files/src
+    at=$(mktemp -d) || return
+    trap 'rm -r "$at"; trap - RETURN' RETURN
+    local how=(-DKUKSA_PROTOS="${KUKSA_PROTOS:?}" -DJSONCPP="$(pkg-config --variable=libdir jsoncpp)/libjsoncpp.so" -DCMAKE_CXX_FLAGS="$(pkg-config --cflags jsoncpp)")  # Ubuntu has no static one
+    cmake -S "$src" -B "$at/sim" "${how[@]}" && cmake --build "$at/sim" -j "$(nproc)" &&
+        cmake -S "$src" -B "$at/probe" "${how[@]}" -DIVX_PROBE=ON && cmake --build "$at/probe" -j "$(nproc)" --target ivx-flexgw-sim || return
+    "$at/sim/parts-test" && echo "PASS the parts that need no Databroker" || return
+    python3 tests/ivx-flexgw-sim/host.py "$at/sim/ivx-flexgw-sim" "${DATABROKER:?}" "${VSS:?}" &&
+        python3 tests/ivx-flexgw-sim/probe.py "$at/probe/ivx-probe" "$DATABROKER" "$VSS"
+}
+
+[ "${1:-}" != --left-out ] || { echo "$LEFT_OUT"; exit; }
+bad=0
+ran="ivx-update-modules/host.py ivx-update/host.py ivx-unit/host.py ivx-units-allowed/host.py ivx-flexgw-sim/host.py ivx-flexgw-sim/probe.py"
+left=$(cut -d: -f1 <<<"$LEFT_OUT" | tr "\n" " ")
+for test in tests/*/*.py; do
+    test=${test#tests/}
+    case " $ran $HELPERS $left " in *" $test "*) ;; *) echo "WRONG tests/$test: neither run nor named as left out"; bad=1 ;; esac
+done
+# shellcheck disable=SC2086
+[ $# -gt 0 ] || set -- $RUN
+for name; do
+    case " $RUN " in *" $name "*) ;; *) echo "no such test: $name" >&2; exit 2 ;; esac
+    echo "== $name"
+    ("$name") 2>&1
+    code=$?
+    [ $code = 0 ] || bad=1
+    echo "== $name: $([ $code = 0 ] && echo good || echo "WRONG, $code")"
+done
+exit $bad
