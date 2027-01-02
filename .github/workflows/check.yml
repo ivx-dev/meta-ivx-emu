@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 env:
   PIN_IVX: 5264af0ec3acd95def4d9898d51ebe673be44cb0  # its ledger and its emulator's library
-  PIN_META_IVX: 89e7fc8b20a8974d5e0d18f967911f1a679e8803  # the layer under this one
+  PIN_META_IVX: 91d887813375066c861efcea71854ec47fbf89e3  # the layer under this one
   PIN_MENDER_ARTIFACT: 4c2551fc619681ec1b1ac471e8cf0642ee9cee42  # 4.4.0
   PIN_DATABROKER: a79e2420b319cedccd98298e2a75ee78cfca4b87  # 0.7.1
   PIN_BITBAKE: 6e260eb6ab1631607ea414d9ff8ede1155faa5d9  # 2.18
