@@ -467,7 +467,7 @@ tokens() (
         scope=$(echo "$list" | grep -v '^group:' | tr '\n' ' ')
         body=$(printf '{"alg":"RS256","typ":"JWT"}' | b64).$(printf '{"sub":"%s","iss":"ivx-bundle %s","aud":["kuksa.val"],"iat":%s,"exp":%s,"scope":"%s"}' \
             "$name" "$(field "$1" name)" "$now" $((now + 15 * 31556952)) "${scope% }" | b64)
-        signed=$(printf %s "$body" | openssl dgst -sha256 -sign "$sign" | b64)
+        signed=$(printf %s "$body" | openssl dgst -sha256 -sign "$sign" 2>/dev/null | b64)
         [ -n "$signed" ] || { say "no token for $name" >&2; exit 1; }
         new=/etc/ivx/vehicle/.new
         rm -f $new || exit 1
