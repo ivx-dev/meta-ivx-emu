@@ -20,7 +20,7 @@ def theia_commit(d):
     if not m:
         raise bb.parse.SkipRecipe("THEIA_DIST is not named theia-dist-<commit>: say the Theia commit it was built from with THEIA_COMMIT")
     return m.group(1)
-PR = "r2.g${@theia_commit(d)}"
+PR = "r3.g${@theia_commit(d)}"
 
 inherit ivx-notices
 LICENSE = "Apache-2.0"

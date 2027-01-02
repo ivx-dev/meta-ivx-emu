@@ -1,5 +1,5 @@
 SUMMARY = "Mender's update module for IVX: a bundle of the application with its plugins"
-PR = "r4"
+PR = "r5"
 LICENSE = "Apache-2.0"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
 SRC_URI = "file://ivx-bundle file://ivx-bundle-resume.service file://Sync_Enter_10_parked file://mender-inventory-ivx file://vehicle-domains \

@@ -8,7 +8,7 @@ The device's identity is not in the image: its key is made in the security zone 
 (ivx-zone), a station lays its certificate there, and com's entry in the executor tree \
 points com at them (com-zone-env.py)."
 LICENSE = "Apache-2.0"
-PR = "r5"
+PR = "r7"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/Apache-2.0;md5=89aea4e17d99a7cacdbeed46a0096b10"
 
 THEIA_DIST ??= "${TOPDIR}/../theia-dist"
