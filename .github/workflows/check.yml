@@ -1,0 +1,159 @@
+# The layer's tests that need no image (tests/host), and whether BitBake reads its recipes. No image, no guest, no key but those a test makes
+# for itself. What needs more is named in the run's summary.
+name: Check
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  PIN_IVX: 5264af0ec3acd95def4d9898d51ebe673be44cb0  # its ledger and its emulator's library
+  PIN_META_IVX: 89e7fc8b20a8974d5e0d18f967911f1a679e8803  # the layer under this one
+  PIN_MENDER_ARTIFACT: 4c2551fc619681ec1b1ac471e8cf0642ee9cee42  # 4.4.0
+  PIN_DATABROKER: a79e2420b319cedccd98298e2a75ee78cfca4b87  # 0.7.1
+  PIN_BITBAKE: 6e260eb6ab1631607ea414d9ff8ede1155faa5d9  # 2.18
+  PIN_OE_CORE: 85c7220a16f59fa95e741509a02da084691b2e51  # wrynose
+  PIN_META_OPENEMBEDDED: bb4179b4cd0fb7ad7774db3c3cf3e1faac2ce915  # wrynose
+  PIN_META_QT6: 35088337911302a4ae114d5a80cb594f1457b5c3  # 6.12
+defaults:
+  run:
+    shell: bash
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        tests: [update-modules, update unit units-allowed gateway]
+    env:
+      TESTS: ${{ matrix.tests }}
+      IVX: ${{ github.workspace }}/ivx
+      IVX_TEST_JOBS: 4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # as ivx-hmi's workflows
+        with: {path: layer, persist-credentials: false}
+      - name: What the tests need of Ubuntu, user namespaces, and ivx
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends bubblewrap rpm rpm2cpio cpio curl jq openssl python3-yaml
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-all --ro-bind / / true
+          git clone -q --filter=blob:none https://github.com/ivx-dev/ivx.git "$IVX"
+          git -C "$IVX" checkout -q "$PIN_IVX"
+      - name: mender-artifact, from its source
+        if: contains(matrix.tests, 'update-modules')
+        run: |
+          git clone -q --filter=blob:none https://github.com/mendersoftware/mender-artifact.git "$RUNNER_TEMP/mender-artifact"
+          git -C "$RUNNER_TEMP/mender-artifact" checkout -q "$PIN_MENDER_ARTIFACT"
+          (cd "$RUNNER_TEMP/mender-artifact" && CGO_ENABLED=0 go build -tags nopkcs11 -o "$RUNNER_TEMP/bin/mender-artifact" .)
+          echo "MENDER_ARTIFACT=$RUNNER_TEMP/bin/mender-artifact" >> "$GITHUB_ENV"
+      - name: The Databroker, its interface files and the catalogue of signals
+        if: contains(matrix.tests, 'gateway')
+        run: |
+          sudo apt-get install -y -qq --no-install-recommends cmake g++ pkg-config libgrpc++-dev libprotobuf-dev protobuf-compiler protobuf-compiler-grpc libjsoncpp-dev libssl-dev python3-venv
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o databroker.tar.gz https://github.com/eclipse-kuksa/kuksa-databroker/releases/download/0.7.1/databroker-amd64-0.7.1.tar.gz
+          curl -fsSL --retry 3 -o vss.json https://github.com/COVESA/vehicle_signal_specification/releases/download/v6.0/vss.json
+          sha256sum -c - <<'SUMS'
+          bfad889720a21e2823542e66a3bfab7140dcadcf8a760600507c3e762ca68b92  databroker.tar.gz
+          b77785180dbe7fc674e4965ab9c1c58dcc97433867cf4abf4e3f78c013550e78  vss.json
+          SUMS
+          mkdir -p databroker && tar -C databroker -xf databroker.tar.gz
+          git clone -q --filter=blob:none https://github.com/eclipse-kuksa/kuksa-databroker.git kuksa
+          git -C kuksa checkout -q "$PIN_DATABROKER"
+          git -C kuksa submodule -q update --init proto
+          python3 -m venv --system-site-packages venv
+          venv/bin/pip install -q grpcio kuksa-client
+          {
+            echo "DATABROKER=$(find "$PWD/databroker" -name databroker -type f)"
+            echo "VSS=$PWD/vss.json"
+            echo "KUKSA_PROTOS=$PWD/kuksa/proto"
+          } >> "$GITHUB_ENV"
+          echo "$PWD/venv/bin" >> "$GITHUB_PATH"
+      - name: The tests, each with its controls
+        working-directory: layer
+        run: |
+          # shellcheck disable=SC2086
+          tests/host $TESTS 2>&1 | tee "$RUNNER_TEMP/tests.log"
+      - name: What ran, and what did not
+        if: always()
+        working-directory: layer
+        run: |
+          {
+            printf '\n| Test | Result | Cases | Controls |\n|---|---|---|---|\n'
+            awk '/^== / && !/:/ {c = k = 0} /^PASS / {c++} /^Ran [0-9]+ tests/ {c = $2} /^seen by / {k++}
+                 /^== .*: / {n = $2; sub(":", "", n); r = $0; sub(/^== [^:]*: /, "", r); printf "| `%s` | %s | %d | %s |\n", n, r, c, k ? k : ""}' "$RUNNER_TEMP/tests.log"
+            printf '\nNot run here, for what each needs:\n\n'
+            tests/host --left-out | sed 's/^\([^:]*\)\(.*\)/- `tests\/\1`\2/'
+          } >> "$GITHUB_STEP_SUMMARY"
+  recipes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {path: layers/meta-ivx-emu, persist-credentials: false}
+      - name: BitBake and the layers that these recipes are read with
+        working-directory: layers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends chrpath diffstat gawk lz4 zstd
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+          get() { git init -q "$1"; git -C "$1" fetch -q --depth 1 "$2" "$3"; git -C "$1" checkout -q FETCH_HEAD; }
+          get bitbake https://github.com/openembedded/bitbake.git "$PIN_BITBAKE"
+          get openembedded-core https://github.com/openembedded/openembedded-core.git "$PIN_OE_CORE"
+          get meta-openembedded https://github.com/openembedded/meta-openembedded.git "$PIN_META_OPENEMBEDDED"
+          get meta-qt6 https://github.com/YoeDistro/meta-qt6.git "$PIN_META_QT6"
+          get meta-ivx https://github.com/ivx-dev/meta-ivx.git "$PIN_META_IVX"
+      - name: BitBake reads the recipes
+        working-directory: layers
+        run: |
+          at=$PWD
+          mkdir -p "$GITHUB_WORKSPACE/build/conf"
+          touch "$RUNNER_TEMP/alone"
+          # An append whose recipe is in no layer here (AGL's, Mender's, meta-multimedia's) is left out: BitBake refuses it.
+          find meta-ivx/recipes-* meta-ivx-emu/recipes-* -name '*.bbappend' | while read -r append; do
+            recipe=$(basename "$append" .bbappend)
+            [ -n "$(find openembedded-core meta-openembedded/meta-oe meta-openembedded/meta-python meta-qt6 meta-ivx meta-ivx-emu -name "${recipe//%/*}.bb" -print -quit)" ] || echo "$append" >> "$RUNNER_TEMP/alone"
+          done
+          # Theia's build is not public: BitBake asks only that its files are there, so empty ones stand for them.
+          theia=$GITHUB_WORKSPACE/theia-dist
+          mkdir -p "$theia/ota" "$theia/manifest" "$theia/rpm"
+          for recipe in meta-ivx-emu/recipes-theia/*/*.bb; do
+            touch "$theia/rpm/$(basename "$recipe" .bb | tr _ -)-1.x86_64.rpm"
+          done
+          cat > "$GITHUB_WORKSPACE/build/conf/bblayers.conf" <<CONF
+          BBPATH = "\${TOPDIR}"
+          BBFILES ?= ""
+          BBLAYERS = "$at/openembedded-core/meta $at/meta-openembedded/meta-oe $at/meta-openembedded/meta-python $at/meta-qt6 $at/meta-ivx $at/meta-ivx-emu"
+          CONF
+          cat > "$GITHUB_WORKSPACE/build/conf/local.conf" <<CONF
+          MACHINE = "qemux86-64"
+          DISTRO = "nodistro"
+          INIT_MANAGER = "systemd"
+          THEIA_DIST = "$theia"
+          THEIA_COMMIT = "0000000"
+          BBMASK = "$(tr '\n' ' ' < "$RUNNER_TEMP/alone")"
+          CONF
+          export BBPATH=$GITHUB_WORKSPACE/build PATH=$at/bitbake/bin:$at/openembedded-core/scripts:$PATH
+          cd "$GITHUB_WORKSPACE/build"
+          bitbake -p
+          bitbake-layers show-recipes -f -l meta-ivx-emu | tee "$RUNNER_TEMP/recipes"
+          for recipe in "$at"/meta-ivx-emu/recipes-*/*/*.bb; do  # each of ours was read
+            grep -qF "$recipe" "$RUNNER_TEMP/recipes" || { echo "::error::not read: $recipe"; exit 1; }
+          done
+      - name: What was read, and what was not
+        if: always()
+        run: |
+          {
+            echo "BitBake read $(grep -c '\.bb' "$RUNNER_TEMP/recipes") recipes of this layer, with openembedded-core, meta-openembedded, meta-qt6 and meta-ivx; Theia's packages are empty files. Nothing is built."
+            sed -n 's|^.*/meta-ivx-emu/\(.*\.bb\) (\(skipped: .*\))$|\n- `\1` is \2|p' "$RUNNER_TEMP/recipes"
+            printf '\nAppends not read, their recipes are in none of these layers:\n\n'
+            sed -n 's|^meta-ivx-emu/\(.*\)|- `\1`|p' "$RUNNER_TEMP/alone"
+            (cd layers/meta-ivx-emu && find dynamic-layers -name '*.bbappend' | sed 's/.*/- `&`/')
+          } >> "$GITHUB_STEP_SUMMARY"
