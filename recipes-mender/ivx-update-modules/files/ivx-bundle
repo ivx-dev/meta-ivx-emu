@@ -442,6 +442,8 @@ token_lock() {
     exec 8>/run/ivx-vehicle-key.lock
     flock 8 || return 1
     for d in /etc/ivx /etc/ivx/vehicle; do
+        # An interrupted first install can leave no directory to clean.
+        [ -e "$d" ] || [ -L "$d" ] || continue
         [ ! -L "$d" ] && [ "$(stat -c %u "$d")" = 0 ] || return 1
         mode=$(stat -c %a "$d") && [ $((0$mode & 022)) = 0 ] || return 1
     done

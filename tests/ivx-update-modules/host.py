@@ -2822,7 +2822,7 @@ CASES |= {"module_cut_old": module_cut("before-module", "same"), "module_cut_new
 # Each rule taken away: (what is replaced, by what, the case that must see it)
 CONTROLS = [
     ("    vehicle_key || return 1\n", "", "vehicle_key_comes"),
-    ("vehicle_key || return 1", "vehicle_key || true", "vehicle_key_fails"),
+    ("vehicle_key || return 1", "vehicle_key || true", "vehicle_key_interrupted"),
     ("        sign=$UNIT_KEY", "        true", "vehicle_key_comes"),
     ('if [ -x "$VEHICLE_KEY" ]; then', 'if [ -s "$UNIT_KEY" ]; then', "vehicle_key_stray"),
     ('printf '"'%s\\n'"' "$has" | grep -q -x -F -e "$asks" || no', "true || no", "plugin_rights"),
